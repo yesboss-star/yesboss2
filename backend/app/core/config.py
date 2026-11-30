@@ -78,6 +78,16 @@ class Settings:
     ZOHO_MAIL_API_URL: str = os.getenv("ZOHO_MAIL_API_URL", "https://mail.zoho.com/api")
     ZOHO_CALENDAR_API_URL: str = os.getenv("ZOHO_CALENDAR_API_URL", "https://calendar.zoho.com/api/v1")
 
+    # Zoho Books (read-only financial figures for the owner dashboard). A Zoho OAuth client belongs to ONE data
+    # center, and a company's Books can be in another one than the Mail/Calendar/Cliq connection (an Indian Books
+    # account is on zoho.in), so Books has its own client id/secret and its own accounts + API addresses.
+    # Defaults are the India data center; set all four for another one (zoho.com => https://accounts.zoho.com and
+    # https://www.zohoapis.com/books/v3).
+    ZOHO_BOOKS_CLIENT_ID: str = os.getenv("ZOHO_BOOKS_CLIENT_ID", "")
+    ZOHO_BOOKS_CLIENT_SECRET: str = os.getenv("ZOHO_BOOKS_CLIENT_SECRET", "")
+    ZOHO_BOOKS_ACCOUNTS_URL: str = os.getenv("ZOHO_BOOKS_ACCOUNTS_URL", "https://accounts.zoho.in")
+    ZOHO_BOOKS_API_URL: str = os.getenv("ZOHO_BOOKS_API_URL", "https://www.zohoapis.in/books/v3")
+
     # Phase 0 (Communication Agent, additive): TAZ fallback + Zoho Cliq bot + STT.
     # Cliq must live in the SAME data center as OAuth (accounts.zoho.com => cliq.zoho.com).
     # ZOHO_CLIQ_BOT_ID is the bot's UNIQUE NAME (slug), used in /bots/{name}/message.

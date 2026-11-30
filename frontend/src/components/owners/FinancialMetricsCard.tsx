@@ -39,7 +39,16 @@ function TrendIndicator({ trend }: { trend: { change_pct: number; direction: str
   );
 }
 
-export default function FinancialMetricsCard({ organizationId }: { organizationId: string }) {
+export default function FinancialMetricsCard({
+  organizationId,
+  onConnectBooks,
+  booksNotice,
+}: {
+  organizationId: string;
+  /** Present when Zoho Books can be connected on this server: shows a "Connect Zoho Books" button. */
+  onConnectBooks?: () => void;
+  booksNotice?: string | null;
+}) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
@@ -88,12 +97,21 @@ export default function FinancialMetricsCard({ organizationId }: { organizationI
   if (!data?.metrics || Object.keys(data.metrics).length === 0 || data.metrics.document_type === "other") {
     return (
       <div className="p-6">
-        <p className="text-sm text-text-muted mb-3">No financial data extracted yet. Upload a P&L, budget, or financial report to get started.</p>
-        <Button onClick={handleExtract} disabled={extracting} className="text-xs cursor-pointer" size="sm">
-          {extracting ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
-          {extracting ? "Analyzing..." : "Extract from latest document"}
-        </Button>
-        {notice && <p className="mt-3 text-sm text-text-muted" role="status">{notice}</p>}
+        <p className="text-sm text-text-muted mb-3">
+          No financial data yet. Upload a P&L, budget or financial report to see your figures{onConnectBooks ? ", or connect Zoho Books for live figures" : ""}.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={handleExtract} disabled={extracting} className="text-xs cursor-pointer" size="sm">
+            {extracting ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
+            {extracting ? "Analyzing..." : "Extract from latest document"}
+          </Button>
+          {onConnectBooks && (
+            <Button onClick={onConnectBooks} variant="outline" className="text-xs cursor-pointer" size="sm">
+              Connect Zoho Books
+            </Button>
+          )}
+        </div>
+        {(notice || booksNotice) && <p className="mt-3 text-sm text-text-muted" role="status">{notice || booksNotice}</p>}
       </div>
     );
   }
@@ -175,7 +193,14 @@ export default function FinancialMetricsCard({ organizationId }: { organizationI
             <span className="text-[10px] text-text-muted">Updated {new Date(data.extracted_at).toLocaleDateString()}{data.filename ? ` · ${data.filename}` : ""}</span>
           )}
         </div>
-        {notice && <p className="text-sm text-text-muted" role="status">{notice}</p>}
+        {onConnectBooks && (
+          <p className="text-xs text-text-muted">
+            These figures come from your uploaded file, so they are as current as that file.{" "}
+            <button type="button" onClick={onConnectBooks} className="cursor-pointer underline hover:text-foreground">Connect Zoho Books</button>{" "}
+            for live receivables, payables and cash.
+          </p>
+        )}
+        {(notice || booksNotice) && <p className="text-sm text-text-muted" role="status">{notice || booksNotice}</p>}
     </div>
   );
 }

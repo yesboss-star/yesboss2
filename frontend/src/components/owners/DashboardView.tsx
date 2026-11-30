@@ -37,7 +37,7 @@ import AcceptedKPIBanner from "@/components/owners/AcceptedKPIBanner";
 import MarketImpactCard from "@/components/owners/MarketImpactCard";
 import CheckInModal from "@/components/owners/CheckInModal";
 import IndustryBenchmarksCard from "@/components/owners/IndustryBenchmarksCard";
-import FinancialMetricsCard from "@/components/owners/FinancialMetricsCard";
+import FinancialSection from "@/components/owners/FinancialSection";
 import CollapsibleSection from "@/components/owners/CollapsibleSection";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
@@ -3581,7 +3581,7 @@ export default function DashboardView({ onCreateGoal }: { onCreateGoal?: () => v
       </CollapsibleSection>
 
       <CollapsibleSection title="Financial Metrics" icon={DollarSign} defaultExpanded={false}>
-        <FinancialMetricsCard organizationId={organization?.id || ""} />
+        <FinancialSection organizationId={organization?.id || ""} />
       </CollapsibleSection>
 
       {SHOW_EXTRA_DASHBOARD_SECTIONS && (

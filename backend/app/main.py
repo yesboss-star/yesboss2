@@ -105,6 +105,8 @@ from .api.dashboard import router as dashboard_router
 from .api.employees import router as employees_router
 from .api.expert_agents import router as expert_agents_router
 from .api.file_processing import router as file_processing_router
+from .api.books import callback_router as books_callback_router
+from .api.books import router as books_router
 from .api.finance import router as finance_router
 from .api.goals import router as goals_router
 from .api.google_auth import router as google_auth_router
@@ -400,5 +402,9 @@ app.include_router(weekly_review_public_router, prefix="/api/v1/weekly-review", 
 app.include_router(journal_router, prefix="/api/v1/journal", tags=["Journal"], dependencies=[Depends(require_tenant)])
 app.include_router(journal_intel_router, prefix="/api/v1/journal-intel", tags=["Journal Intelligence"], dependencies=[Depends(require_tenant)])
 app.include_router(finance_router, prefix="/api/v1/finance", tags=["Finance"], dependencies=[Depends(require_tenant)])
+# Zoho Books (owner-only financial figures). The callback is the browser returning from Zoho, so it cannot carry a
+# session; it is protected by a signed, expiring state token instead.
+app.include_router(books_router, prefix="/api/v1/books", tags=["Zoho Books"], dependencies=[Depends(require_tenant)])
+app.include_router(books_callback_router, prefix="/api/v1/books", tags=["Zoho Books"])
 app.include_router(sessions_router, prefix="/api/v1/sessions", tags=["Sessions"], dependencies=[Depends(require_tenant)])
 app.include_router(me_router, prefix="/api/v1/me", tags=["Me"])

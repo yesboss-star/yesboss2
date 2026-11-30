@@ -212,6 +212,10 @@ def _ensure_indexes(db: Database):
         db.financial_metrics.create_index("organization_id")
         db.financial_metrics.create_index([("organization_id", 1), ("extracted_at", -1)])
 
+        # Zoho Books: one connection and one latest-figures snapshot per YesBoss organization.
+        db.books_connections.create_index("organization_id", unique=True)
+        db.books_snapshots.create_index("organization_id", unique=True)
+
         # Phase 0 (Communication Agent, additive): per-task 1-1 follow-up threads.
         db.task_followups.create_index([("task_id", 1), ("assignee_email", 1)], unique=True)
         db.task_followups.create_index([("next_followup_at", 1), ("status", 1)])
