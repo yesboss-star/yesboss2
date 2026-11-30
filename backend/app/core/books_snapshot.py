@@ -213,7 +213,9 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
             continue
         if not _usable(acc, currency, other_currency, "cash"):
             continue
-        balance = num(acc.get("bank_balance") if acc.get("bank_balance") not in (None, "") else acc.get("balance"))
+        # `balance` is the balance in Zoho Books (what the Banking page calls "Amount in Zoho Books"). `bank_balance`
+        # is what the bank feed reports and is 0 for accounts without a feed, so it is only a fallback.
+        balance = num(acc.get("balance") if acc.get("balance") not in (None, "") else acc.get("bank_balance"))
         kind = str(acc.get("account_type") or "").lower()
         accounts.append({"name": str(acc.get("account_name") or "Account"), "type": kind or "account", "balance": _r(balance)})
         if kind in CASH_ACCOUNT_TYPES:

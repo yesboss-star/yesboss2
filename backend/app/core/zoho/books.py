@@ -197,10 +197,14 @@ async def fetch_raw(client: BooksClient, today: date, fy_month: int) -> tuple[di
         if cut:
             raw["truncated"].append(section)
 
-    await load("invoices_unpaid", "receivables", "/invoices", "invoices", 5, status="unpaid")
-    await load("invoices_year", "sales", "/invoices", "invoices", 5, date_start=window_start, date_end=window_end)
-    await load("bills", "payables", "/bills", "bills", 5)
-    await load("payments", "collections", "/customerpayments", "customerpayments", 3)
-    await load("expenses", "expenses", "/expenses", "expenses", 5, date_start=window_start, date_end=window_end)
+    # Newest date first: Zoho's default order is by when a row was entered, so on a long list (this company has
+    # thousands of expenses) a page limit could cut off recent, back-dated rows. With the newest dates first, a
+    # long list only ever loses the oldest months, never this month's figures.
+    newest = {"sort_column": "date", "sort_order": "D"}
+    await load("invoices_unpaid", "receivables", "/invoices", "invoices", 5, status="unpaid", **newest)
+    await load("invoices_year", "sales", "/invoices", "invoices", 5, date_start=window_start, date_end=window_end, **newest)
+    await load("bills", "payables", "/bills", "bills", 5, **newest)
+    await load("payments", "collections", "/customerpayments", "customerpayments", 3, **newest)
+    await load("expenses", "expenses", "/expenses", "expenses", 10, date_start=window_start, date_end=window_end, **newest)
     await load("bank_accounts", "cash", "/bankaccounts", "bankaccounts", 1, filter_by="Status.Active")
     return raw, unavailable

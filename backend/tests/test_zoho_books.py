@@ -55,7 +55,8 @@ def sample_raw():
             {"account_name": "Old", "total": 77, "date": "2026-03-15"},
         ],
         "bank_accounts": [
-            {"account_name": "HDFC", "account_type": "bank", "bank_balance": 10000, "is_active": True},
+            # no bank feed: the bank says 0 but the books say 10000 (this is what a real company without a feed looks like)
+            {"account_name": "HDFC", "account_type": "bank", "balance": 10000, "bank_balance": 0, "is_active": True},
             {"account_name": "Cash in hand", "account_type": "cash", "balance": 500, "is_active": True},
             {"account_name": "Amex", "account_type": "credit_card", "balance": -200, "is_active": True},
             {"account_name": "Closed", "account_type": "bank", "bank_balance": 10000000, "is_active": False},
@@ -277,6 +278,21 @@ async def test_fetch_raw_asks_for_the_whole_financial_year(zoho, monkeypatch):
     assert window["/expenses"]["date_start"] == "2025-12-01" and window["/invoices"]["date_start"] == "2025-12-01"
     assert window["/invoices"]["date_end"] == "2026-11-23" and window["/expenses"]["date_end"] == "2026-11-23"
     assert [p for p, params in seen if params.get("status") == "unpaid"] == ["/invoices"], "receivables are fetched of every age"
+
+
+async def test_fetch_raw_asks_for_the_newest_rows_first(zoho, monkeypatch):
+    """Zoho's default order is by entry time. On a long list a page limit must cut the oldest dates, not this month's."""
+    seen = []
+
+    async def spy(self, path, key, max_pages=5, **params):
+        seen.append((path, params))
+        return [], False
+
+    monkeypatch.setattr(books.BooksClient, "list_all", spy)
+    await books.fetch_raw(books.BooksClient("t", "1"), date(2026, 11, 23), 4)
+    dated = [(p, params) for p, params in seen if p != "/bankaccounts"]
+    assert len(dated) == 5
+    assert all(params.get("sort_column") == "date" and params.get("sort_order") == "D" for _, params in dated)
 
 
 def test_auth_url_asks_only_for_read_permissions(monkeypatch):
