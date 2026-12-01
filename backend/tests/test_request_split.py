@@ -31,6 +31,25 @@ def test_ordinary_messages_never_cost_an_extra_ai_call(text):
     assert looks_like_several(text) is False
 
 
+@pytest.mark.parametrize("text", [
+    # the same action word twice is still two requests (this exact message was missed by the live site)
+    "TEST live check: please add a task for Valuescore to look at the live finance cards on the dashboard. Add a task for Valuescore to try the several-requests card in Let's Talk.",
+    "Add a task for Ravi to fix the March invoice. Add a task for Meena to send the vendor statement today.",
+    "Please book a call with the auditors on Monday. Send them the trial balance before then.",
+])
+def test_two_separate_requests_with_the_same_action_word_are_still_several(text):
+    assert looks_like_several(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "I want to plan the product launch for next quarter. Can you check the budget please?",
+    "Please add a task for John to update the vendor list before Friday on the shared drive.",
+    "We should review the pricing sheet. It has been a long time and nobody has looked at the old numbers in detail.",
+])
+def test_questions_and_single_requests_still_pass_through(text):
+    assert looks_like_several(text) is False
+
+
 def test_a_list_of_lines_counts_even_with_two_action_words():
     assert looks_like_several("Schedule a review with Siddharth for Janvi on Friday\nPlease send Amit the March report today") is True
 

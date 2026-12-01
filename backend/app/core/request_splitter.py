@@ -24,17 +24,31 @@ _ACTION_WORDS = re.compile(
 )
 _QUESTION_START = re.compile(r"^\s*(how|what|why|when|which|who|where|can you explain|explain|tell me)\b", re.IGNORECASE)
 _BREAKS = re.compile(r"[\n;•]|\s\d+[.)]\s")
+_SENTENCES = re.compile(r"(?<=[.!?;])\s+|\n+|•")
+
+
+def _action_sentences(text: str) -> list[str]:
+    """Sentences that ask for something to be done: they hold an action word and are not questions."""
+    found = []
+    for part in _SENTENCES.split(text):
+        s = part.strip()
+        if len(s) < 12 or s.endswith("?") or _QUESTION_START.match(s):
+            continue
+        if _ACTION_WORDS.search(s):
+            found.append(s)
+    return found
 
 
 def looks_like_several(text: str | None) -> bool:
     """A cheap guard, so ordinary messages never cost an extra AI call. True only when the message is long enough
-    and uses several different action words (or lists lines of work)."""
+    and either uses several different action words, lists lines of work, or has two or more separate sentences that
+    each ask for something ("Add a task for X. Add a task for Y." uses the same word twice and is still two requests)."""
     t = (text or "").strip()
     if len(t) < 60 or _QUESTION_START.match(t):
         return False
     verbs = {m.group(1).lower() for m in _ACTION_WORDS.finditer(t)}
     parts = [p for p in _BREAKS.split(t) if len(p.strip()) > 12]
-    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2)
+    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2) or len(_action_sentences(t)) >= 2
 
 
 SPLIT_SYSTEM = """You split one message from a business owner into the separate requests it contains. You do not do anything: you only list the requests.
