@@ -93,6 +93,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 from .api.assistant import router as assistant_router
+from .api.request_split import router as request_split_router
 from .api.auth import router as auth_router
 from .api.capture_chat import router as capture_chat_router
 from .api.capture_inbox import public_router as capture_inbox_public_router
@@ -108,6 +109,7 @@ from .api.file_processing import router as file_processing_router
 from .api.books import callback_router as books_callback_router
 from .api.books import router as books_router
 from .api.finance import router as finance_router
+from .api.finance_overview import router as finance_overview_router
 from .api.goals import router as goals_router
 from .api.google_auth import router as google_auth_router
 from .api.google_calendar import router as google_calendar_router
@@ -379,6 +381,7 @@ app.include_router(reports_router, prefix="/api/v1/reports", tags=["Reports"], d
 app.include_router(market_trends_router, prefix="/api/v1/trends", tags=["Market Trends"], dependencies=[Depends(require_tenant)])
 app.include_router(prompt_router, prefix="/api/v1/prompt", tags=["Prompt Engine"], dependencies=[Depends(require_tenant)])
 app.include_router(assistant_router, prefix="/api/v1/assistant", tags=["AI Assistant"], dependencies=[Depends(require_tenant)])
+app.include_router(request_split_router, prefix="/api/v1/assistant", tags=["AI Assistant"], dependencies=[Depends(require_tenant)])
 app.include_router(notifications_router, prefix="/api/v1/notifications", tags=["Notifications"], dependencies=[Depends(require_tenant)])
 app.include_router(notification_preferences_router, prefix="/api/v1/notification-preferences", tags=["Notification Preferences"], dependencies=[Depends(require_tenant)])
 app.include_router(meetings_router, prefix="/api/v1/meetings", tags=["Meetings"], dependencies=[Depends(require_tenant)])
@@ -402,6 +405,7 @@ app.include_router(weekly_review_public_router, prefix="/api/v1/weekly-review", 
 app.include_router(journal_router, prefix="/api/v1/journal", tags=["Journal"], dependencies=[Depends(require_tenant)])
 app.include_router(journal_intel_router, prefix="/api/v1/journal-intel", tags=["Journal Intelligence"], dependencies=[Depends(require_tenant)])
 app.include_router(finance_router, prefix="/api/v1/finance", tags=["Finance"], dependencies=[Depends(require_tenant)])
+app.include_router(finance_overview_router, prefix="/api/v1/finance", tags=["Finance"], dependencies=[Depends(require_tenant)])
 # Zoho Books (owner-only financial figures). The callback is the browser returning from Zoho, so it cannot carry a
 # session; it is protected by a signed, expiring state token instead.
 app.include_router(books_router, prefix="/api/v1/books", tags=["Zoho Books"], dependencies=[Depends(require_tenant)])

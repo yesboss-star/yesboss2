@@ -179,7 +179,8 @@ async def fetch_raw(client: BooksClient, today: date, fy_month: int) -> tuple[di
 
     One refused list (for example a permission the owner did not grant) leaves that section empty instead of
     failing the whole refresh. A dead connection or a rate limit still stops everything."""
-    window_start = min(fy_start(today, fy_month), shift_month(today, -11)).isoformat()
+    # 13 whole months (this one and the 12 before it): the same month of last year is compared with this month
+    window_start = min(fy_start(today, fy_month), shift_month(today, -12)).isoformat()
     window_end = today.isoformat()
     raw: dict[str, Any] = {"truncated": []}
     unavailable: dict[str, str] = {}

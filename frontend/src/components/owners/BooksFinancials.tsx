@@ -6,6 +6,7 @@ import { Button } from "@/components/ui";
 import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { changePct, formatExact, formatMoney } from "@/lib/money";
 import { getAuthHeaders } from "@/lib/utils";
+import FinanceCards from "@/components/owners/FinanceCards";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -337,7 +338,11 @@ export default function BooksFinancials({ organizationId, view, reload }: { orga
           <Loader2 className="h-4 w-4 animate-spin" />Reading your Zoho Books… this takes a few seconds.
         </div>
       ) : s ? (
-        <BooksFigures s={s} org={view.books_org?.name || "Zoho Books"} />
+        <>
+          {/* the insight cards, and the uploaded file's figures with the "which number?" question when they clash */}
+          <FinanceCards organizationId={organizationId} refreshKey={view.fetched_at} />
+          <BooksFigures s={s} org={view.books_org?.name || "Zoho Books"} />
+        </>
       ) : null}
 
       {problem && <p role="alert" className="text-sm text-rose-400">{problem}</p>}

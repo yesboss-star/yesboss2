@@ -381,7 +381,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </header>
 
-        <main className={cn("p-4 md:p-6", phoneBar && "pb-28")}>{children}</main>
+        {/* With the bottom bar showing (any width under 1024px) the page needs room under its last line. `md:p-6` would
+            override a `pb-*` class from 768px up, which left the end of the page hidden behind the bar, so this is inline. */}
+        <main
+          className={cn("p-4 md:p-6")}
+          style={phoneBar ? { paddingBottom: "calc(7rem + env(safe-area-inset-bottom, 0px))" } : undefined}
+        >
+          {children}
+        </main>
       </div>
 
       {phoneBar && <PhoneBottomBar pathname={pathname} isEmployee={isEmployee} />}

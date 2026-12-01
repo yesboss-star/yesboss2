@@ -1,0 +1,223 @@
+"""Let's Talk: one message with several requests becomes separate rows (nothing is created, nothing is dropped)."""
+import json
+from types import SimpleNamespace
+
+import pytest
+from bson import ObjectId
+from fastapi import HTTPException
+
+import app.api.request_split as api
+from app.core.request_splitter import clean_results, looks_like_several, parse_response, settle
+
+OWNERS_MESSAGE = (
+    "please add the following task to @Jahira Ghanchi Zoya to keep monthly MOM/task folders by category "
+    "(Sales, Implementation, Internal follow-up) and update each task's status before the next meeting "
+    "Schedule Janvi's performance review with Siddharth Handle Amit Sir's auto-forwarded emails"
+)
+
+
+# ============================================================================================ the guard
+def test_the_owners_message_is_recognised_as_several_requests():
+    assert looks_like_several(OWNERS_MESSAGE) is True
+
+
+@pytest.mark.parametrize("text", [
+    "", "hi", "assign the Q4 report to John",
+    "Please add a task for John to update the vendor list before Friday",   # one request that happens to use two verbs
+    "How do I handle, review and update customer complaints in a small team?",
+    "What should we do to review, update and plan the hiring pipeline for this quarter in detail?",
+])
+def test_ordinary_messages_never_cost_an_extra_ai_call(text):
+    assert looks_like_several(text) is False
+
+
+def test_a_list_of_lines_counts_even_with_two_action_words():
+    assert looks_like_several("Schedule a review with Siddharth for Janvi on Friday\nPlease send Amit the March report today") is True
+
+
+# ============================================================================================ reading the AI's answer
+def reply(*items):
+    return json.dumps({"requests": list(items)})
+
+
+def test_parse_accepts_fenced_and_wrapped_json_and_rejects_junk():
+    one = {"kind": "task", "title": "Folders", "description": "d", "text": "t"}
+    assert len(parse_response("```json\n" + reply(one) + "\n```")) == 1
+    assert len(parse_response("Here you go: " + reply(one, one) + " Hope that helps.")) == 2
+    assert parse_response("not json at all") == []
+    assert parse_response(None) == []
+    assert parse_response(json.dumps({"requests": "nope"})) == []
+
+
+def test_parse_cleans_every_field_and_never_invents():
+    items = parse_response(reply(
+        {"kind": "NONSENSE", "title": "  Do it ", "priority": "urgent!!", "attendee_names": "not a list"},
+        {"kind": "meeting", "title": "Review", "attendee_names": ["Siddharth", "", "  "]},
+        {"title": "", "description": "", "text": ""},                       # empty: dropped
+        "a string, not an object",
+    ))
+    assert [i["kind"] for i in items] == ["other", "meeting"]
+    assert items[0]["priority"] == "medium" and items[0]["attendee_names"] == [] and items[0]["title"] == "Do it"
+    assert items[1]["attendee_names"] == ["Siddharth"]
+
+
+def test_parse_keeps_more_than_the_card_shows_so_the_extras_can_be_counted():
+    many = [{"kind": "task", "title": f"T{i}", "description": "d"} for i in range(30)]
+    assert len(parse_response(reply(*many))) == 20
+
+
+def item(**over):
+    base = {"kind": "task", "text": "t", "title": "T", "description": "d", "priority": "medium", "assignee_name": "", "attendee_names": [], "meeting_title": ""}
+    base.update(over)
+    return base
+
+
+def test_each_kind_of_request_says_what_is_still_missing():
+    jahira = [{"id": "1", "name": "Jahira Ghanchi", "email": "j@x.in"}]
+    ready = settle(item(), 0, jahira, [], [], [])
+    assert ready["id"] == "r1" and ready["status"] == "ready" and ready["assignees"] == jahira
+    assert settle(item(), 1, [], [], [], [])["note"] == "Who should do this?"
+    assert "couldn't find Bob" in settle(item(), 2, [], ["Bob"], [], [])["note"]
+    meeting = settle(item(kind="meeting", title="Review"), 3, [], [], ["Siddharth Shah"], [])
+    assert meeting["status"] == "ready" and meeting["attendees"] == ["Siddharth Shah"] and meeting["meeting_title"] == "Review"
+    assert settle(item(kind="meeting"), 4, [], [], [], [])["note"] == "Who is this meeting with?"
+    assert settle(item(kind="meeting"), 5, [], [], [], ["Zed"])["status"] == "needs_answer"
+    assert settle(item(kind="other"), 6, [], [], [], [])["status"] == "needs_answer"
+    # a partly found list of people is not "ready": the owner is told who is missing
+    assert settle(item(), 7, jahira, ["Bob"], [], [])["status"] == "needs_answer"
+
+
+# ============================================================================================ the endpoint
+@pytest.fixture
+def world(offline_db, monkeypatch):
+    for name, email in (("Jahira Ghanchi", "jahira@x.in"), ("Siddharth Shah", "sid@x.in"), ("Janvi Mehta", "janvi@x.in")):
+        offline_db.db.employees.insert_one({"organization_id": offline_db.org, "full_name": name, "email": email, "role": "employee"})
+    calls = []
+
+    async def fake_model(prompt, system):
+        calls.append(prompt)
+        return fake_model.answer
+
+    fake_model.answer = ""
+    monkeypatch.setattr(api, "_ask_model", fake_model)
+    offline_db.calls = calls
+    offline_db.model = fake_model
+    offline_db.user = SimpleNamespace(id="u", uid="u", email="owner@x.in")
+    return offline_db
+
+
+def body(w, message=OWNERS_MESSAGE):
+    return api.SplitBody(message=message, organization_id=w.org)
+
+
+async def test_the_owners_message_becomes_three_rows_with_nothing_dropped(world):
+    world.model.answer = reply(
+        {"kind": "task", "text": "keep monthly MOM/task folders", "title": "Maintain monthly MOM and task folders",
+         "description": "Keep monthly MOM/task folders by category (Sales, Implementation, Internal follow-up) and update each task's status before the next meeting",
+         "assignee_name": "Jahira Ghanchi"},
+        {"kind": "meeting", "text": "Schedule Janvi's performance review with Siddharth", "title": "Janvi's performance review",
+         "attendee_names": ["Siddharth Shah"], "meeting_title": "Janvi's performance review"},
+        {"kind": "task", "text": "Handle Amit Sir's auto-forwarded emails", "title": "Handle Amit Sir's forwarded emails",
+         "description": "Handle Amit Sir's auto-forwarded emails"},
+    )
+    out = await api.split_requests(body(world), current_user=world.user)
+    assert out["multi"] is True and [r["id"] for r in out["items"]] == ["r1", "r2", "r3"]
+    task, meeting, emails = out["items"]
+    assert task["status"] == "ready" and task["assignees"][0]["name"] == "Jahira Ghanchi"
+    assert "update each task's status before the next meeting" in task["description"], "the second half of the request is kept"
+    assert meeting["status"] == "ready" and meeting["attendees"] == ["Siddharth Shah"]
+    assert emails["status"] == "needs_answer" and emails["note"] == "Who should do this?"
+    assert "Jahira Ghanchi" in world.calls[0] and "Siddharth Shah" in world.calls[0], "the AI is given the real team to choose from"
+
+
+async def test_an_unknown_person_is_reported_not_guessed(world):
+    world.model.answer = reply(
+        {"kind": "task", "title": "A", "description": "a", "assignee_name": "Nobody Atall"},
+        {"kind": "meeting", "title": "B", "attendee_names": ["Ghost Person"]},
+    )
+    first, second = (await api.split_requests(body(world), current_user=world.user))["items"]
+    assert first["status"] == "needs_answer" and "Nobody Atall" in first["note"] and first["assignees"] == []
+    assert second["status"] == "needs_answer" and "Ghost Person" in second["note"]
+
+
+async def test_one_request_or_a_failing_ai_leaves_the_normal_chat_alone(world):
+    world.model.answer = reply({"kind": "task", "title": "Only one", "description": "x", "assignee_name": "Jahira Ghanchi"})
+    assert (await api.split_requests(body(world), current_user=world.user)) == {"multi": False, "items": []}
+
+    world.model.answer = "garbage"
+    assert (await api.split_requests(body(world), current_user=world.user))["multi"] is False
+
+    async def boom(prompt, system):
+        raise RuntimeError("provider down")
+
+    api._ask_model = boom
+    assert (await api.split_requests(body(world), current_user=world.user))["multi"] is False
+
+
+async def test_a_short_message_does_not_call_the_ai_at_all(world):
+    out = await api.split_requests(body(world, "assign the Q4 report to John"), current_user=world.user)
+    assert out["multi"] is False and world.calls == []
+
+
+# ============================================================================================ remembering the results
+def test_only_known_results_are_kept():
+    cleaned = clean_results({
+        "r1": {"state": "done", "message": "Assigned to Krisha."},
+        "r2": {"state": "exploded", "message": "x"},                       # not a known state
+        "bad": {"state": "done", "message": "x"},                          # not a row id
+        "r3": {"state": "failed", "message": "y" * 900},
+        "r4": "not a dict",
+    })
+    assert set(cleaned) == {"r1", "r3"} and len(cleaned["r3"]["message"]) == 300
+    assert clean_results("nope") == {} and clean_results(None) == {}
+
+
+def card_session(w, user_id="u"):
+    w.db.assistant_sessions.insert_one({
+        "_id": ObjectId(), "user_id": user_id, "organization_id": w.org,
+        "messages": [{"role": "assistant", "timestamp": 111, "multi_requests": [{"id": "r1"}]}, {"role": "assistant", "timestamp": 222, "content": "later"}],
+    })
+    return str(w.db.assistant_sessions.find_one({})["_id"])
+
+
+async def test_results_are_saved_on_the_right_message_only(world):
+    sid = card_session(world)
+    done = {"r1": {"state": "done", "message": "Assigned to Krisha Suchak."}}
+    out = await api.save_multi_results(sid, api.ResultsBody(timestamp=111, results=done), current_user=world.user)
+    assert out == {"saved": True}
+    messages = world.db.assistant_sessions.find_one({})["messages"]
+    assert messages[0]["multi_results"] == done and "multi_results" not in messages[1]
+    assert (await api.save_multi_results(sid, api.ResultsBody(timestamp=999, results=done), current_user=world.user)) == {"saved": False}
+
+
+async def test_results_cannot_be_saved_on_someone_elses_chat_or_as_junk(world):
+    sid = card_session(world, user_id="somebody-else")
+    with pytest.raises(HTTPException) as e:
+        await api.save_multi_results(sid, api.ResultsBody(timestamp=111, results={"r1": {"state": "done", "message": "x"}}), current_user=world.user)
+    assert e.value.status_code == 404
+    mine = card_session(world)
+    mine_id = str(world.db.assistant_sessions.find_one({"user_id": "u"})["_id"])
+    with pytest.raises(HTTPException) as e:
+        await api.save_multi_results(mine_id, api.ResultsBody(timestamp=111, results={"r1": {"state": "nonsense"}}), current_user=world.user)
+    assert e.value.status_code == 400
+
+
+async def test_requests_beyond_the_cards_rows_are_counted_not_silently_dropped(world):
+    world.model.answer = reply(*[
+        {"kind": "task", "title": f"Task {i}", "description": "d", "assignee_name": "Jahira Ghanchi"} for i in range(11)
+    ])
+    out = await api.split_requests(body(world), current_user=world.user)
+    assert out["multi"] is True and len(out["items"]) == 8 and out["omitted"] == 3
+    world.model.answer = reply(*[{"kind": "task", "title": f"T{i}", "description": "d", "assignee_name": "Jahira Ghanchi"} for i in range(3)])
+    assert (await api.split_requests(body(world), current_user=world.user))["omitted"] == 0
+
+
+def test_a_started_confirm_and_the_meeting_attendees_can_be_stored():
+    cleaned = clean_results({
+        "r1": {"state": "working", "message": "Assigning…"},
+        "r2": {"state": "pick_time", "message": "m", "attendees": ["Badal Talreja", "  ", "Krisha Suchak"]},
+        "r3": {"state": "done", "message": "m", "attendees": "not a list"},
+    })
+    assert cleaned["r1"]["state"] == "working" and "attendees" not in cleaned["r1"]
+    assert cleaned["r2"]["attendees"] == ["Badal Talreja", "Krisha Suchak"]
+    assert "attendees" not in cleaned["r3"]

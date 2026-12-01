@@ -8,7 +8,7 @@ import { useGoalStore } from "@/stores/goalStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { useKPIStore } from "@/stores/kpiStore";
 import { useOrgChartStore } from "@/stores/orgChartStore";
-import { useSessionStore, type SessionMessage, type ClarifyingQuestion, type DelegateParams, type GeneratedSubTask, type BookingParams, type BookingSlot, delegateAssigneeLabel } from "@/stores/sessionStore";
+import { useSessionStore, type MultiRequestItem, type MultiRequestResult, type SessionMessage, type ClarifyingQuestion, type DelegateParams, type GeneratedSubTask, type BookingParams, type BookingSlot, delegateAssigneeLabel } from "@/stores/sessionStore";
 import {
   Sparkles, MessageSquare, Plus, Edit3, Trash2, Paperclip, AtSign,
   Loader2, Send, Lightbulb, Check, ArrowRight, Square, Volume2, Mic, BookOpen,
@@ -28,6 +28,7 @@ import { useMyWork } from "@/hooks/useMyWork";
 import { journalApi } from "@/lib/journalApi";
 import { cn, getAuthHeaders } from "@/lib/utils";
 import MeetingNotesCard from "@/components/capture/MeetingNotesCard";
+import MultiRequestCard, { type MultiChoice } from "@/components/capture/MultiRequestCard";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
@@ -423,6 +424,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   const lastRouteRef = useRef<Route>("assistant");
   // set by "Talk it through here": the next message skips the Journal suggestion
   const skipJournalSuggestionRef = useRef(false);
+  // always the newest sendMessage, for a send that has to wait until the screen has updated
+  const sendRef = useRef<((text?: string, opts?: { skipSplit?: boolean }) => Promise<void>) | null>(null);
   const { listening, liveText, startListening, stopListening } = useVoiceInput();
   // journal replies can be read aloud, as in the Journal page's Talk mode
   const speaker = useJournalSpeaker();
@@ -436,7 +439,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     sessions, activeSessionId, createSession,
     setActiveSession, updateSessionContext,
     deleteSession, renameSession,
-    addMessage, updateLastMessage,
+    addMessage, updateLastMessage, setMessageResults,
   } = useSessionStore();
   const initRef = useRef(false);
 
@@ -1076,12 +1079,151 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     }
   };
 
+  /** Asks the server whether this message holds several requests. Null means "no, carry on as usual" (also on any failure). */
+  const splitRequests = async (text: string): Promise<{ items: MultiRequestItem[]; omitted: number } | null> => {
+    try {
+      const res = await fetch(`${API_URL}/assistant/split-requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ message: text, organization_id: organization?.id }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.multi && Array.isArray(data.items) && data.items.length >= 2
+        ? { items: data.items as MultiRequestItem[], omitted: Number(data.omitted) || 0 }
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const meetingAsk = (item: MultiRequestItem, attendees: string[]) =>
+    `Book a meeting with ${attendees.join(" and ")} for ${item.meeting_title || item.title}`;
+
+  /** "Find a time" on a meeting row: the normal booking flow, which shows free times to pick from. */
+  const findTime = (item: MultiRequestItem, attendees: string[]) => {
+    if (loading || attendees.length === 0) return;
+    // sent by this app on the owner's behalf: it is not split into several requests again
+    void sendMessage(meetingAsk(item, attendees), { skipSplit: true });
+  };
+
+  /** The single Confirm on the several-requests card: every chosen task is assigned (one by one, so one failing
+   *  does not stop the rest), the first meeting starts the usual find-a-time flow, and each row says what happened. */
+  const confirmMulti = async (msg: SessionMessage, choices: MultiChoice[]) => {
+    const items = msg.multi_requests || [];
+    if (!organization?.id || items.length === 0) return;
+    const session = activeSession || sessions[0];
+    const chosen = new Set(choices.map((c) => c.item.id));
+    const results: Record<string, MultiRequestResult> = {};
+    const lineFor: Record<string, string> = {};
+    let firstMeeting: { item: MultiRequestItem; attendees: string[] } | null = null;
+    setLoading(true);
+    try {
+      for (const item of items) {
+        if (!chosen.has(item.id)) {
+          results[item.id] = { state: "waiting", message: "Not done yet: left out, or waiting for your answer." };
+          lineFor[item.id] = `❓ **${item.title}**: waiting for you`;
+        }
+      }
+      for (const c of choices) {
+        const { item } = c;
+        if (item.kind !== "meeting") continue;
+        const attendees = c.attendees || [];
+        if (!firstMeeting) {
+          firstMeeting = { item, attendees };
+          results[item.id] = { state: "pick_time", message: "I'm showing free times below. Pick one to book it.", attendees };
+        } else {
+          results[item.id] = { state: "pick_time", message: "Not started yet. Press Find a time when you're ready.", attendees };
+        }
+        lineFor[item.id] = `📅 **${item.meeting_title || item.title}** with ${attendees.join(", ")}: pick a time`;
+      }
+
+      // Before anything is created, record on the card (and on the server) that it has started. If the page is closed or
+      // reloaded in the middle, the card then shows "Assigning…" with no Confirm button, so the same tasks are never
+      // created twice. If this cannot be saved, nothing is created at all.
+      const tasks = choices.filter((c) => c.item.kind !== "meeting");
+      const started: Record<string, MultiRequestResult> = { ...results };
+      for (const c of tasks) {
+        started[c.item.id] = { state: "working", message: "Assigning… If this stays, the page was closed before it finished: check the Task page before trying again." };
+      }
+      setMessages((prev) => prev.map((m) => (m.timestamp === msg.timestamp ? { ...m, multi_results: started } : m)));
+      if (session && !(await setMessageResults(session.id, msg.timestamp, started))) {
+        setMessages((prev) => prev.map((m) => (m.timestamp === msg.timestamp ? { ...msg } : m)));
+        const stopped: SessionMessage = {
+          role: "assistant",
+          content: "I couldn't save your confirmation, so **nothing was created**. Please press Confirm again.",
+          timestamp: nowMs(),
+        };
+        setMessages((prev) => [...prev, stopped]);
+        addMessage(session.id, stopped);
+        return;
+      }
+
+      // The tasks do not depend on each other, so they are assigned at the same time; one failing does not stop the rest.
+      await Promise.all(tasks.map(async (c) => {
+        const { item } = c;
+        // every person the task goes to is named in the result, not only the first
+        const who = item.assignees.length ? item.assignees.map((a) => a.name).join(", ") : c.assignee?.name || "";
+        try {
+          const res = await fetch(`${API_URL}/assistant/delegate`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+            body: JSON.stringify({
+              title: item.title,
+              description: item.description || null,
+              assignees: item.assignees.length ? item.assignees : undefined,
+              assignee_id: item.assignees.length ? item.assignees.map((a) => a.id) : c.assignee?.email || who,
+              assignee_name: who,
+              priority: item.priority,
+              item_type: "task",
+              create_tasks: false,
+              sub_tasks: [],
+              context: { user_email: user?.email, organization_id: organization.id },
+            }),
+          });
+          if (!res.ok) {
+            const body = await res.json().catch(() => ({}));
+            throw new Error(typeof body.detail === "string" ? body.detail.replace(/\*\*/g, "") : "It could not be assigned.");
+          }
+          results[item.id] = { state: "done", message: `Assigned to ${who}.` };
+          lineFor[item.id] = `✅ **${item.title}** assigned to **${who}**`;
+        } catch (e) {
+          const why = e instanceof Error ? e.message : "It could not be assigned.";
+          results[item.id] = { state: "failed", message: `Not assigned: ${why}` };
+          lineFor[item.id] = `⚠️ **${item.title}**: not assigned (${why})`;
+        }
+      }));
+      setMessages((prev) => prev.map((m) => (m.timestamp === msg.timestamp ? { ...m, multi_results: results } : m)));
+      // saved once more with what really happened (one retry); the "working" mark stays if this fails, so Confirm never comes back
+      const saved = !session || (await setMessageResults(session.id, msg.timestamp, results)) || (await setMessageResults(session.id, msg.timestamp, results));
+      // the summary follows the order of the owner's own message
+      const lines = items.map((i) => lineFor[i.id]).filter(Boolean);
+      if (!saved) lines.push("⚠️ I couldn't save these results. Don't press Confirm on the card again: check the Task page.");
+      const summary: SessionMessage = { role: "assistant", content: lines.join("\n"), is_answer: true, timestamp: nowMs() };
+      setMessages((prev) => [...prev, summary]);
+      if (session) addMessage(session.id, summary);
+    } finally {
+      setLoading(false);
+    }
+    // the meeting goes through the usual booking flow once the screen has caught up with the results above
+    if (firstMeeting) {
+      const { item, attendees } = firstMeeting;
+      window.setTimeout(() => {
+        void sendRef.current?.(meetingAsk(item, attendees), { skipSplit: true });
+      }, 200);
+    }
+  };
+
+  useEffect(() => {
+    sendRef.current = sendMessage;
+  });
+
   const nameForEmail = (email: string) => {
     const hit = members.find((m) => (m.email || "").toLowerCase() === email.toLowerCase());
     return hit?.full_name || email;
   };
 
-  const sendMessage = async (overrideText?: string) => {
+  const sendMessage = async (overrideText?: string, opts?: { skipSplit?: boolean }) => {
     const rawText = typeof overrideText === "string" ? overrideText : input;
     if ((!rawText.trim() && !attachedFile) || loading) return;
     // "Journal" was chosen: the words are a private note. The chip stays on, so several notes can follow one another.
@@ -1234,6 +1376,21 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       return;
     }
     lastRouteRef.current = "assistant";
+
+    // One message that holds several requests becomes ONE confirmation card with a row for each, so none is dropped.
+    // Anything else (one request, a question, or if the check fails) carries on below exactly as before.
+    if (!opts?.skipSplit && organization?.id && userMsg.length >= 60) {
+      setLoading(true);
+      setMessages([...updated, { role: "assistant", content: "", is_loading: true, timestamp: nowMs() }]);
+      const found = await splitRequests(userMsg);
+      if (found) {
+        const card: SessionMessage = { role: "assistant", content: "", multi_requests: found.items, multi_omitted: found.omitted, timestamp: nowMs() };
+        setMessages([...updated, card]);
+        addMessage(s.id, card);
+        setLoading(false);
+        return;
+      }
+    }
 
     setLoading(true);
     const loadingMsg: SessionMessage = { role: "assistant", content: "", is_loading: true, timestamp: Date.now() };
@@ -2239,7 +2396,20 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                     }`}
                   >
                     {msg.role === "assistant" ? (
-                      msg.is_delegate && msg.delegate_params ? (
+                      msg.multi_requests && msg.multi_requests.length > 0 ? (
+                        <div className="space-y-3">
+                          {msg.content && <div dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />}
+                          <MultiRequestCard
+                            items={msg.multi_requests}
+                            results={msg.multi_results}
+                            omitted={msg.multi_omitted}
+                            members={members}
+                            disabled={loading}
+                            onConfirm={(choices) => void confirmMulti(msg, choices)}
+                            onFindTime={findTime}
+                          />
+                        </div>
+                      ) : msg.is_delegate && msg.delegate_params ? (
                         <div className="space-y-3">
                           {msg.content && <div dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />}
                           <DelegatePreviewCard

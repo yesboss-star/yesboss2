@@ -13,8 +13,12 @@ Rules this module keeps:
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
+
+# Bumped whenever the stored snapshot gains figures the dashboard cards rely on. A snapshot saved by older code
+# (no "schema", or a smaller number) is refreshed at once and is not used for the cards, so a missing figure is never read as zero.
+SNAPSHOT_SCHEMA = 2
 
 IGNORED_STATUSES = {"draft", "void"}
 CASH_ACCOUNT_TYPES = {"bank", "cash"}
@@ -143,6 +147,8 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
     # ---- money the company owes -----------------------------------------------------------------
     pay_total = pay_overdue = 0.0
     pay_count = pay_overdue_count = 0
+    due_7 = due_30 = 0.0                 # still to fall due: today up to 7 / 30 days ahead (30 includes the 7)
+    due_7_count = due_30_count = 0
     for bill in raw.get("bills") or []:
         if not _usable(bill, currency, other_currency, "payables"):
             continue
@@ -155,6 +161,14 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         if due is not None and due < today:
             pay_overdue += balance
             pay_overdue_count += 1
+        elif due is not None:
+            ahead = (due - today).days
+            if ahead <= 30:
+                due_30 += balance
+                due_30_count += 1
+            if ahead <= 7:
+                due_7 += balance
+                due_7_count += 1
 
     # ---- sales, collections, costs, by month ----------------------------------------------------
     invoiced_rows = [
@@ -164,12 +178,27 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
     ]
     invoiced = _sum_by_month(invoiced_rows)
     sales_fy = sum(a for d, a in invoiced_rows if d is not None and fy_first <= d <= today)
+    since_90 = today - timedelta(days=90)
+    sales_90 = sum(a for d, a in invoiced_rows if d is not None and since_90 <= d <= today)
 
-    collected = _sum_by_month([
+    # who the last 12 months of invoices were made out to (for the "biggest customers" card)
+    year_first = shift_month(today, -11)
+    customer_totals: dict[str, float] = defaultdict(float)
+    for inv in raw.get("invoices_year") or []:
+        d = parse_date(inv.get("date"))
+        if d is None or d < year_first or d > today or not _usable(inv, currency, {}, "sales"):
+            continue
+        customer_totals[str(inv.get("customer_name") or "Unknown customer")] += num(inv.get("total"))
+    sales_12m_total = sum(customer_totals.values())
+    top_customers = sorted(customer_totals.items(), key=lambda kv: kv[1], reverse=True)[:5]
+
+    collection_rows = [
         (parse_date(p.get("date")), num(p.get("amount")))
         for p in raw.get("payments") or []
         if _usable(p, currency, other_currency, "collections")
-    ])
+    ]
+    collected = _sum_by_month(collection_rows)
+    collected_90 = sum(a for d, a in collection_rows if d is not None and since_90 <= d <= today)
 
     expense_rows = [
         (parse_date(e.get("date")), num(e.get("total")), str(e.get("account_name") or "Other"))
@@ -189,10 +218,17 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
     )
 
     by_category: dict[str, float] = defaultdict(float)
+    by_category_last: dict[str, float] = defaultdict(float)
     for d, amount, name in expense_rows:
-        if d is not None and month_key(d) == this_month:
+        if d is None:
+            continue
+        if month_key(d) == this_month:
             by_category[name] += amount
+        elif month_key(d) == last_month:
+            by_category_last[name] += amount
     top_categories = sorted(by_category.items(), key=lambda kv: kv[1], reverse=True)[:6]
+    categories_this = sorted(by_category.items(), key=lambda kv: kv[1], reverse=True)[:15]
+    categories_last = sorted(by_category_last.items(), key=lambda kv: kv[1], reverse=True)[:15]
 
     series = [
         {
@@ -204,6 +240,15 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         }
         for m in _months_back(today, 6)
     ]
+    # the last 13 months (this one and the same month a year ago): the cards compare months and check uploaded files
+    monthly = {
+        m: {
+            "invoiced": _r(invoiced.get(m, 0.0)),
+            "collected": _r(collected.get(m, 0.0)),
+            "costs": _r(costs.get(m, 0.0)),
+        }
+        for m in _months_back(today, 13)
+    }
 
     # ---- cash -----------------------------------------------------------------------------------
     accounts = []
@@ -230,6 +275,7 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         notes.append("Zoho Books returned no invoices, bills or expenses for this organization yet.")
 
     return {
+        "schema": SNAPSHOT_SCHEMA,
         "currency": currency,
         "as_of": today.isoformat(),
         "fiscal_year_start": fy_first.isoformat(),
@@ -242,21 +288,29 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         "payables": {
             "total": _r(pay_total), "open_count": pay_count,
             "overdue_total": _r(pay_overdue), "overdue_count": pay_overdue_count,
+            "due_next_7": _r(due_7), "due_next_7_count": due_7_count,
+            "due_next_30": _r(due_30), "due_next_30_count": due_30_count,
         },
         "sales": {
             "this_month": _r(invoiced.get(this_month, 0.0)),
             "last_month": _r(invoiced.get(last_month, 0.0)),
             "this_fy": _r(sales_fy),
+            "last_90_days": _r(sales_90),
+            "last_12_months": _r(sales_12m_total),
+            "top_customers": [{"customer": c, "amount": _r(a)} for c, a in top_customers],
         },
         "collections": {
             "this_month": _r(collected.get(this_month, 0.0)),
             "last_month": _r(collected.get(last_month, 0.0)),
+            "last_90_days": _r(collected_90),
         },
         "expenses": {
             "this_month": _r(costs.get(this_month, 0.0)),
             "last_month": _r(costs.get(last_month, 0.0)),
             "this_fy": _r(costs_fy),
             "top_categories_this_month": [{"category": c, "amount": _r(a)} for c, a in top_categories],
+            "categories_this_month": [{"category": c, "amount": _r(a)} for c, a in categories_this],
+            "categories_last_month": [{"category": c, "amount": _r(a)} for c, a in categories_last],
         },
         "profit": {
             "basis": "invoiced sales minus expenses and bills",
@@ -267,6 +321,7 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         },
         "cash": {"total": _r(cash_total), "accounts": accounts},
         "series": series,
+        "monthly": monthly,
         "truncated": truncated,
         "other_currency": other_currency,
         "notes": notes,

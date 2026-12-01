@@ -70,9 +70,38 @@ export interface GeneratedSubTask {
   priority: string;
 }
 
+/** One request found inside a message that held several (Let's Talk). */
+export interface MultiRequestItem {
+  id: string;
+  kind: "task" | "meeting" | "other";
+  text: string;
+  title: string;
+  description: string;
+  priority: string;
+  status: "ready" | "needs_answer";
+  note: string;
+  assignees: { id: string; name: string; email?: string | null; role?: string | null; department?: string | null }[];
+  attendees: string[];
+  meeting_title: string;
+}
+
+/** What happened to a request after the owner confirmed. */
+export interface MultiRequestResult {
+  /** "working" is saved before any task is created, so a reload in the middle never offers Confirm a second time */
+  state: "working" | "done" | "failed" | "pick_time" | "waiting" | "skipped";
+  message: string;
+  /** for a meeting: the people it is with, as they were when the owner confirmed */
+  attendees?: string[];
+}
+
 export interface SessionMessage {
   role: "user" | "assistant";
   content: string;
+  /** a message that held several requests: the rows of the one confirmation card, and what happened to each */
+  multi_requests?: MultiRequestItem[];
+  multi_results?: Record<string, MultiRequestResult>;
+  /** how many further requests did not fit on the card (the card says so) */
+  multi_omitted?: number;
   question_data?: ClarifyingQuestion | null;
   is_question?: boolean;
   is_answer?: boolean;
@@ -119,6 +148,9 @@ interface SessionState {
   setActiveSession: (sessionId: string | null) => void;
   addMessage: (sessionId: string, message: SessionMessage) => Promise<void>;
   updateLastMessage: (sessionId: string, patch: Partial<SessionMessage>) => void;
+  /** What happened to each row of a several-requests card (the message with this timestamp), kept after a reload.
+   *  Resolves true only when the server stored it (always true for a chat that lives only in this browser). */
+  setMessageResults: (sessionId: string, timestamp: number, results: Record<string, MultiRequestResult>) => Promise<boolean>;
   updateSessionContext: (sessionId: string, context: Record<string, string>) => void;
   getActiveSession: () => ChatSession | null;
 }
@@ -268,6 +300,30 @@ export const useSessionStore = create<SessionState>()(
           } catch {
             // Keep local message if persistence fails.
           }
+        }
+      },
+
+      setMessageResults: async (sessionId, timestamp, results) => {
+        set((s) => ({
+          sessions: s.sessions.map((sess) =>
+            sess.id !== sessionId
+              ? sess
+              : { ...sess, messages: sess.messages.map((m) => (m.timestamp === timestamp ? { ...m, multi_results: results } : m)) }
+          ),
+        }));
+        if (sessionId.startsWith("local_")) return true;
+        // saved on the server too, so that after a reload the card shows what happened instead of a Confirm button
+        try {
+          const res = await fetch(`${API_URL}/assistant/sessions/${sessionId}/multi-results`, {
+            method: "PATCH",
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ timestamp, results }),
+          });
+          if (!res.ok) return false;
+          const body = await res.json().catch(() => ({}));
+          return body.saved === true;
+        } catch {
+          return false;
         }
       },
 

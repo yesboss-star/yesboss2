@@ -187,6 +187,8 @@ async def select_books_org(body: SelectOrg, organization_id: str | None = None, 
         {"$set": {**books_sync.describe_org(chosen), "status": "connected", "last_error": None}},
     )
     db.books_snapshots.delete_many({"organization_id": org_id})  # figures of a previously chosen organization must not linger
+    # answers to "which figure should the dashboard show?" were about the previous books, not these
+    db.finance_choices.delete_many({"organization_id": org_id})
     _spawn(books_sync.sync_org(db, org_id))
     return {k: v for k, v in view(db, org_id).items() if k != "snapshot"}
 
@@ -229,4 +231,5 @@ async def disconnect(organization_id: str | None = None, current_user=Depends(ge
         await books.revoke(conn.get("refresh_token", ""))
     db.books_connections.delete_one({"organization_id": org_id})
     db.books_snapshots.delete_many({"organization_id": org_id})
+    db.finance_choices.delete_many({"organization_id": org_id})   # the answers were about these books
     return {"disconnected": True}

@@ -85,13 +85,15 @@ def test_other_currency_is_counted_not_added():
 
 def test_payables_ignore_paid_bills():
     p = snap()["payables"]
-    assert p == {"total": 650, "open_count": 2, "overdue_total": 400, "overdue_count": 1}
+    assert {k: p[k] for k in ("total", "open_count", "overdue_total", "overdue_count")} == {
+        "total": 650, "open_count": 2, "overdue_total": 400, "overdue_count": 1,
+    }
 
 
 def test_sales_collections_costs_and_profit_by_month_and_financial_year():
     s = snap()
-    assert s["sales"] == {"this_month": 1500, "last_month": 2000, "this_fy": 5000}      # draft 5000 and Mar 9999 are out
-    assert s["collections"] == {"this_month": 500, "last_month": 1000}
+    assert {k: s["sales"][k] for k in ("this_month", "last_month", "this_fy")} == {"this_month": 1500, "last_month": 2000, "this_fy": 5000}   # draft 5000 and Mar 9999 are out
+    assert {k: s["collections"][k] for k in ("this_month", "last_month")} == {"this_month": 500, "last_month": 1000}
     assert s["expenses"]["this_month"] == 900 and s["expenses"]["last_month"] == 800    # expenses + bills by bill date
     assert s["expenses"]["this_fy"] == 1700
     assert s["expenses"]["top_categories_this_month"] == [{"category": "Rent", "amount": 400}, {"category": "Travel", "amount": 100}]
@@ -274,8 +276,8 @@ async def test_fetch_raw_asks_for_the_whole_financial_year(zoho, monkeypatch):
     monkeypatch.setattr(books.BooksClient, "list_all", spy)
     await books.fetch_raw(books.BooksClient("t", "1"), date(2026, 11, 23), 4)
     window = {path: params for path, params in seen if "date_start" in params}
-    # the last 12 whole months: long enough for the 6-month trend AND for any financial-year start (April = 7 months back)
-    assert window["/expenses"]["date_start"] == "2025-12-01" and window["/invoices"]["date_start"] == "2025-12-01"
+    # this month and the 12 before it: long enough for the 6-month trend, the same month of last year, and any financial-year start
+    assert window["/expenses"]["date_start"] == "2025-11-01" and window["/invoices"]["date_start"] == "2025-11-01"
     assert window["/invoices"]["date_end"] == "2026-11-23" and window["/expenses"]["date_end"] == "2026-11-23"
     assert [p for p, params in seen if params.get("status") == "unpaid"] == ["/invoices"], "receivables are fetched of every age"
 
@@ -297,6 +299,7 @@ async def test_fetch_raw_asks_for_the_newest_rows_first(zoho, monkeypatch):
 
 def test_auth_url_asks_only_for_read_permissions(monkeypatch):
     monkeypatch.setattr(settings, "ZOHO_BOOKS_CLIENT_ID", "1000.TEST")
+    monkeypatch.setattr(settings, "ZOHO_BOOKS_ACCOUNTS_URL", "https://accounts.zoho.in")
     url = books.auth_url("st~ate", "https://vsllp.live/api/v1/books/callback")
     assert url.startswith("https://accounts.zoho.in/oauth/v2/auth?client_id=1000.TEST")
     assert "access_type=offline" in url and "redirect_uri=https%3A%2F%2Fvsllp.live%2Fapi%2Fv1%2Fbooks%2Fcallback" in url
@@ -315,6 +318,9 @@ def world(offline_db, monkeypatch):
     offline_db.emp_user = person("emp-uid", offline_db.emp)
     monkeypatch.setattr(settings, "ZOHO_BOOKS_CLIENT_ID", "1000.TEST")
     monkeypatch.setattr(settings, "ZOHO_BOOKS_CLIENT_SECRET", "secret-for-tests")
+    # pinned, so the tests do not depend on which Zoho data centre a developer's own .env points at
+    monkeypatch.setattr(settings, "ZOHO_BOOKS_ACCOUNTS_URL", "https://accounts.zoho.in")
+    monkeypatch.setattr(settings, "ZOHO_BOOKS_API_URL", "https://www.zohoapis.in/books/v3")
     books_sync._locks.clear()
     return offline_db
 
@@ -568,6 +574,9 @@ async def test_opening_the_dashboard_with_old_figures_refreshes_behind_it(world,
 async def test_choosing_another_organization_drops_the_old_figures(world, monkeypatch, fake_fetch):
     connect(world)
     world.db.books_snapshots.insert_one({"organization_id": world.org, "fetched_at": datetime.utcnow(), "data": {"receivables": {"total": 777}}})
+    # an answer given about the previous books ("always use Zoho Books") must not carry over to the new ones
+    world.db.finance_choices.insert_one({"organization_id": world.org, "metric": "revenue", "choice": "books", "scope": "always"})
+    world.db.finance_choices.insert_one({"organization_id": "another-org", "metric": "revenue", "choice": "books", "scope": "always"})
 
     async def list_orgs(self):
         return [{"organization_id": 60031174985, "name": "TEST FREE", "currency_code": "INR"}]
@@ -576,11 +585,14 @@ async def test_choosing_another_organization_drops_the_old_figures(world, monkey
     await books_api.select_books_org(books_api.SelectOrg(books_org_id="60031174985"), organization_id=world.org, current_user=world.owner)
     await asyncio.gather(*list(books_api._background))
     assert world.db.books_snapshots.find_one({"organization_id": world.org})["data"]["receivables"]["total"] == 2000
+    assert world.db.finance_choices.count_documents({"organization_id": world.org}) == 0
+    assert world.db.finance_choices.count_documents({"organization_id": "another-org"}) == 1, "other companies' answers are untouched"
 
 
 async def test_disconnect_removes_the_connection_the_figures_and_asks_zoho_to_revoke(world, fake_fetch, monkeypatch):
     connect(world)
     await books_sync.sync_org(world.db, world.org, today=TODAY)
+    world.db.finance_choices.insert_one({"organization_id": world.org, "metric": "revenue", "choice": "books", "scope": "always"})
     revoked = []
 
     async def revoke(token):
@@ -590,6 +602,7 @@ async def test_disconnect_removes_the_connection_the_figures_and_asks_zoho_to_re
     assert await books_api.disconnect(organization_id=world.org, current_user=world.owner) == {"disconnected": True}
     assert revoked == ["ref-token-1"]
     assert world.db.books_connections.count_documents({}) == 0 and world.db.books_snapshots.count_documents({}) == 0
+    assert world.db.finance_choices.count_documents({"organization_id": world.org}) == 0
     out = await books_api.status(organization_id=world.org, current_user=world.owner)
     assert out["connected"] is False and out["configured"] is True
 

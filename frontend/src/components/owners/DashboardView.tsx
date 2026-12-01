@@ -3576,7 +3576,8 @@ export default function DashboardView({ onCreateGoal }: { onCreateGoal?: () => v
         <WeeklyReportGenerator />
       </CollapsibleSection>
 
-      <CollapsibleSection title="Financial Metrics" icon={DollarSign} defaultExpanded={false}>
+      {/* the company's money: always open, it is the point of the page */}
+      <CollapsibleSection title="Financial Metrics" icon={DollarSign} alwaysOpen>
         <FinancialSection organizationId={organization?.id || ""} />
       </CollapsibleSection>
 

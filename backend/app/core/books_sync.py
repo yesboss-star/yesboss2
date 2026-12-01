@@ -12,7 +12,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from .books_snapshot import build_snapshot, normalize_fy_month
+from .books_snapshot import SNAPSHOT_SCHEMA, build_snapshot, normalize_fy_month
 from .zoho import books
 
 logger = logging.getLogger("yesboss.books_sync")
@@ -141,4 +141,8 @@ def describe_org(books_org: dict[str, Any]) -> dict[str, Any]:
 
 def is_stale(snapshot: dict[str, Any] | None) -> bool:
     fetched = (snapshot or {}).get("fetched_at")
-    return not isinstance(fetched, datetime) or datetime.utcnow() - fetched > STALE_AFTER
+    if not isinstance(fetched, datetime) or datetime.utcnow() - fetched > STALE_AFTER:
+        return True
+    # a snapshot saved by older code lacks figures the cards need: refresh it now instead of waiting for it to age
+    data = (snapshot or {}).get("data")
+    return bool(data) and (data.get("schema") or 1) < SNAPSHOT_SCHEMA
