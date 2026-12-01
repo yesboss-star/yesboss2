@@ -8,7 +8,9 @@ from fastapi import HTTPException
 
 import app.api.finance_overview as api
 from app.core.books_snapshot import build_snapshot
+import app.api.strategy_chat as chat_api
 from app.core import books_sync
+from app.core.finance_auto import forget_file_figures
 from app.core.finance_cards import build_file_section, build_insights, build_overview, compare, decided_choice
 
 TODAY = date(2026, 11, 23)
@@ -322,7 +324,11 @@ def test_a_snapshot_from_older_code_gets_no_cards_and_is_refreshed_at_once():
     old["payables"].pop("due_next_30"), old["payables"].pop("due_next_7")   # what an old snapshot really looks like
     out = build_overview({"data": old}, None, {}, TODAY)
     assert out == {"available": False, "currency": None, "summary": None, "cards": [], "file": None},         "missing figures must not be read as zero (a bills card saying nothing is due)"
+    two = snap()
+    two["schema"] = 2        # the previous version, which did not record how far back cut-off lists reach
+    assert build_overview({"data": two}, None, {}, TODAY)["available"] is False
     fresh = datetime.utcnow()
+    assert books_sync.is_stale({"data": two, "fetched_at": fresh}) is True
     assert books_sync.is_stale({"data": old, "fetched_at": fresh}) is True, "an old-format snapshot is refreshed now, not after 30 minutes"
     assert books_sync.is_stale({"data": snap(), "fetched_at": fresh}) is False
     assert books_sync.is_stale({"data": snap(), "fetched_at": fresh - timedelta(hours=2)}) is True
@@ -362,3 +368,97 @@ async def test_an_answer_for_an_older_file_is_not_saved_against_a_newer_one(worl
     out = await api.save_choice(api.Choice(metric="revenue", choice="file", scope="this_file", file_key=str(new["_id"])), organization_id=world.org, current_user=world.owner)
     assert out["file"]["questions"] == []
     assert world.db.finance_choices.find_one({})["file_key"] == str(new["_id"])
+
+
+# ============================================================================================ deleting a file
+def seed_two_files(w):
+    gone = {**record(), "organization_id": w.org, "file_id": "file-gone"}
+    kept = {**record(), "organization_id": w.org, "file_id": "file-kept"}
+    other_org = {**record(), "organization_id": "someone-else", "file_id": "file-gone"}    # same id in another company: untouched
+    for r in (gone, kept, other_org):
+        r["_id"] = ObjectId()
+        w.db.financial_metrics.insert_one(r)
+    for choice in (
+        {"metric": "revenue", "choice": "file", "scope": "this_file", "file_key": str(gone["_id"])},
+        {"metric": "expenses", "choice": "books", "scope": "always", "file_key": str(gone["_id"])},
+        {"metric": "net_profit", "choice": "file", "scope": "this_file", "file_key": str(kept["_id"])},
+    ):
+        w.db.finance_choices.insert_one({"organization_id": w.org, **choice})
+    return gone, kept, other_org
+
+
+def test_forgetting_a_file_removes_its_figures_and_only_the_answers_about_that_file(world):
+    gone, kept, other_org = seed_two_files(world)
+    assert forget_file_figures(world.db, world.org, "file-gone") == 1
+    left = {r["file_id"] + "@" + r["organization_id"] for r in world.db.financial_metrics.find({})}
+    assert left == {f"file-kept@{world.org}", "file-gone@someone-else"}
+    assert {c["metric"] for c in world.db.finance_choices.find({})} == {"expenses", "net_profit"},         "an \"always\" answer is not about a file, and another file's answer stays"
+    assert forget_file_figures(world.db, world.org, "file-gone") == 0 and forget_file_figures(world.db, world.org, None) == 0
+
+
+async def test_deleting_a_file_in_the_app_removes_the_figures_read_from_it(world, monkeypatch):
+    async def no_memory(file_id):
+        return None
+
+    monkeypatch.setattr("app.core.memory.aforget_document", no_memory)
+    seed_two_files(world)
+    world.db.documents.insert_one({"file_id": "file-gone", "org_id": world.org, "user_id": "u", "filename": "TEST.txt", "file_path": ""})
+    out = await chat_api.delete_file("file-gone", organization_id=world.org, current_user=world.owner)
+    assert out["success"] is True
+    assert world.db.documents.count_documents({"file_id": "file-gone"}) == 0
+    assert world.db.financial_metrics.count_documents({"file_id": "file-gone", "organization_id": world.org}) == 0
+    assert world.db.financial_metrics.count_documents({"file_id": "file-kept"}) == 1
+
+    # the dashboard no longer has a file section or a question for the deleted file
+    store(world)   # a Zoho Books snapshot, so the overview is available
+    overview = await api.overview(organization_id=world.org, current_user=world.owner)
+    assert overview["available"] is True and overview["file"] is not None and overview["file"]["filename"] == "Q3.xlsx"
+    world.db.financial_metrics.delete_many({"organization_id": world.org})
+    assert (await api.overview(organization_id=world.org, current_user=world.owner))["file"] is None
+
+
+# ============================================================================================ cut-off lists
+CUT = dict(truncated=["expenses", "payables"], oldest_fetched={"expenses": "2026-09-12", "payables": "2026-09-20"})
+
+
+def test_a_cut_off_list_records_the_first_month_it_is_complete_from():
+    s = snap(**CUT)
+    assert s["coverage"] == {"expenses": "2026-10-01", "payables": "2026-10-01"}, "the oldest row's own month may be missing days"
+    assert snap()["coverage"] == {}, "a list read in full needs no coverage"
+    assert snap(truncated=["expenses"])["coverage"] == {"expenses": None}, "no dated rows: unknown, so not trusted"
+
+
+def test_a_recent_period_is_compared_even_when_the_list_was_cut_off_further_back():
+    # October is complete (the lists reach back to September), so the file's October figures can be compared
+    out = section(record({"expenses": {"value": 100000, "currency": "INR"}}), **CUT)
+    assert "expenses" not in {q["metric"] for q in out["questions"]}
+    assert by_id(out["cards"])["file_expenses"]["source"] == "both", "Zoho Books and the file agree: no question"
+
+
+def test_a_period_older_than_the_list_reaches_is_still_asked_about_and_says_why():
+    old = record({"period": {"start": "2026-08-01", "end": "2026-08-31"}, "expenses": {"value": 1, "currency": "INR"}})
+    q = [q for q in section(old, **CUT)["questions"] if q["metric"] == "expenses"][0]
+    assert q["state"] == "unclear" and "read in full only from Oct 2026" in q["reason"]
+
+
+def test_cut_off_without_a_known_reach_stays_cautious():
+    out = section(record(), truncated=["expenses", "payables"])      # old behaviour: no coverage recorded
+    assert {q["metric"] for q in out["questions"]} >= {"expenses", "net_profit"}
+
+
+def test_spending_also_depends_on_the_bills_list():
+    # expenses were read in full, but the bills list was cut off before October: October spending is not trustworthy
+    out = section(record(), truncated=["payables"], oldest_fetched={"payables": "2026-10-20"})
+    assert "expenses" in {q["metric"] for q in out["questions"]}
+
+
+def test_cards_that_compare_months_only_use_months_read_in_full():
+    cards = by_id(build_insights(snap(**CUT), TODAY)[0])
+    assert cards["runway"]["foot"] == "Zoho Books · average of the last 1 full month", "September and August are not fully read"
+    assert cards["runway"]["headline"]["value"] == 4.5          # 450000 / October's 100000
+    far = by_id(build_insights(snap(truncated=["expenses", "payables"], oldest_fetched={"expenses": "2026-11-10", "payables": "2026-11-10"}), TODAY)[0])
+    assert "runway" not in far, "no complete month at all: no average is invented"
+    assert "expense_jumps" not in far, "last month's categories are not complete, so no jump is claimed"
+    lines = {line["label"]: line for line in far["month_compare"]["lines"]}
+    assert lines["Spending vs Oct 2026"]["text"] == "not fully read from Zoho Books"
+    assert lines["Sales vs Oct 2026"]["kind"] == "percent", "sales were read in full"

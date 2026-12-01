@@ -20,11 +20,13 @@ from typing import Any
 from .books_snapshot import SNAPSHOT_SCHEMA, month_key, parse_date, shift_month
 
 # The file figures that Zoho Books can also work out, and where they come from in the snapshot.
+# "sections" are the Zoho Books lists a figure is built from: spending counts expenses AND supplier bills.
 COMPARABLE = {
     "revenue": {"title": "Revenue", "sections": ("sales",)},
-    "expenses": {"title": "Spending", "sections": ("expenses",)},
-    "net_profit": {"title": "Profit", "sections": ("sales", "expenses")},
+    "expenses": {"title": "Spending", "sections": ("expenses", "payables")},
+    "net_profit": {"title": "Profit", "sections": ("sales", "expenses", "payables")},
 }
+COSTS = ("expenses", "payables")
 CHOICES = {"books", "file", "both"}
 SCOPES = {"always", "this_file"}
 
@@ -59,6 +61,25 @@ def _monthly(snap: dict[str, Any], key: str, field: str) -> float:
     return float(((snap.get("monthly") or {}).get(key) or {}).get(field) or 0.0)
 
 
+def _covered(snap: dict[str, Any], sections: tuple[str, ...], first_day: date) -> bool:
+    """True when every list in `sections` was read in full for the month that starts on `first_day`.
+
+    A list that hit the page limit was read newest date first, so it is complete from a certain month on
+    (snapshot "coverage"). If that month is not known, the list counts as not complete at all."""
+    truncated = set(snap.get("truncated") or [])
+    coverage = snap.get("coverage") or {}
+    for section in sections:
+        if section in truncated:
+            since = parse_date(coverage.get(section))
+            if since is None or first_day < since:
+                return False
+    return True
+
+
+def _month_covered(snap: dict[str, Any], sections: tuple[str, ...], key: str) -> bool:
+    return _covered(snap, sections, date(int(key[:4]), int(key[5:7]), 1))
+
+
 def _card(card_id: str, title: str, tone: str, headline: dict[str, Any], lines: list[dict[str, Any]], foot: str,
           bar: dict[str, Any] | None = None, source: str = "books", badge: str | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {"id": card_id, "title": title, "tone": tone, "headline": headline, "lines": lines,
@@ -76,12 +97,15 @@ def _runway_card(snap: dict[str, Any], today: date) -> tuple[dict[str, Any] | No
     if not accounts:
         return None, None
     cash = float((snap.get("cash") or {}).get("total") or 0.0)
-    keys = [month_key(shift_month(today, -i)) for i in (1, 2, 3)]
-    monthly_spend = sum(_monthly(snap, k, "costs") for k in keys) / 3
+    # the last 3 full months, leaving out any month Zoho Books' lists were not read in full for (never a partial average)
+    keys = [k for k in (month_key(shift_month(today, -i)) for i in (1, 2, 3)) if _month_covered(snap, COSTS, k)]
+    if not keys:
+        return None, None
+    monthly_spend = sum(_monthly(snap, k, "costs") for k in keys) / len(keys)
     if monthly_spend <= 0:
         return None, None
     lines = [_money_line("Cash now", cash), _money_line("Spent a month, on average", monthly_spend)]
-    foot = "Zoho Books · average of the last 3 full months"
+    foot = f"Zoho Books · average of the last {len(keys)} full month{'' if len(keys) == 1 else 's'}"
     if cash <= 0:
         return _card("runway", "Cash runway", "bad", {"kind": "text", "text": "No cash to measure"}, lines, foot), \
             ("Cash is below zero in Zoho Books." if cash < 0 else "There is no cash in Zoho Books.")
@@ -177,11 +201,17 @@ def _month_card(snap: dict[str, Any], today: date) -> dict[str, Any] | None:
     if not any((sales, last_sales, year_sales, spent, last_spent)):
         return None
     so_far = today.day < calendar.monthrange(today.year, today.month)[1]
+    # a comparison is only made with a month Zoho Books' lists were read in full for; otherwise the line says so
+    unread = "not fully read from Zoho Books"
+    sales_vs_last = _change(sales, last_sales) if _month_covered(snap, ("sales",), last_key) else None
+    sales_vs_year = _change(sales, year_sales) if _month_covered(snap, ("sales",), year_key) else None
+    spent_vs_last = _change(spent, last_spent) if _month_covered(snap, COSTS, last_key) and _month_covered(snap, COSTS, this_key) else None
     lines = [
-        _pct_line(f"Sales vs {_month_label(last_key)}", _change(sales, last_sales), True, "no sales then"),
-        _pct_line(f"Sales vs {_month_label(year_key)}", _change(sales, year_sales), True, "no sales then"),
+        _pct_line(f"Sales vs {_month_label(last_key)}", sales_vs_last, True, "no sales then" if _month_covered(snap, ("sales",), last_key) else unread),
+        _pct_line(f"Sales vs {_month_label(year_key)}", sales_vs_year, True, "no sales then" if _month_covered(snap, ("sales",), year_key) else unread),
         _money_line("Spent this month", spent),
-        _pct_line(f"Spending vs {_month_label(last_key)}", _change(spent, last_spent), False, "no spending then"),
+        _pct_line(f"Spending vs {_month_label(last_key)}", spent_vs_last, False,
+                  "no spending then" if _month_covered(snap, COSTS, last_key) and _month_covered(snap, COSTS, this_key) else unread),
     ]
     return _card(
         "month_compare", f"Sales, {today.strftime('%B')}" + (" so far" if so_far else ""), "neutral",
@@ -190,7 +220,10 @@ def _month_card(snap: dict[str, Any], today: date) -> dict[str, Any] | None:
     )
 
 
-def _jumps_card(snap: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+def _jumps_card(snap: dict[str, Any], today: date) -> tuple[dict[str, Any] | None, str | None]:
+    # needs this month AND last month of expense categories read in full, or "this rose 60%" could be a half-read month
+    if not (_month_covered(snap, ("expenses",), month_key(today)) and _month_covered(snap, ("expenses",), month_key(shift_month(today, -1)))):
+        return None, None
     exp = snap.get("expenses") or {}
     this_cats = {c["category"]: float(c["amount"]) for c in exp.get("categories_this_month") or []}
     last_cats = {c["category"]: float(c["amount"]) for c in exp.get("categories_last_month") or []}
@@ -229,7 +262,7 @@ def build_insights(snap: dict[str, Any], today: date) -> tuple[list[dict[str, An
     runway, runway_note = _runway_card(snap, today)
     bills, bills_note = _bills_card(snap)
     customers, customers_note = _customers_card(snap)
-    jumps, jumps_note = _jumps_card(snap)
+    jumps, jumps_note = _jumps_card(snap, today)
     for priority, card, note in (
         (0, runway, runway_note), (1, bills, bills_note), (2, customers, customers_note), (3, jumps, jumps_note),
     ):
@@ -290,9 +323,16 @@ def compare(snap: dict[str, Any], metric: str, file_value: float, file_currency:
                 "reason": "Zoho Books covers only part of the period this file is about."}
     if not whole_months:
         return {"state": "unclear", "books": None, "reason": "The file's period does not start and end on whole months."}
-    truncated = set(snap.get("truncated") or [])
-    if truncated & set(COMPARABLE[metric]["sections"]):
-        return {"state": "unclear", "books": None, "reason": "Zoho Books has more entries than could be read, so its total is partial."}
+    # A list that hit the page limit is still complete from some month on (it is read newest first). Only a period that
+    # starts before that is unreliable.
+    first_month = date(start.year, start.month, 1)
+    for section in COMPARABLE[metric]["sections"]:
+        if section in set(snap.get("truncated") or []) and not _covered(snap, (section,), first_month):
+            since = parse_date((snap.get("coverage") or {}).get(section))
+            reason = "Zoho Books has more entries than could be read, so its total for this period is partial."
+            if since is not None:
+                reason += f" It was read in full only from {since.strftime('%b %Y')} on."
+            return {"state": "unclear", "books": None, "reason": reason}
 
     books = _books_value(snap, metric, keys)
     if file_currency and books_ccy and file_currency.upper() != books_ccy:

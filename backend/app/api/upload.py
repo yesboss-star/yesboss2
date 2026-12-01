@@ -174,5 +174,9 @@ async def delete_file(
         os.remove(file_doc["file_path"])
 
     db.files.delete_one({"_id": ObjectId(file_id)})
+    # the finance figures read from this file go too, so a deleted file no longer drives the dashboard
+    from ..core.finance_auto import forget_file_figures
+
+    forget_file_figures(db, file_doc.get("organization_id"), file_id)
 
     return {"success": True, "message": "File deleted"}

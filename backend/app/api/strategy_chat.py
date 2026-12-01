@@ -927,8 +927,10 @@ async def delete_file(
         if file_path and os.path.exists(file_path):
             os.remove(file_path)
         db.documents.delete_one({"file_id": file_id})
+        from ..core.finance_auto import forget_file_figures
         from ..core.memory import aforget_document
 
+        forget_file_figures(db, doc.get("org_id"), file_id)  # the finance figures read from it go too
         await aforget_document(file_id)  # its searchable text goes too, so answers can no longer quote it
         return {"success": True, "message": f"File '{doc.get('filename', 'unknown')}' deleted"}
 
@@ -936,6 +938,9 @@ async def delete_file(
     if file_path and os.path.exists(file_path):
         os.remove(file_path)
     db.files.delete_one({"_id": f["_id"]})
+    from ..core.finance_auto import forget_file_figures
+
+    forget_file_figures(db, f.get("organization_id"), str(f["_id"]))
     return {"success": True, "message": f"File '{f.get('filename', 'unknown')}' deleted"}
 
 

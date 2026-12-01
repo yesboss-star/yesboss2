@@ -18,7 +18,7 @@ from typing import Any
 
 # Bumped whenever the stored snapshot gains figures the dashboard cards rely on. A snapshot saved by older code
 # (no "schema", or a smaller number) is refreshed at once and is not used for the cards, so a missing figure is never read as zero.
-SNAPSHOT_SCHEMA = 2
+SNAPSHOT_SCHEMA = 3   # 3: records how far back each cut-off list was read ("coverage")
 
 IGNORED_STATUSES = {"draft", "void"}
 CASH_ACCOUNT_TYPES = {"bank", "cash"}
@@ -267,6 +267,13 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
             cash_total += balance
 
     truncated = sorted(set(raw.get("truncated") or []))
+    # For each list that was cut off: the first month it is complete from. Rows come newest first, so everything
+    # dated after the oldest row read is there; the oldest row's own month may be missing earlier days, so the
+    # first complete month is the next one. None means "unknown", which is treated as not complete at all.
+    coverage: dict[str, str | None] = {}
+    for section in truncated:
+        oldest = parse_date((raw.get("oldest_fetched") or {}).get(section))
+        coverage[section] = shift_month(oldest, 1).isoformat() if oldest else None
     if truncated:
         notes.append("Some lists were longer than the page limit, so figures for: " + ", ".join(truncated) + " are partial.")
     if other_currency:
@@ -323,6 +330,7 @@ def build_snapshot(raw: dict[str, Any], today: date, currency: str | None, fy_mo
         "series": series,
         "monthly": monthly,
         "truncated": truncated,
+        "coverage": coverage,
         "other_currency": other_currency,
         "notes": notes,
     }

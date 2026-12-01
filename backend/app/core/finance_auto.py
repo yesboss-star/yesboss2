@@ -52,6 +52,28 @@ def save_metrics(db, org_id: str, doc: dict[str, Any], metrics: dict[str, Any]) 
     return {"file_id": doc.get("file_id"), "filename": filename, "metrics": metrics}, trend
 
 
+def forget_file_figures(db, org_id: str | None, file_id: str | None) -> int:
+    """When a file is deleted, the finance figures read from it go too, together with any answer the owner gave about
+    them. Otherwise the deleted file keeps driving the Financial Metrics cards and the "which number?" question.
+    Returns how many readings were removed. Never raises: a failure here must not stop the file from being deleted."""
+    if not file_id:
+        return 0
+    try:
+        query: dict[str, Any] = {"file_id": str(file_id)}
+        if org_id:
+            query["organization_id"] = str(org_id)
+        ids = [r["_id"] for r in db.financial_metrics.find(query, {"_id": 1})]
+        if not ids:
+            return 0
+        db.financial_metrics.delete_many({"_id": {"$in": ids}})
+        # an answer such as "use the file for this period" belonged to that file; "always" answers are not about a file
+        db.finance_choices.delete_many({"scope": "this_file", "file_key": {"$in": [str(i) for i in ids]}})
+        return len(ids)
+    except Exception as e:
+        logger.warning("Could not remove the finance figures of a deleted file: %s", e.__class__.__name__)
+        return 0
+
+
 async def auto_extract_after_upload(file_id: str, org_id: str, uploader: Any) -> None:
     """Background step after an upload. Never raises: a failure here must not affect the upload."""
     try:

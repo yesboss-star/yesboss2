@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..books_snapshot import fy_start, shift_month
+from ..books_snapshot import fy_start, parse_date, shift_month
 from ..config import settings
 
 logger = logging.getLogger("yesboss.zoho.books")
@@ -197,6 +197,10 @@ async def fetch_raw(client: BooksClient, today: date, fy_month: int) -> tuple[di
         raw[name] = rows
         if cut:
             raw["truncated"].append(section)
+            # The lists are read newest date first, so a list that was cut off is still complete for recent months. Record
+            # how far back it reaches (its oldest row), so a comparison for a recent period can still be trusted.
+            dates = [d for d in (parse_date(r.get("date")) for r in rows) if d is not None]
+            raw.setdefault("oldest_fetched", {})[section] = min(dates).isoformat() if dates else None
 
     # Newest date first: Zoho's default order is by when a row was entered, so on a long list (this company has
     # thousands of expenses) a page limit could cut off recent, back-dated rows. With the newest dates first, a

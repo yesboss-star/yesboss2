@@ -612,3 +612,22 @@ async def test_another_organizations_connection_is_never_shown(world):
     world.db.books_connections.insert_one({"organization_id": other, "books_org_id": "9", "books_org_name": "Other Co", "status": "connected"})
     out = await books_api.status(organization_id=world.org, current_user=world.owner)
     assert out["connected"] is False and out["books_org"] is None
+
+
+
+async def test_fetch_raw_records_how_far_back_a_cut_off_list_reaches(zoho, monkeypatch):
+    async def fake_list_all(self, path, key, max_pages=5, **params):
+        if path == "/expenses":
+            return [{"date": "2026-11-20"}, {"date": "2026-09-12"}, {"date": "not a date"}, {"date": "2026-10-03"}], True   # cut off
+        if path == "/bills":
+            return [{"date": "2026-11-01"}], False                                                                    # read in full
+        if path == "/customerpayments":
+            return [{"amount": 1}], True                                                                              # cut off, no dates
+        return [], False
+
+    monkeypatch.setattr(books.BooksClient, "list_all", fake_list_all)
+    raw, _ = await books.fetch_raw(books.BooksClient("t", "1"), TODAY, 4)
+    assert set(raw["truncated"]) == {"expenses", "collections"}
+    assert raw["oldest_fetched"] == {"expenses": "2026-09-12", "collections": None}
+    s = build_snapshot(raw, TODAY, "INR", 4)
+    assert s["coverage"] == {"collections": None, "expenses": "2026-10-01"}
