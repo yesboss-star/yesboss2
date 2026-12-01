@@ -1,7 +1,8 @@
 import type { MetadataRoute } from "next";
+import { LANDING_PATH } from "@/lib/landing";
 
 // Makes YesBoss installable from Chrome on Android (and other browsers): its own icon and a full-screen window with no
-// browser bar. Opening /dashboard sends an owner to the dashboard and an employee to Let's Talk (see DashboardLayout);
+// browser bar. The installed app opens on Let's Talk for everyone (the Dashboard is one tap away for an owner);
 // someone who is signed out lands on the login page.
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -9,7 +10,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "YesBoss",
     short_name: "YesBoss",
     description: "Your AI business operating system",
-    start_url: "/dashboard",
+    start_url: LANDING_PATH,
     scope: "/",
     display: "standalone",
     orientation: "portrait",

@@ -3244,7 +3244,7 @@ function MarketTrendsSection() {
   );
 }
 
-function DataCharts({ goals, tasks }: { goals: any[]; tasks?: any[] }) {
+export function DataCharts({ goals, tasks }: { goals: any[]; tasks?: any[] }) {
   const [chartTasks, setChartTasks] = useState<any[]>([]);
   const { organization } = useOrganizationStore();
 
@@ -3559,10 +3559,6 @@ export default function DashboardView({ onCreateGoal }: { onCreateGoal?: () => v
       <DailyBrief />
 
       <AcceptedKPIBanner />
-
-      <CollapsibleSection title="Progress" icon={BarChart3} defaultExpanded>
-        <DataCharts goals={goals} />
-      </CollapsibleSection>
 
       <CollapsibleSection
         title="Weekly Report"

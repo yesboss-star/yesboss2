@@ -7,7 +7,8 @@ import { useOrganizationStore } from "@/stores/organizationStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { useGoalStore } from "@/stores/goalStore";
 import { useOrgChartStore } from "@/stores/orgChartStore";
-import { GoalSection } from "@/components/owners/DashboardView";
+import { GoalSection, DataCharts } from "@/components/owners/DashboardView";
+import CollapsibleSection from "@/components/owners/CollapsibleSection";
 import TaskBoardCard, { firstAssignee, isFinished, needsAttention } from "@/components/TaskBoardCard";
 import QuickAddTask from "@/components/QuickAddTask";
 import TaskSummaryCard from "@/components/TaskSummaryCard";
@@ -18,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { useIsPhone } from "@/hooks/useIsPhone";
 import { useScrollDown } from "@/hooks/useScrollDown";
 import { isAssignedTo, isInShared, matchesFilter, sharedLabel, taskDepartments, type FilterId, type TabId } from "@/lib/taskBoard";
-import { Plus, Search, Zap, CheckCheck, Users, User, UserX, Flag, Layers, Share2, Clock, ListFilter } from "lucide-react";
+import { BarChart3, Plus, Search, Zap, CheckCheck, Users, User, UserX, Flag, Layers, Share2, Clock, ListFilter } from "lucide-react";
 
 const COLUMN_PREVIEW = 8;
 
@@ -415,6 +416,13 @@ function TaskPageContent() {
               );
             })}
           </div>
+        )}
+
+        {/* task counts, goal progress and task completion: moved here from the Dashboard */}
+        {isOwner && (
+          <CollapsibleSection title="Progress" icon={BarChart3} defaultExpanded>
+            <DataCharts goals={goals} tasks={tasks} />
+          </CollapsibleSection>
         )}
 
         {isOwner && <GoalSection />}

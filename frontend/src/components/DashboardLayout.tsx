@@ -321,7 +321,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 </button>
               )}
               {showBrand && (
-                <Link href={isEmployee ? LANDING_PATH : "/dashboard"} className="flex items-center gap-2 cursor-pointer">
+                <Link href={LANDING_PATH} className="flex items-center gap-2 cursor-pointer">
                   <img src="/yesboss-logo.svg" alt="YesBoss" className="w-8 h-8 flex-shrink-0" />
                   <span className="text-lg font-bold whitespace-nowrap">
                     Yes<span className="text-primary">Boss</span>

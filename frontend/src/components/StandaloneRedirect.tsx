@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
+import { LANDING_PATH } from "@/lib/landing";
 
 const QUERY = "(display-mode: standalone)";
 
@@ -19,13 +20,13 @@ function useInstalledApp(): boolean {
 }
 
 /** The installed app is for working, not for the marketing website: if it ever lands on the public home page it goes
- *  straight on to the app (a signed-out person is sent to the login page from there). A covering screen hides the
+ *  straight on to Let's Talk (a signed-out person is sent to the login page from there). A covering screen hides the
  *  marketing page for the instant before the redirect. */
 export function StandaloneRedirect() {
   const installed = useInstalledApp();
   const router = useRouter();
   useEffect(() => {
-    if (installed) router.replace("/dashboard");
+    if (installed) router.replace(LANDING_PATH);
   }, [installed, router]);
   if (!installed) return null;
   return <div className="fixed inset-0 z-[100] bg-background" aria-hidden="true" />;
