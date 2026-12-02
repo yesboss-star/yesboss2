@@ -277,6 +277,15 @@ function QuestionCard({ question, onAnswer, onSkip, disabled, questionNumber, to
 }
 
 type Route = "assistant" | "journal" | "meeting_notes";
+
+/** Does this instruction ask for the notes to become tasks ("convert and assign this as tasks", "list the action items")?
+ *  Anything else ("summarise this", "who owns what?") is answered in the chat, and nothing is built. */
+/** Does the message point at the file that is already in this chat ("convert this", "assign them", "the notes")? */
+const refersToFile = (text: string) =>
+  /\b(this|that|it|these|those|them|the (?:notes|mom|minutes|file|document|meeting))\b/i.test(text) ||
+  /^\s*(?:please\s+)?(?:create|convert|make|build|add)\s+(?:the\s+)?(?:tasks?|action items?)\s*[.!]?\s*$/i.test(text); // the "Create tasks" button
+
+const wantsTasks = (text: string) => /\b(tasks?|action items?|actions|to-?dos?|assign(?:ed|ing)?|delegate)\b/i.test(text);
 /** Chat messages carry extra tags that are stored with them: a notes capture, and (on a reply that suggests the
  *  Journal) the personal message it is about. `route` marks older replies that were written to the journal. */
 type Tagged = SessionMessage & { route?: Route; capture_id?: string; suggest_journal?: string; need_action?: boolean; card?: CardKind | "brainstorm" | "journal_saved"; ideas?: BrainstormIdea[]; entry_id?: string };
@@ -1266,11 +1275,53 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     if (!session) return;
     const s = session;
 
+    // A notes file was answered about earlier in this chat, and this message asks for tasks from it: read that file now
+    // The file is remembered by THIS chat (saved with it), so it survives a reload and never leaks into another chat.
+    // The words must point at the file ("this", "it", "the notes"), so "assign Prince to fix the login" stays a normal request.
+    const rememberedId = s.context?.notes_file_id || "";
+    if (!attachedFile && rememberedId && wantsTasks(userMsg) && refersToFile(userMsg) && userMsg.length <= 200) {
+      const fileId = rememberedId;
+      const name = s.context?.notes_file_name || "Meeting notes";
+      updateSessionContext(s.id, { notes_file_id: "", notes_file_name: "" });
+      const askMsg: SessionMessage = { role: "user", content: userMsg, timestamp: nowMs() };
+      const base = [...messages, askMsg];
+      setMessages(base);
+      addMessage(s.id, askMsg);
+      await handleMeetingNotes({ text: "", title: name, fileId }, base, s);
+      return;
+    }
+
     // Upload file first (if attached) — before answering a question or sending text
+    let answerAboutFile = false; // a notes file, and a question about it rather than a request for tasks
+    let fileCtx: Record<string, string> | undefined; // the file's words, handed to the answer directly (the chat state is a tick behind)
     if (attachedFile) {
       const fileName = attachedFile.name;
-      if (userMsg && readsAsNotes) {
-        // MOM chosen and a file attached: what you typed is the instruction ("convert and assign this as tasks"),
+      if (!userMsg && readsAsNotes) {
+        // MOM chosen, a file attached and no instruction yet: nothing is read. Ask what to do, and keep the file attached.
+        const askWhat: SessionMessage = {
+          role: "assistant",
+          content: `What should I do with **${fileName}**? For example: *convert and assign this as tasks*, or *summarise this*.`,
+          timestamp: nowMs(),
+        };
+        setMessages([...messages, askWhat]);
+        addMessage(s.id, askWhat);
+        return;
+      }
+      if (userMsg && readsAsNotes && !wantsTasks(userMsg)) {
+        // A question about the notes ("summarise this", "who owns what?"): the file is read, nothing is built, and a
+        // later "now convert it to tasks" still finds the file.
+        answerAboutFile = true;
+        try {
+          const result = await uploadAttachedFile(userMsg);
+          if (result) {
+            if (result.fileId) updateSessionContext(s.id, { notes_file_id: result.fileId, notes_file_name: fileName });
+            setComposeMode(null);
+            fileCtx = { recently_uploaded_file: fileName, file_text_preview: result.textPreview || "" };
+            updateSessionContext(s.id, fileCtx);
+          }
+        } catch { /* proceed: the question is still answered */ }
+      } else if (userMsg && readsAsNotes) {
+        // MOM chosen and a file attached: what you typed asks for tasks ("convert and assign this as tasks"),
         // so the file is read now, as meeting notes. Nothing was read when you attached it.
         setLoading(true);
         try {
@@ -1292,7 +1343,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         }
         return;
       }
-      if (userMsg) {
+      if (answerAboutFile) {
+        // already uploaded above: no insights, and the question is answered below
+      } else if (userMsg) {
         // File + text: upload with text context, then proceed
         try {
           const result = await uploadAttachedFile(userMsg);
@@ -1309,13 +1362,18 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           const result = await uploadAttachedFile();
           if (result && result.fileId && (readsAsNotes || (await routeMessage(result.textPreview || fileName, { hasFile: true })) === "meeting_notes")) {
             setComposeMode(null);
-            // a file of meeting notes: read it like pasted notes
-            const fileMsg: SessionMessage = { role: "user", content: `📎 Uploaded: **${fileName}**`, timestamp: nowMs() };
-            const base = [...messages, fileMsg];
-            setMessages(base);
+            // a file that holds meeting notes: it is not read for tasks on its own. Ask what to do, like any chat with a file.
+            updateSessionContext(s.id, { notes_file_id: result.fileId, notes_file_name: fileName });
+            const fileMsg: SessionMessage = { role: "user", content: `📎 ${fileName}`, timestamp: nowMs() };
+            const askWhat: SessionMessage = {
+              role: "assistant",
+              content: `This looks like meeting notes. What should I do with **${fileName}**? For example: *convert and assign this as tasks*, or *summarise this*.`,
+              timestamp: nowMs(),
+            };
+            setMessages([...messages, fileMsg, askWhat]);
             addMessage(s.id, fileMsg);
+            addMessage(s.id, askWhat);
             updateSessionContext(s.id, { recently_uploaded_file: fileName, file_text_preview: result.textPreview || "" });
-            await handleMeetingNotes({ text: "", title: fileName, fileId: result.fileId }, base, s);
             return;
           }
           if (result) {
@@ -1365,7 +1423,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     }
 
     // "MOM" was chosen: these words are meeting notes, whatever they say
-    if (readsAsNotes) {
+    if (readsAsNotes && !answerAboutFile) {
       setComposeMode(null);
       await handleMeetingNotes({ text: userMsg }, updated, s);
       return;
@@ -1398,7 +1456,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
 
     // Meeting notes become tasks to assign. A personal reflection is never saved from here: Let's Talk only
     // suggests the Journal, which the person opens on purpose. Everything else stays with the assistant.
-    const route = skipJournalSuggestionRef.current ? "assistant" : await routeMessage(userMsg);
+    // a request ABOUT notes ("give me a summary for this mom") is a question for the assistant, never notes to turn into tasks
+    const asksAboutNotes = /^\s*(?:please\s+)?(?:give|show|tell|summari[sz]e|explain|what|who|when|how|can you|could you|list|read)\b/i.test(userMsg) && userMsg.length < 200;
+    const route = skipJournalSuggestionRef.current || answerAboutFile || asksAboutNotes ? "assistant" : await routeMessage(userMsg);
     skipJournalSuggestionRef.current = false;
     if (route === "journal") {
       suggestJournal(userMsg, updated, s);
@@ -1412,7 +1472,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
 
     // One message that holds several requests becomes ONE confirmation card with a row for each, so none is dropped.
     // Anything else (one request, a question, or if the check fails) carries on below exactly as before.
-    if (!opts?.skipSplit && organization?.id && userMsg.length >= 60) {
+    if (!opts?.skipSplit && !answerAboutFile && organization?.id && userMsg.length >= 60) {
       setLoading(true);
       setMessages([...updated, { role: "assistant", content: "", is_loading: true, timestamp: nowMs() }]);
       const found = await splitRequests(userMsg);
@@ -1438,6 +1498,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           setIsStreaming(true);
           setStreamingContent(streamedAnswer);
         },
+        fileCtx,
       );
       setIsStreaming(false);
       if (!data) return;

@@ -365,7 +365,8 @@ export const useSessionStore = create<SessionState>()(
           fetch(`${API_URL}/assistant/sessions/${sessionId}`, {
             method: "PUT",
             headers: getAuthHeaders(),
-            body: JSON.stringify({ context }),
+            // the server replaces the whole context, so it gets the merged one (sending only the new keys erased the rest)
+            body: JSON.stringify({ context: get().sessions.find((sess) => sess.id === sessionId)?.context ?? context }),
           }).catch(() => {});
         }
       },
