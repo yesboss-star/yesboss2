@@ -42,6 +42,25 @@ def test_two_separate_requests_with_the_same_action_word_are_still_several(text)
 
 
 @pytest.mark.parametrize("text", [
+    # two people each handed their own job in ONE sentence (this exact message was missed by the live site)
+    "ask krisha to prepare a report for yesboss issues and ask prince to test yesboss completely and the deadline for both the tasks will be tomorrow",
+    "Tell Ravi to send the March invoice to the client and ask Meena to reconcile the vendor statement by Friday",
+    "get Amit to book the venue and have Priya to collect the quotes before the review meeting",
+])
+def test_two_people_each_handed_a_job_in_one_sentence_is_several(text):
+    assert looks_like_several(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "ask krisha to prepare the yesboss issues report and also include the open risks and the owners for each",
+    "Please ask Prince to test the new login flow on staging by tomorrow evening and cover the password reset too",
+    "I told the team to plan the launch, so let me know if anything else needs a decision from the owners soon",
+])
+def test_one_person_handed_one_job_with_several_parts_is_not_several(text):
+    assert looks_like_several(text) is False
+
+
+@pytest.mark.parametrize("text", [
     "I want to plan the product launch for next quarter. Can you check the budget please?",
     "Please add a task for John to update the vendor list before Friday on the shared drive.",
     "We should review the pricing sheet. It has been a long time and nobody has looked at the old numbers in detail.",

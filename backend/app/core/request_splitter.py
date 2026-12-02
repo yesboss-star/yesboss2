@@ -22,9 +22,13 @@ PRIORITIES = ("low", "medium", "high")
 
 _ACTION_WORDS = re.compile(
     r"\b(add|assign|schedule|book|arrange|set up|handle|create|send|remind|follow up|prepare|update|review|call|ask|tell|"
-    r"organi[sz]e|maintain|keep|check|share|forward|plan|coordinate|collect|submit|confirm)\b",
+    r"organi[sz]e|maintain|keep|check|share|forward|plan|coordinate|collect|submit|confirm|test|write|fix|draft|finish|"
+    r"complete|verify)\b",
     re.IGNORECASE,
 )
+# "ask Krisha to ...", "tell Prince to ...": handing a piece of work to a named person. Two of these in one message are
+# two requests even when they are joined by "and" in a single sentence.
+_HANDED_TO_SOMEONE = re.compile(r"\b(?:ask|tell|get|have|let)\s+(?!to\b)[A-Za-z][\w'.-]*(?:\s+[A-Za-z][\w'.-]*)?\s+to\s+[A-Za-z]+", re.IGNORECASE)
 _QUESTION_START = re.compile(r"^\s*(how|what|why|when|which|who|where|can you explain|explain|tell me)\b", re.IGNORECASE)
 _BREAKS = re.compile(r"[\n;•]|\s\d+[.)]\s")
 _SENTENCES = re.compile(r"(?<=[.!?;])\s+|\n+|•")
@@ -51,7 +55,8 @@ def looks_like_several(text: str | None) -> bool:
         return False
     verbs = {m.group(1).lower() for m in _ACTION_WORDS.finditer(t)}
     parts = [p for p in _BREAKS.split(t) if len(p.strip()) > 12]
-    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2) or len(_action_sentences(t)) >= 2
+    handed = len(_HANDED_TO_SOMEONE.findall(t))
+    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2) or len(_action_sentences(t)) >= 2 or handed >= 2
 
 
 SPLIT_SYSTEM = """You split one message from a business owner into the separate requests it contains. You do not do anything: you only list the requests.
