@@ -48,6 +48,8 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col bg-background text-foreground">
         {/* Runs before the first paint: if the opening animation already played in this app session, skip it (see AppSplash) */}
         <script dangerouslySetInnerHTML={{ __html: "try{if(sessionStorage.getItem('yb_splash_done'))document.documentElement.classList.add('no-splash')}catch(e){}" }} />
+        {/* Apply the saved light or dark theme before the first paint (the theme chosen on the landing page carries over to login and sign up) */}
+        <script dangerouslySetInnerHTML={{ __html: "try{var u=JSON.parse(localStorage.getItem('yesboss-ui')||'null'),th=u&&u.state&&u.state.theme;if(th==='system')th=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';if(th==='light'||th==='dark')document.documentElement.setAttribute('data-theme',th)}catch(e){}" }} />
         <PwaSetup />
         <AppSplash />
         <ThemeProvider>

@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useState, useEffect, useRef, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -273,10 +274,7 @@ function LoginContent() {
 
         <div className="relative z-10 flex flex-col justify-center px-16">
           <div className="flex items-center gap-2 mb-8">
-            <img src="/yesboss-logo.svg" alt="YesBoss" className="w-10 h-10" />
-            <span className="text-2xl font-bold">
-              Yes<span className="text-primary">Boss</span>
-            </span>
+            <BrandLogo className="h-10" />
           </div>
 
           <h1 className="text-4xl font-bold mb-4 leading-tight">

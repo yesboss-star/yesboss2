@@ -28,6 +28,7 @@ import { ThemeToggleInline } from "@/components/ThemeToggleInline";
 import { NotificationDropdown } from "@/components/NotificationDropdown";
 import { LANDING_PATH } from "@/lib/landing";
 import { cn } from "@/lib/utils";
+import { BrandLogo } from "@/components/BrandLogo";
 import { useScrollDown } from "@/hooks/useScrollDown";
 import { useInstallPrompt } from "@/hooks/useInstallPrompt";
 import { useIsPhone } from "@/hooks/useIsPhone";
@@ -186,12 +187,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between p-4 border-b border-border">
         <Link href="/" className="flex items-center gap-2 cursor-pointer">
-          <img src="/yesboss-logo.svg" alt="YesBoss" className="w-8 h-8 flex-shrink-0" />
-          {sidebarOpen && (
-            <span className="text-lg font-bold whitespace-nowrap">
-              Yes<span className="text-primary">Boss</span>
-            </span>
-          )}
+          {sidebarOpen ? <BrandLogo className="h-7" /> : <BrandLogo variant="mark" className="w-8 h-8" />}
         </Link>
         {!isMobile && (
           <button
@@ -322,10 +318,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               )}
               {showBrand && (
                 <Link href={LANDING_PATH} className="flex items-center gap-2 cursor-pointer">
-                  <img src="/yesboss-logo.svg" alt="YesBoss" className="w-8 h-8 flex-shrink-0" />
-                  <span className="text-lg font-bold whitespace-nowrap">
-                    Yes<span className="text-primary">Boss</span>
-                  </span>
+                  <BrandLogo className="h-7" />
                 </Link>
               )}
             </div>

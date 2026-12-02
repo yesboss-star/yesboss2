@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
@@ -1156,10 +1157,7 @@ function OwnerOnboardingContent() {
       <header className="border-b border-border">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2 cursor-pointer">
-            <img src="/yesboss-logo.svg" alt="YesBoss" className="w-8 h-8" />
-            <span className="text-lg font-bold">
-              Yes<span className="text-primary">Boss</span>
-            </span>
+            <BrandLogo className="h-8" />
           </Link>
 
           <div className="flex items-center gap-4">

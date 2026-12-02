@@ -541,3 +541,8 @@ html[data-skin="paper"] [class*="hover:-translate"]:hover { transform: none; }
     color: #2f5d3f;
   }
 }
+
+/* The YesBoss logo has two versions: ivory text for dark screens (the default) and dark text for light screens. */
+.brand-on-light { display: none; }
+[data-theme="light"] .brand-on-light { display: block; }
+[data-theme="light"] .brand-on-dark { display: none; }

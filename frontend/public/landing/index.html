@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>YesBoss: your executive AI assistant</title>
+<meta name="description" content="YesBoss knows your goals, your team and your numbers. Ask in English, Hindi or Hinglish and it answers, assigns the work and follows up.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="YesBoss: your executive AI assistant">
+<meta property="og:description" content="Ask anything about your business. YesBoss answers, assigns the work and follows up.">
+<meta property="og:image" content="/landing/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#101010">
+<!-- pre-launch: keep the site out of search results until launch (remove this line at launch) -->
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="/landing/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://api.fontshare.com" crossorigin>
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@500,700,800&f[]=switzer@400,500,600&display=swap">
+<link rel="stylesheet" href="/landing/styles.css?v=12019">
+<script>try{if(window.matchMedia("(display-mode: standalone)").matches)location.replace("/dashboard/home")}catch(e){}</script>
+<script>document.documentElement.classList.add('js');try{var u=null;try{u=JSON.parse(localStorage.getItem('yesboss-ui')||'null')}catch(e){}var a=u&&u.state&&u.state.theme;var t=new URLSearchParams(location.search).get('theme')||(a==='light'||a==='dark'?a:null)||localStorage.getItem('yb-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="yb-mark" viewBox="30 34 196 192"><path fill="currentColor" d="M36.00 38.00 L94.00 38.00 L128.00 96.00 L162.00 38.00 L220.00 38.00 L178.49 105.93 L96.90 137.66 Z M168.17 122.82 L154.00 146.00 L154.00 218.00 L102.00 218.00 L102.00 148.55 Z"/></symbol></defs></svg>
+
+<header class="nav" id="nav">
+  <div class="wrap nav__bar">
+    <a class="logo" href="#top" aria-label="YesBoss, back to top"><img class="logo__img logo__img--dark" src="/landing/logo-dark.svg" alt="YesBoss" width="145" height="28"><img class="logo__img logo__img--light" src="/landing/logo-light.svg" alt="" aria-hidden="true" width="145" height="28"></a>
+    <nav class="nav__links" aria-label="Main">
+      <a href="#features">Product</a>
+      <a href="#journal">Journal</a>
+      <a href="#security">Security</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <button class="theme-btn" id="theme-btn" type="button" aria-label="Switch to light mode"><svg class="ti ti--sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8"/></svg><svg class="ti ti--moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg></button>
+    <a class="nav__login" href="/login" data-auth="login">Log in</a>
+    <a class="btn btn--primary btn--sm" href="#" data-auth="signup">Sign up</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero__glow" aria-hidden="true"></div>
+    <div class="hero__grid" aria-hidden="true"></div>
+    <div class="wrap">
+      <h1 aria-label="Your business, answered.">
+        <span class="line"><span>Your business,</span></span>
+        <span class="line"><span class="accent">answered.</span></span>
+      </h1>
+      <p class="lead" data-hero>YesBoss is the executive AI assistant that knows your goals, your team and your numbers. Ask in English, Hindi or Hinglish. It answers, assigns the work and follows up.</p>
+      <div class="hero__cta" data-hero>
+        <a class="btn btn--primary" href="#features">See what it does <svg class="arr" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10M8 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <a class="btn btn--ghost" href="#journal">Meet the journal</a>
+      </div>
+
+      <div class="stage">
+        <div class="window" id="window" role="img" aria-label="The owner asks YesBoss what needs attention today. It names a late project, an overdue payment and a missing meeting deck, and offers to nudge the people responsible.">
+          <div class="window__bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span><b>Morning brief</b> · Monday</span><span class="sp"></span><span>Zoho · Google Calendar</span></div>
+          <div class="window__body" aria-hidden="true">
+            <div class="side">
+              <div class="side__ask">Ask YesBoss anything…</div>
+              <div class="side__item is-on"><i>MB</i><b>Morning brief</b><time>9:02</time><span>3 things need you today</span></div>
+              <div class="side__item"><i>SW</i><b>Sales this week</b><time>8:40</time><span>₹42.6 L booked, 8% up</span></div>
+              <div class="side__item"><i>HP</i><b>Hiring plan</b><time>Fri</time><span>2 roles open in Pune</span></div>
+              <div class="side__item"><i>CR</i><b>Collections</b><time>Thu</time><span>₹6.2 L overdue</span></div>
+            </div>
+            <div class="chat">
+              <div class="msg msg--me" data-step>What needs my attention today?</div>
+              <div class="tool" data-step>Reading 14 goals, 62 tasks and today’s calendar</div>
+              <div class="msg msg--bot" data-step>Three things. The <b>Pune showroom</b> fit-out is 4 days late with Rohan. <b>₹6.2 L</b> from Sharma Traders is 30 days overdue. And Neha still owes you the deck for the 4 pm bank meeting.</div>
+              <div class="acts" data-step><span>Nudge Rohan</span><span>Remind accounts</span><span>Ping Neha</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATEMENT -->
+  <section class="section statement">
+    <div class="wrap">
+      <p id="statement">Most owners spend the day chasing updates. YesBoss does the chasing, so you can get back to building the business.</p>
+    </div>
+  </section>
+
+  <!-- FEATURES: hub diagram (YesBoss at the centre, seven spokes) -->
+  <section class="section hubsec" id="features">
+    <div class="hubsec__dots" aria-hidden="true"></div>
+    <div class="wrap">
+      <div class="head head--center">
+        <span class="eyebrow eyebrow--dark" data-reveal>What YesBoss does</span>
+        <h2 data-split>Everything runs through <span class="hl">one assistant.</span></h2>
+        <p class="lead lead--dark" data-reveal>Seven parts of your business, connected to one brain that reads them all, answers your questions and keeps your team moving.</p>
+      </div>
+      <div class="hub" id="hub" role="img" aria-label="YesBoss at the centre, connected to business analytics, goals and tasks, live dashboards, the smart journal, meetings and calendar, reports and insights, and documents.">
+        <svg class="hub__svg" viewBox="0 0 1100 640" aria-hidden="true"><defs id="hub-defs"></defs><g id="hub-spokes"></g><g id="hub-pulses"></g></svg>
+        <div class="hub__core" aria-hidden="true">
+          <span class="hub__ring hub__ring--a"></span><span class="hub__ring hub__ring--b"></span>
+          <span class="hub__logo"><svg class="ybm ybm--hub" viewBox="0 0 196 192" aria-hidden="true"><use href="#yb-mark"/></svg></span>
+        </div>
+        <div id="hub-nodes"></div>
+      </div>
+      <ul class="hub-list" id="hub-list" aria-label="What YesBoss does"></ul>
+      <div class="detail" id="detail">
+        <div class="detail__nav">
+          <button class="dnav" type="button" id="dprev" aria-label="Previous feature"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <div class="dchips" id="dchips" role="tablist" aria-label="Features"><span class="dchips__ind" id="dind" aria-hidden="true"></span></div>
+          <button class="dnav" type="button" id="dnext" aria-label="Next feature"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <div class="detail__text" aria-live="polite">
+          <span class="detail__n" id="detail-n">01 / 07</span>
+          <h3 id="detail-title">Business analytics</h3>
+          <p id="detail-body"></p>
+        </div>
+        <div class="detail__vis" id="detail-vis" aria-hidden="true"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPARISON: why YesBoss -->
+  <section class="section cmpsec" id="why">
+    <div class="wrap cmpwrap">
+      <div class="head" style="margin:0">
+        <span class="eyebrow" data-reveal>Uncompromising distinction</span>
+        <h2 data-reveal>Not another<br><span class="accent">chatbot.</span></h2>
+        <p class="lead" data-reveal>Built for the business owner, not for everyone. Here is how YesBoss compares with general AI chatbots and the AI features bolted onto other apps.</p>
+      </div>
+      <div class="cmp" id="cmp">
+        <table>
+          <caption class="sr">How YesBoss compares with AI chatbots and AI inside other apps</caption>
+          <thead><tr><th scope="col">Capabilities</th><th scope="col">AI chatbots</th><th scope="col">AI in apps</th><th scope="col" class="cmp__us"><span class="cmp__badge"><svg class="ybm ybm--badge" viewBox="0 0 196 192" aria-hidden="true"><use href="#yb-mark"/></svg>YesBoss</span></th></tr></thead>
+          <tbody><tr><th scope="row">Built for business owners</th><td class=""><span class="cmp__ic" title="Not built"><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg><span class="sr">Not built</span></span></td><td class=""><span class="cmp__ic" title="Not built"><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg><span class="sr">Not built</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr><tr><th scope="row">Zoho, Google and Microsoft in one owner cockpit</th><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr><tr><th scope="row">One ₹ KPI health view</th><td class=""><span class="cmp__ic" title="Not built"><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg><span class="sr">Not built</span></span></td><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr><tr><th scope="row">Assigns tasks to your team and follows up</th><td class=""><span class="cmp__ic" title="Not built"><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg><span class="sr">Not built</span></span></td><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr><tr><th scope="row">Hinglish voice journal for owners</th><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class=""><span class="cmp__ic" title="Not built"><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg><span class="sr">Not built</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr><tr><th scope="row">Private decision log and idea vault</th><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class=""><span class="cmp__ic" title="Limited"><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg><span class="sr">Limited</span></span></td><td class="cmp__us"><span class="cmp__ic" title="Supported"><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="sr">Supported</span></span></td></tr></tbody>
+        </table>
+        <div class="cmp__legend" aria-hidden="true"><span><svg class="ic-yes" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg> Supported</span><span><svg class="ic-part" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z"/></svg> Limited</span><span><svg class="ic-no" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg> Not built</span></div>
+        <p class="cmp__note">Comparison based on publicly available features of leading general AI chatbots and AI assistants built into business apps, as of November 2026.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- JOURNAL -->
+  <section class="section" id="journal">
+    <div class="wrap split">
+      <div>
+        <span class="eyebrow" data-reveal>Smart journal</span>
+        <h2 data-reveal style="margin-top:20px">A private journal that talks back.</h2>
+        <p class="lead" data-reveal style="margin-top:24px">Write or speak in English, Hindi or Hinglish and hear a natural voice reply. YesBoss tracks your mood, logs your decisions and keeps every idea safe.</p>
+        <ul class="checks" data-reveal>
+          <li>Daily and weekly recaps</li>
+          <li>Decision log and idea vault</li>
+          <li>Visible only to you</li>
+        </ul>
+      </div>
+      <div class="voice" data-reveal aria-label="A journal entry spoken in Hinglish, with YesBoss replying" role="img">
+        <div class="voice__top" aria-hidden="true"><span>Evening journal</span><span>03:12</span></div>
+        <div class="orb" aria-hidden="true"></div>
+        <div class="voice__lines" aria-hidden="true">
+          <div class="vline vline--me" data-type>Aaj decide kiya, Pune launch ek hafta aage karenge.</div>
+          <div class="vline vline--bot" data-type>Done. Added to your decision log, and I’ll tell the team tomorrow at 9.</div>
+        </div>
+        <div class="wave" aria-hidden="true"><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i><i style="--i:7"></i><i style="--i:8"></i><i style="--i:9"></i><i style="--i:10"></i><i style="--i:11"></i><i style="--i:12"></i><i style="--i:13"></i><i style="--i:14"></i><i style="--i:15"></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- HOW IT WORKS -->
+  <section class="section" id="how">
+    <div class="wrap">
+      <div class="head">
+        <span class="eyebrow" data-reveal>How it works</span>
+        <h2 data-reveal>Set up in<br><span class="muted">three simple steps.</span></h2>
+      </div>
+      <div class="steps">
+        <div class="steps__line" aria-hidden="true"><i id="stepline"></i></div>
+        <div class="step" data-reveal>
+          <span class="step__n">1</span>
+          <h3>Set up your organisation</h3>
+          <p>Add your team and org chart once. Everyone gets their own dashboard.</p>
+        </div>
+        <div class="step" data-reveal>
+          <span class="step__n">2</span>
+          <h3>Connect your tools</h3>
+          <p>Link Zoho, Google Workspace or Microsoft 365 in a few clicks.</p>
+          <div class="logos"><img src="/landing/img/zoho.svg" alt="Zoho" height="18"><img src="/landing/img/google-icon.svg" alt="Google Workspace"><img src="/landing/img/microsoft-icon.svg" alt="Microsoft 365"></div>
+        </div>
+        <div class="step" data-reveal>
+          <span class="step__n">3</span>
+          <h3>Start asking</h3>
+          <p>“Is hafte kaun peeche hai?” works just as well as English.</p>
+        </div>
+      </div>
+      <div class="integ">
+        <div class="integ__head" data-reveal>
+          <h3>Works with the tools you already use</h3>
+          <p class="muted">Mail, calendars, chat, tasks and accounts flow into one place.</p>
+        </div>
+        <div class="integ__grid"><article class="icard icard--zoho" data-reveal><div class="icard__head"><span class="icard__logo"><img src="/landing/img/zoho.svg" alt="" height="26"></span><h3>Zoho</h3><span class="icard__n">5 apps</span></div><ul class="chips" aria-label="Zoho apps YesBoss connects to"><li class="chip"><img src="/landing/img/zoho-cliq.png" alt="" width="18" height="18"><span>Cliq</span></li><li class="chip"><img src="/landing/img/zoho-mail.png" alt="" width="18" height="18"><span>Mail</span></li><li class="chip"><img src="/landing/img/zoho-calendar.png" alt="" width="18" height="18"><span>Calendar</span></li><li class="chip"><img src="/landing/img/zoho-todo.png" alt="" width="18" height="18"><span>To-Do</span></li><li class="chip"><img src="/landing/img/zoho-books.png" alt="" width="18" height="18"><span>Books</span></li></ul></article><article class="icard icard--google" data-reveal><div class="icard__head"><span class="icard__logo"><img src="/landing/img/google-icon.svg" alt="" height="26"></span><h3>Google Workspace</h3><span class="icard__n">4 apps</span></div><ul class="chips" aria-label="Google Workspace apps YesBoss connects to"><li class="chip"><img src="/landing/img/gmail.svg" alt="" width="18" height="18"><span>Gmail</span></li><li class="chip"><img src="/landing/img/google-calendar.svg" alt="" width="18" height="18"><span>Calendar</span></li><li class="chip"><img src="/landing/img/google-tasks.svg" alt="" width="18" height="18"><span>Tasks</span></li><li class="chip"><img src="/landing/img/google-chat.svg" alt="" width="18" height="18"><span>Chat</span></li></ul></article><article class="icard icard--ms" data-reveal><div class="icard__head"><span class="icard__logo"><img src="/landing/img/microsoft-icon.svg" alt="" height="26"></span><h3>Microsoft 365</h3><span class="icard__n">3 apps</span></div><ul class="chips" aria-label="Microsoft 365 apps YesBoss connects to"><li class="chip"><img src="/landing/img/outlook.svg" alt="" width="18" height="18"><span>Outlook</span></li><li class="chip"><img src="/landing/img/teams.svg" alt="" width="18" height="18"><span>Teams</span></li><li class="chip"><img src="/landing/img/ms-calendar.png" alt="" width="18" height="18"><span>Calendar</span></li></ul></article></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TESTIMONIALS: names supplied by the client; quote wording is a placeholder until each person
+       approves their own quote (or sends their own words). Keep the "sample" note until then. -->
+  <section class="section testi" id="testimonials" data-sample-testimonials>
+    <div class="wrap head head--center">
+      <span class="eyebrow" data-reveal>Loved by owners</span>
+      <h2 data-reveal>Owners who stopped<br><span class="muted">chasing updates.</span></h2>
+      <p class="sample-note" data-reveal>Sample stories for our pre-launch preview</p>
+    </div>
+    <div class="marquee" id="marquee" aria-label="What owners say about YesBoss">
+      <div class="marquee__track">
+        <div class="marquee__set"><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“I used to spend my mornings calling every manager for updates. Now I ask YesBoss one question and know exactly who is behind.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">SD</span><span><b>Siddarth Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“The weekly report alone saves me hours. I finally see the numbers without chasing anyone for them.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">ED</span><span><b>Ekta Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“My team closes tasks on time now, because YesBoss reminds them before I have to.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">MD</span><span><b>Mangesh Dixit</b></span></figcaption></figure><figure class="tcard" aria-hidden="true"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“I used to spend my mornings calling every manager for updates. Now I ask YesBoss one question and know exactly who is behind.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">SD</span><span><b>Siddarth Dalal</b></span></figcaption></figure><figure class="tcard" aria-hidden="true"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“The weekly report alone saves me hours. I finally see the numbers without chasing anyone for them.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">ED</span><span><b>Ekta Dalal</b></span></figcaption></figure><figure class="tcard" aria-hidden="true"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“My team closes tasks on time now, because YesBoss reminds them before I have to.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">MD</span><span><b>Mangesh Dixit</b></span></figcaption></figure></div>
+        <div class="marquee__set" aria-hidden="true"><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“I used to spend my mornings calling every manager for updates. Now I ask YesBoss one question and know exactly who is behind.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">SD</span><span><b>Siddarth Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“The weekly report alone saves me hours. I finally see the numbers without chasing anyone for them.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">ED</span><span><b>Ekta Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“My team closes tasks on time now, because YesBoss reminds them before I have to.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">MD</span><span><b>Mangesh Dixit</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“I used to spend my mornings calling every manager for updates. Now I ask YesBoss one question and know exactly who is behind.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">SD</span><span><b>Siddarth Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“The weekly report alone saves me hours. I finally see the numbers without chasing anyone for them.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">ED</span><span><b>Ekta Dalal</b></span></figcaption></figure><figure class="tcard"><span class="tcard__stars" aria-label="5 out of 5">★★★★★</span><blockquote>“My team closes tasks on time now, because YesBoss reminds them before I have to.”</blockquote><figcaption><span class="tcard__av" aria-hidden="true">MD</span><span><b>Mangesh Dixit</b></span></figcaption></figure></div>
+      </div>
+    </div>
+    <div class="wrap mq-ctrl">
+      <button class="mq-btn" type="button" id="mq-prev" aria-label="Previous stories"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <span class="mq-hint">Drag, swipe or use the arrows</span>
+      <button class="mq-btn" type="button" id="mq-next" aria-label="Next stories"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+  </section>
+
+  <!-- SECURITY -->
+  <section class="section" id="security">
+    <div class="wrap">
+      <div class="head head--center">
+        <span class="eyebrow" data-reveal>Security</span>
+        <h2 data-reveal>Your data stays yours.</h2>
+      </div>
+      <div class="sec">
+        <div class="sec__item" data-reveal>
+          <span class="sec__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+          <h3>Encrypted and stored securely</h3>
+          <p>Everything you add to YesBoss is encrypted and kept safe.</p>
+        </div>
+        <div class="sec__item" data-reveal>
+          <span class="sec__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 15c2 .6 3.2 2.3 3.5 5"/></svg></span>
+          <h3>Owner and team views</h3>
+          <p>You see the full picture. Your team sees the work that is theirs.</p>
+        </div>
+        <div class="sec__item" data-reveal>
+          <span class="sec__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <h3>A journal only you can read</h3>
+          <p>Your private entries stay private. Nobody else on your team sees them.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section" id="faq">
+    <div class="wrap faq">
+      <div class="head" style="margin:0">
+        <span class="eyebrow" data-reveal>FAQ</span>
+        <h2 data-reveal>Questions,<br><span class="muted">answered.</span></h2>
+      </div>
+      <div data-reveal>
+        <div class="qa" data-open><button aria-expanded="true">What exactly is YesBoss?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>An executive AI assistant for business owners. It brings your goals, tasks, meetings, documents and team into one place, answers your questions from that data, and follows up with your people.</p></div></div></div>
+        <div class="qa"><button aria-expanded="false">Which languages does it understand?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>English, Hindi and Hinglish, typed or spoken. The journal replies in a natural voice.</p></div></div></div>
+        <div class="qa"><button aria-expanded="false">Which tools does it connect to?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>Zoho Cliq, Mail, Calendar, To-Do and Books; Google Gmail, Calendar, Tasks and Chat; and Microsoft Outlook, Teams and Calendar. Alerts come as push notifications and email.</p></div></div></div>
+        <div class="qa"><button aria-expanded="false">Does my team use it too?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>Yes. Each person gets their own view with focused tasks, reminders and an AI helper, while you keep the full picture.</p></div></div></div>
+        <div class="qa"><button aria-expanded="false">Is my data safe?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>Yes. Your data is encrypted and stored securely, and your journal is visible only to you.</p></div></div></div>
+        <div class="qa"><button aria-expanded="false">How much does it cost?<span class="pm" aria-hidden="true"></span></button><div class="qa__a"><div><p>Plans depend on the size of your team. We’ll share them at launch.</p></div></div></div>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- DEMO: removed for now (no form until the team decides where requests should go). -->
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot__top">
+      <div style="display:grid;gap:14px;max-width:320px">
+        <a class="logo" href="#top" aria-label="YesBoss, back to top"><img class="logo__img logo__img--dark" src="/landing/logo-dark.svg" alt="YesBoss" width="145" height="28"><img class="logo__img logo__img--light" src="/landing/logo-light.svg" alt="" aria-hidden="true" width="145" height="28"></a>
+        <p class="muted">Yes, Boss. The executive AI assistant for business owners.</p>
+      </div>
+      <div class="foot__cols">
+        <div><h4>Product</h4><a href="#features">Features</a><a href="#journal">Journal</a><a href="#how">How it works</a></div>
+        <div><h4>Account</h4><a href="#" data-auth="login">Log in</a><a href="#" data-auth="signup">Sign up</a></div><div><h4>Company</h4><a href="#security">Security</a><a href="#faq">FAQ</a></div>
+      </div>
+    </div>
+    <div class="foot__word" aria-hidden="true">YesBoss</div>
+    <div class="foot__legal"><span>© 2026 YesBoss</span><a href="#top">Back to top ↑</a></div>
+  </div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script src="https://unpkg.com/lenis@1.1.13/dist/lenis.min.js"></script>
+<script src="/landing/main.js?v=12019"></script>
+</body>
+</html>

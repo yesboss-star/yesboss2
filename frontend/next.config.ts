@@ -3,6 +3,15 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   typescript: { ignoreBuildErrors: true } as any,
+  // The public home page is the static landing site in public/landing (its own HTML, CSS and JS). The old React home page
+  // (src/app/page.tsx) is no longer shown; "beforeFiles" makes this win over it.
+  async rewrites() {
+    return {
+      beforeFiles: [{ source: "/", destination: "/landing/index.html" }],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {
