@@ -1226,6 +1226,15 @@ async def sync_pending_google_tasks(limit: int = 50):
         db = _gd()
         if db is None:
             return
+        # once a day: open tasks that gave up at the cap, whose assignee is connected now, get a fresh start.
+        # Only a person's OWN Google connection counts, not the organization fallback.
+        from .providers import _resolve_google_token
+        from .provider_sync import sweep_capped_tasks
+
+        async def own_google_token(_db, email, org_id):
+            return await _resolve_google_token(_db, email, org_id, include_org_fallback=False)
+
+        await sweep_capped_tasks(db, "google", own_google_token)
         pending = list(
             db.tasks.find(
                 {
@@ -1262,6 +1271,11 @@ async def sync_pending_zoho_tasks(limit: int = 50):
         db = _gd()
         if db is None:
             return
+        # once a day: open tasks that gave up at the cap, whose assignee is connected now, get a fresh start
+        from ..api.meetings import _resolve_token_for_email
+        from .provider_sync import sweep_capped_tasks
+
+        await sweep_capped_tasks(db, "zoho", _resolve_token_for_email)
         pending = list(
             db.tasks.find(
                 {

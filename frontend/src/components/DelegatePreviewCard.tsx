@@ -14,10 +14,12 @@ export default function DelegatePreviewCard({
 }: {
   params: DelegateParams;
   subTasks: GeneratedSubTask[];
-  onConfirm: (selected: GeneratedSubTask[]) => void;
+  onConfirm: (selected: GeneratedSubTask[], dueDate: string | null) => void;
   disabled?: boolean;
 }) {
   const [selected, setSelected] = useState<boolean[]>(subTasks.map(() => true));
+  // the task always starts with a date (the one in the message, else a suggested one); the person can change or clear it
+  const [due, setDue] = useState<string>((params.due_date || "").slice(0, 10));
 
   const typeLabel =
     params.item_type === "goal" ? "Goal" : params.item_type === "both" ? "Task + Goal" : "Task";
@@ -42,6 +44,20 @@ export default function DelegatePreviewCard({
         <p className="text-sm text-foreground font-semibold">{params.title}</p>
         {params.description && <p className="text-xs text-text-muted mt-1">{params.description}</p>}
       </div>
+
+      <label className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-medium text-text-muted">Due date</span>
+        <input
+          type="date"
+          value={due}
+          onChange={(e) => setDue(e.target.value)}
+          disabled={disabled}
+          aria-label="Due date"
+          className="cursor-pointer rounded-lg border border-border bg-surface-light px-2 py-1 text-xs"
+        />
+        {due && params.due_is_default && <span className="text-[10px] text-text-muted">suggested: 3 working days</span>}
+        {!due && <span className="text-[10px] text-amber-400">no date: it will show as &quot;no due date&quot; in their To-Do</span>}
+      </label>
 
       {subTasks.length > 0 && (
         <div className="space-y-1.5">
@@ -68,7 +84,7 @@ export default function DelegatePreviewCard({
 
       <div className="flex items-center gap-2">
         <Button
-          onClick={() => onConfirm(subTasks.filter((_, i) => selected[i]))}
+          onClick={() => onConfirm(subTasks.filter((_, i) => selected[i]), due || null)}
           disabled={disabled || (subTasks.length > 0 && checked === 0)}
           className="cursor-pointer"
           size="sm"
@@ -78,7 +94,7 @@ export default function DelegatePreviewCard({
         <Button
           variant="outline"
           size="sm"
-          onClick={() => onConfirm([])}
+          onClick={() => onConfirm([], due || null)}
           disabled={disabled}
           className="cursor-pointer"
         >

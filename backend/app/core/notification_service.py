@@ -132,11 +132,18 @@ async def create_and_deliver(
     metadata: dict = None,
     email: str = None,
     attachments: list = None,
+    skip_channels: frozenset | set | tuple = (),
+    cliq_link: bool = False,
 ):
+    """Create the in-app notification and send it on the other channels the person has switched on.
+
+    `skip_channels` leaves out channels for this one message ("email", "push", "cliq"), for example when a burst of
+    comments should stay in-app only. `cliq_link` adds the absolute link to the Cliq message, which has no button."""
     db = get_database()
     if db is None:
         return None
 
+    skip = set(skip_channels or ())
     prefs = get_preferences(user_id, org_id)
     resolved_uid = resolve_uid(user_id)
 
@@ -164,7 +171,7 @@ async def create_and_deliver(
         ws_payload = {"type": "notification", "data": _json_safe(notif_doc)}
         safe_ws(lambda: ws_manager.send_personal_message(ws_payload, resolved_uid))
 
-    if is_channel_enabled(prefs, "email", type) and is_email_configured():
+    if "email" not in skip and is_channel_enabled(prefs, "email", type) and is_email_configured():
         user_email = email or get_user_email(user_id)
         if user_email and _check_email_rate_limit(org_id):
             absolute_link = _to_absolute_link(link)
@@ -172,12 +179,13 @@ async def create_and_deliver(
                 send_notification_email, user_email, title, message, absolute_link, None, "default", None, attachments
             ))
 
-    if is_channel_enabled(prefs, "push", type):
+    if "push" not in skip and is_channel_enabled(prefs, "push", type):
         asyncio.create_task(_send_push(resolved_uid, title, message, link, str(notif_doc.get("_id")) if notif_doc else None))
 
     from .config import settings as _settings
     if (
-        getattr(_settings, "ZOHO_CLIQ_ENABLED", False)
+        "cliq" not in skip
+        and getattr(_settings, "ZOHO_CLIQ_ENABLED", False)
         and is_channel_enabled(prefs, "cliq", type)
         and type not in ("task_assigned", "cliq_followup")
     ):
@@ -185,8 +193,11 @@ async def create_and_deliver(
         if cliq_email:
             try:
                 from .zoho.cliq import ZohoCliq
+                text = f"*{title}*\n{message}"
+                if cliq_link and _to_absolute_link(link):
+                    text += f"\nOpen: {_to_absolute_link(link)}"
                 asyncio.create_task(
-                    ZohoCliq(db).send_dm(cliq_email, f"*{title}*\n{message}", org_id=org_id)
+                    ZohoCliq(db).send_dm(cliq_email, text, org_id=org_id)
                 )
             except Exception as e:
                 logger.warning("cliq fan-out failed: %s", e)

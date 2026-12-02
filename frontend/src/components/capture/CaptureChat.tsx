@@ -284,6 +284,12 @@ type SessionLike = { id: string; context: Record<string, string> };
 /** A module-level clock, so event handlers do not call Date.now() inside the component body. */
 const nowMs = () => Date.now();
 
+/** "2026-12-09" -> "9 Dec 2026" */
+function dueLabel(value: string): string {
+  const d = new Date(`${value.slice(0, 10)}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
 /** The server writes times without a timezone (they are UTC), which a browser would read as local time and be hours out. */
 const utcMs = (iso?: string) => (iso ? Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`) || 0 : 0);
 
@@ -1175,6 +1181,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
               assignee_id: item.assignees.length ? item.assignees.map((a) => a.id) : c.assignee?.email || who,
               assignee_name: who,
               priority: item.priority,
+              due_date: c.dueDate ?? null,
               item_type: "task",
               create_tasks: false,
               sub_tasks: [],
@@ -1185,8 +1192,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             const body = await res.json().catch(() => ({}));
             throw new Error(typeof body.detail === "string" ? body.detail.replace(/\*\*/g, "") : "It could not be assigned.");
           }
-          results[item.id] = { state: "done", message: `Assigned to ${who}.` };
-          lineFor[item.id] = `✅ **${item.title}** assigned to **${who}**`;
+          const due = c.dueDate ? `, due ${dueLabel(c.dueDate)}` : ", no due date";
+          results[item.id] = { state: "done", message: `Assigned to ${who}${due}.` };
+          lineFor[item.id] = `✅ **${item.title}** assigned to **${who}**${due}`;
         } catch (e) {
           const why = e instanceof Error ? e.message : "It could not be assigned.";
           results[item.id] = { state: "failed", message: `Not assigned: ${why}` };
@@ -1823,7 +1831,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     }
   };
 
-  const confirmDelegate = async (msg: SessionMessage, selected: GeneratedSubTask[]) => {
+  const confirmDelegate = async (msg: SessionMessage, selected: GeneratedSubTask[], dueDate: string | null = null) => {
     const params = msg.delegate_params;
     if (!params || !organization?.id) return;
     const session = activeSession || sessions[0];
@@ -1841,6 +1849,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           priority: params.priority,
           item_type: params.item_type,
           department: params.department ?? null,
+          due_date: dueDate,
           sub_tasks: selected,
           context: {
             user_email: user?.email,
@@ -1858,9 +1867,10 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             ? "goal and task"
             : "task";
       const assigneeLabel = delegateAssigneeLabel(params);
+      const dueNote = dueDate ? `, due ${dueLabel(dueDate)}` : " with no due date";
       const summary = selected.length
-        ? `✅ **"${params.title}"** assigned to **${assigneeLabel}** as a ${typeLabel} with ${selected.length} sub-task${selected.length > 1 ? "s" : ""}.`
-        : `✅ **"${params.title}"** assigned to **${assigneeLabel}** as a ${typeLabel}.`;
+        ? `✅ **"${params.title}"** assigned to **${assigneeLabel}** as a ${typeLabel} with ${selected.length} sub-task${selected.length > 1 ? "s" : ""}${dueNote}.`
+        : `✅ **"${params.title}"** assigned to **${assigneeLabel}** as a ${typeLabel}${dueNote}.`;
       const doneMsg: SessionMessage = {
         role: "assistant",
         content: summary,
@@ -2415,7 +2425,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                           <DelegatePreviewCard
                             params={msg.delegate_params}
                             subTasks={msg.generated_sub_tasks || []}
-                            onConfirm={(selected) => confirmDelegate(msg, selected)}
+                            onConfirm={(selected, due) => confirmDelegate(msg, selected, due)}
                             disabled={loading}
                           />
                         </div>

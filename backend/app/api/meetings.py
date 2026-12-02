@@ -263,35 +263,17 @@ async def _resolve_token_for_email(db, email: str, org_id: str | None = None) ->
         token = await zoauth.get_valid_token(user_doc["uid"])
         if token:
             return token
-    # Strategy 3: search zoho_tokens by stored fields
-    att_doc = db.zoho_tokens.find_one({
-        "$or": [
-            {"zoho_mail_id": {"$regex": re.escape(email), "$options": "i"}},
-            {"email": {"$regex": re.escape(email), "$options": "i"}},
-            {"user_id": email},
-        ]
-    })
+    # Strategy 3: search zoho_tokens by stored fields. The address must match exactly (ignoring letter case): a
+    # partial match would let "bob@x.com" find the token of "bigbob@x.com".
+    exact = {"$regex": f"^{re.escape(email)}$", "$options": "i"}
+    att_doc = db.zoho_tokens.find_one({"$or": [{"zoho_mail_id": exact}, {"email": exact}, {"user_id": email}]})
     if att_doc and att_doc.get("user_id"):
         token = await zoauth.get_valid_token(att_doc["user_id"])
         if token:
             return token
-    # Strategy 4: org_chart_members → try matching zoho_mail_id substring
-    member = None
-    if org_id:
-        member = db.org_chart_members.find_one({
-            "organization_id": org_id,
-            "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
-        })
-    if member:
-        name_parts = (member.get("full_name") or "").split()
-        if name_parts:
-            att_doc = db.zoho_tokens.find_one({
-                "zoho_mail_id": {"$regex": re.escape(name_parts[0]), "$options": "i"},
-            })
-            if att_doc and att_doc.get("user_id"):
-                token = await zoauth.get_valid_token(att_doc["user_id"])
-                if token:
-                    return token
+    # There used to be a fourth step that matched the person's FIRST NAME against other people's Zoho mail ids. It could
+    # return a different person's token, which put the task (and its title) in someone else's Zoho To-Do, so it is gone:
+    # a person with no connection of their own now gets nothing, and is told how to connect.
     logger.warning("_resolve_token_for_email: no token found for %s", email)
     return None
 

@@ -17,6 +17,13 @@ class ZohoMailTasks:
     # ── Group management ────────────────────────────────────────────
 
     async def ensure_group(self, org_name: str, owner_token: str) -> int | None:
+        """The id of the organization's existing Zoho task group, or None.
+
+        This used to try to CREATE the group with POST /tasks/groups and a `groupName` field. That endpoint adds a TASK to
+        a group, and `groupName` is Zoho Analytics' field, so every call answered 404 and the owner's own copy of each
+        task was silently skipped. In Zoho Mail a group is created with the Groups API
+        (POST /api/organization/{zoid}/groups), which needs an organization admin's permission, so it is not attempted
+        here: an existing group is used when there is one, and otherwise the owner-side copy is simply not made."""
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.get(
@@ -29,19 +36,9 @@ class ZohoMailTasks:
                     for g in groups:
                         if org_name.lower() in g.get("name", "").lower():
                             return g["id"]
-
-                resp2 = await client.post(
-                    f"{settings.ZOHO_MAIL_API_URL}/tasks/groups",
-                    headers={
-                        "Authorization": f"Zoho-oauthtoken {owner_token}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"groupName": f"YesBoss - {org_name}"},
-                )
-                if resp2.status_code in (200, 201):
-                    return resp2.json().get("data", {}).get("id")
+                    logger.info("No Zoho task group for '%s'; the owner-side copy is not made", org_name)
         except Exception as e:
-            logger.warning("Failed to ensure Zoho group: %s", e)
+            logger.warning("Failed to look up the Zoho task group: %s", e)
         return None
 
     # ── Create tasks ────────────────────────────────────────────────

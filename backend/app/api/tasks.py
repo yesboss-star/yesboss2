@@ -612,6 +612,16 @@ async def create_task(task: TaskCreate, organization_id: str | None = None, curr
     except Exception as e:
         logger.warning("cliq assign failed: %s", e)
 
+    # A task with no deadline shows as "no due date" in the assignee's To-Do and in Cliq: remind whoever created it, as the
+    # meeting and import paths already do.
+    creator = str(getattr(current_user, "email", "") or "").strip().lower() if current_user else ""
+    if not task_doc.get("due_date") and creator:
+        asyncio.create_task(create_notification(
+            user_id=creator, org_id=org_id, type="deadline_needed", title="Task needs a deadline",
+            message=f"Task '{task.title}' has no deadline — please set one",
+            link=f"/dashboard/task?task={result.inserted_id}", actor_id=user_id, email=creator,
+        ))
+
     return {"task": task_doc}
 
 
@@ -802,6 +812,13 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
     elif raw_name is None:
         task_obj["assignee_name"] = []
 
+    # whoever changes the due date, the person who created the task is told (after a short wait, so one adjustment
+    # made in two steps is reported once)
+    if "due_date" in update_data:
+        from ..core.task_notifications import notify_due_date_changed
+
+        asyncio.create_task(notify_due_date_changed(db, old_obj, task_obj, current_user))
+
     if org_id:
         asyncio.create_task(sync_task_to_provider(db, task_obj, org_id, old_obj))
 
@@ -956,6 +973,11 @@ async def add_comment(task_id: str, comment: TaskComment, current_user = Depends
 
     result = db.task_comments.insert_one(comment_doc)
     comment_doc["_id"] = str(result.inserted_id)
+
+    # tell the other people on the task (never the author): a notification in YesBoss and a Cliq message
+    from ..core.task_notifications import notify_comment
+
+    asyncio.create_task(notify_comment(db, task, comment.content, current_user))
 
     return {"comment": comment_doc}
 

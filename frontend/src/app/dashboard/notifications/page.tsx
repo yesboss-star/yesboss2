@@ -16,6 +16,8 @@ const KINDS: Record<string, { icon: React.ElementType; colour: string }> = {
   task_status: { icon: ClipboardList, colour: "var(--c-blue)" },
   task_approved: { icon: CheckCircle2, colour: "var(--c-green)" },
   task_completed: { icon: CheckCircle2, colour: "var(--c-green)" },
+  task_comment: { icon: MessageCircle, colour: "var(--c-pink)" },
+  task_due_changed: { icon: CalendarCheck, colour: "var(--c-orange)" },
   goal_assigned: { icon: Target, colour: "var(--c-purple)" },
   goal_status: { icon: Target, colour: "var(--c-purple)" },
   goal_created: { icon: Target, colour: "var(--c-purple)" },

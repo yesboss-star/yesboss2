@@ -138,13 +138,8 @@ async def zoho_callback(
             logger.error("Failed to save Zoho token for user_id=%s — will not redirect to success page", user_id)
             raise HTTPException(status_code=502, detail="Failed to save Zoho token. Please try again.")
 
-        # Either/or: connecting Zoho disconnects Google for this user
-        if user_id and db is not None:
-            try:
-                db.google_tokens.delete_one({"user_id": user_id})
-                logger.info("Either/or: removed Google token for user_id=%s after Zoho connect", user_id)
-            except Exception as e:
-                logger.warning("Either/or: could not remove Google token for user_id=%s: %s", user_id, e)
+        # Connecting Zoho no longer disconnects Google: a person may use both, and a task is pushed to each To-Do
+        # list they have connected.
 
         # Backfill: push any pending YesBoss tasks assigned to this user to Zoho
         # now that they're connected. Normally the retry scheduler handles this,
@@ -156,6 +151,10 @@ async def zoho_callback(
 
             match_email = (user_email or "").strip().lower()
             if match_email and db is not None:
+                # tasks that had given up at the retry cap get a fresh start now that this person is connected
+                from ..core.provider_sync import reopen_failed_syncs
+
+                reopen_failed_syncs(db, "zoho", email=match_email)
                 pending_tasks = list(db.tasks.find({
                     "zoho_sync_status": {"$ne": "synced"},
                     "$or": [

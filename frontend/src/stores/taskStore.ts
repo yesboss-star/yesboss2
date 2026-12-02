@@ -39,6 +39,8 @@ export interface TaskComment {
   user_id: string;
   user_email: string;
   created_at: string;
+  /** "cliq" when the person wrote it as a reply in Cliq rather than in YesBoss */
+  source?: string;
 }
 
 interface TaskState {

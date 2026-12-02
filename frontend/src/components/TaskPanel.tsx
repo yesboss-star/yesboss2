@@ -410,7 +410,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
           {taskComments.map((c) => (
             <li key={c.id} className="rounded-2xl border-2 border-outline bg-surface px-3 py-2">
               <p className="text-xs font-bold">
-                {c.user_email ? nameOf(c.user_email) : "Someone"} <span className="font-medium text-text-muted">· {new Date(c.created_at).toLocaleString()}</span>
+                {c.user_email ? nameOf(c.user_email) : "Someone"} <span className="font-medium text-text-muted">· {new Date(c.created_at).toLocaleString()}{c.source === "cliq" ? " · via Cliq" : ""}</span>
               </p>
               <p className="whitespace-pre-wrap text-sm">{c.content}</p>
             </li>

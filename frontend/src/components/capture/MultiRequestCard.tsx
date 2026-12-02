@@ -16,6 +16,8 @@ export interface MultiChoice {
   assignee?: { id?: string; name: string; email?: string | null };
   /** for a meeting: who it is with */
   attendees?: string[];
+  /** for a task: the deadline as YYYY-MM-DD, or null when the owner cleared it */
+  dueDate?: string | null;
 }
 
 const ICON = { task: CheckSquare, meeting: CalendarClock, other: HelpCircle } as const;
@@ -52,7 +54,11 @@ export default function MultiRequestCard({
 }) {
   const [picked, setPicked] = useState<Record<string, string>>({});   // row id -> member email
   const [left, setLeft] = useState<Record<string, boolean>>({});      // row id -> owner left it out
+  const [dues, setDues] = useState<Record<string, string>>({});       // row id -> deadline the owner chose (YYYY-MM-DD, "" = none)
   const confirmed = !!results;
+
+  // each task starts with the deadline from the message, else the suggested one; the owner can change or clear it
+  const dueFor = (item: MultiRequestItem): string => (item.id in dues ? dues[item.id] : (item.due_date || "").slice(0, 10));
 
   const people = members.filter((m) => m.full_name);
   const personFor = (id: string) => people.find((m) => (m.email || m.full_name) === picked[id]);
@@ -68,8 +74,8 @@ export default function MultiRequestCard({
       return attendees.length ? { item, attendees } : null;
     }
     // a task, or a request I was unsure about that the owner turned into a task by choosing a person
-    if (item.assignees.length) return { item, assignee: item.assignees[0] };
-    if (pick?.full_name) return { item: { ...item, kind: "task" }, assignee: { name: pick.full_name, email: pick.email } };
+    if (item.assignees.length) return { item, assignee: item.assignees[0], dueDate: dueFor(item) || null };
+    if (pick?.full_name) return { item: { ...item, kind: "task" }, assignee: { name: pick.full_name, email: pick.email }, dueDate: dueFor(item) || null };
     return null;
   };
 
@@ -102,6 +108,21 @@ export default function MultiRequestCard({
                   <p className="text-[11px] text-text-muted">{subject(item)}</p>
                   {item.description && item.description !== item.title && (
                     <p className="mt-1 line-clamp-3 text-xs text-text-muted" title={item.description}>{item.description}</p>
+                  )}
+                  {!confirmed && item.kind !== "meeting" && !left[item.id] && (
+                    <label className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-text-muted">Due</span>
+                      <input
+                        type="date"
+                        value={dueFor(item)}
+                        onChange={(e) => setDues((p) => ({ ...p, [item.id]: e.target.value }))}
+                        disabled={disabled}
+                        aria-label={`Due date for request ${index + 1}`}
+                        className="cursor-pointer rounded-lg border border-border bg-surface px-2 py-1 text-xs"
+                      />
+                      {dueFor(item) && item.due_is_default && !(item.id in dues) && <span className="text-[10px] text-text-muted">suggested: 3 working days</span>}
+                      {!dueFor(item) && <span className="text-[10px] text-amber-400">no date: it will show as &quot;no due date&quot; in their To-Do</span>}
+                    </label>
                   )}
                   {!confirmed && needs && !left[item.id] && (
                     <div className="mt-1.5">

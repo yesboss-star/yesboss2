@@ -469,9 +469,12 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
         from ..core.zoho.cliq import ZohoCliq
 
         due_note = str(task_doc.get("due_date") or "no deadline")[:10]
+        from ..core.provider_sync import connect_hint
+
         prompt = (
             f"Due: {due_note}\n\n"
             "Tap a button below or reply *started*, *blocked*, or *extension* to update me."
+            + connect_hint(db, email)   # for a person with no Zoho or Google connection: how to get the task into their To-Do
         )
         cliq = ZohoCliq(db)
         res = await cliq.send_card(
@@ -582,6 +585,11 @@ async def on_reply(
     )
     thread["updated_at"] = now
     _persist_thread(db, thread)
+
+    # the reply is also a comment on the task, so it shows in YesBoss next to what people write there
+    from ..core.task_notifications import save_cliq_reply_as_comment
+
+    await save_cliq_reply_as_comment(db, thread, text, cliq_msg_id)
 
     await _send_dm(db, thread, f"Got it — marked *{thread['status']}*. Next check-in {_fmt(thread['next_followup_at'])}.")
 

@@ -27,6 +27,8 @@ const NOTIF_TYPES = [
   { key: "task_assigned", label: "Task Assigned" },
   { key: "task_status", label: "Task Status Changed" },
   { key: "task_completed", label: "Task Completed" },
+  { key: "task_comment", label: "Comments on My Tasks" },
+  { key: "task_due_changed", label: "Due Date Changed" },
   { key: "goal_created", label: "Goal Created" },
   { key: "goal_assigned", label: "Goal Assigned" },
   { key: "goal_status", label: "Goal Status Changed" },
@@ -37,6 +39,8 @@ const CLIQ_TYPES = [
   { key: "task_assigned", label: "Task Assigned" },
   { key: "task_status", label: "Task Status Changed" },
   { key: "task_completed", label: "Task Completed" },
+  { key: "task_comment", label: "Comments on My Tasks" },
+  { key: "task_due_changed", label: "Due Date Changed" },
   { key: "task_escalation", label: "Escalations" },
   { key: "cliq_followup", label: "Follow-up Nudges" },
   { key: "weekly_digest", label: "Weekly Summary" },
@@ -324,7 +328,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-primary mt-0.5">&bull;</span>
-                      Only one provider can be active — connecting Google disconnects Zoho
+                      You can connect both Zoho and Google: tasks appear in each To-Do list you connect (your calendar uses Google when both are connected)
                     </li>
                   </ul>
                 </div>

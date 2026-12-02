@@ -1,8 +1,8 @@
 """Provider dispatch between Zoho and Google.
 
-Each client picks ONE provider (either/or). This module is the single place
-that decides which provider a user/org is connected to and resolves valid
-tokens by email.
+A person may be connected to both Zoho and Google. Tasks go to every To-Do list they have connected; for the
+calendar and meetings, which need ONE provider, Google wins when both are connected. This module is the single
+place that decides which provider a user/org is connected to and resolves valid tokens by email.
 """
 import logging
 import re
@@ -16,7 +16,7 @@ logger = logging.getLogger("yesboss.providers")
 
 
 def get_connected_provider(db, user_id: str | None) -> str | None:
-    """Return 'google', 'zoho', or None for a user."""
+    """Return 'google', 'zoho', or None for a user (Google when both are connected: it is the calendar provider)."""
     if db is None or not user_id:
         return None
     if db.google_tokens.find_one({"user_id": user_id}):
@@ -29,8 +29,8 @@ def get_connected_provider(db, user_id: str | None) -> str | None:
 def get_org_provider(db, org_id: str | None) -> str | None:
     """Return the org's connected provider ('google' | 'zoho'), or None.
 
-    The owner's connected provider decides the whole org's provider (per-org
-    either/or model). Falls back to a token doc stored with the org_id.
+    The owner's connected provider decides the whole org's calendar provider
+    (Google when the owner has both). Falls back to a token doc stored with the org_id.
     """
     if db is None or not org_id:
         return None

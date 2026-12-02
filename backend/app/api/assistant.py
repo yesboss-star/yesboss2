@@ -659,6 +659,11 @@ async def delegate_task(request: DelegateRequest):
             department = assignees[0].get("department") or "General"
 
     now = datetime.utcnow()
+    # a plain date means the end of that day (the same shape every other writer of tasks.due_date uses), so the task is
+    # not flagged overdue the moment its due day begins
+    from ..utils.dates import normalize_due_date
+
+    due_date = normalize_due_date(request.due_date) if request.due_date else None
     item_type = (request.item_type or "task").strip().lower()
     if item_type not in ("task", "goal", "both"):
         item_type = "task"
@@ -721,7 +726,7 @@ async def delegate_task(request: DelegateRequest):
             "assignee_email": assignee_email_primary,
             "assignee_name": assignee_names,
             "department": department,
-            "due_date": request.due_date,
+            "due_date": due_date,
             "organization_id": org_id,
             "created_by": (request.context.user_email if request.context else None),
             "source": "assistant_delegation",
@@ -766,7 +771,7 @@ async def delegate_task(request: DelegateRequest):
             "assignee_email": assignee_email_primary,
             "assignee_name": assignee_names,
             "department": department,
-            "due_date": request.due_date,
+            "due_date": due_date,
             "organization_id": org_id,
             "source": "assistant_delegation_subtask",
             "created_at": now,
@@ -864,6 +869,18 @@ async def delegate_task(request: DelegateRequest):
     except Exception as e:
         logger.warning("Notification delivery failed in delegate: %s", e)
 
+    # a task with no deadline never shows a date in the assignee's To-Do: remind whoever created it (as the meeting and
+    # import paths already do)
+    if task_doc and not due_date and user_id:
+        try:
+            asyncio.create_task(create_notification(
+                user_id=user_id, org_id=org_id, type="deadline_needed", title="Task needs a deadline",
+                message=f"Task '{title}' has no deadline — please set one",
+                link=f"/dashboard/task?task={task_id}", actor_id=user_id, email=user_id if "@" in str(user_id) else None,
+            ))
+        except Exception as e:
+            logger.warning("Deadline reminder failed in delegate: %s", e)
+
     return {
         "success": True,
         "item_type": item_type,
@@ -928,9 +945,16 @@ async def _build_delegate_preview(parsed: dict, db, org_id: str | None):
     except Exception as e:
         logger.warning("Delegate preview sub-task generation failed: %s", e)
 
+    from ..utils.dates import default_due_date, stated_date
+
+    stated = stated_date(parsed.get("due_date"))
     delegate_params = {
         "title": title,
         "description": parsed.get("description"),
+        # always a date, so the task shows one in Zoho To-Do, Google Tasks and Cliq: the one the person said, else
+        # 3 working days from today. The card lets them change or clear it before anything is created.
+        "due_date": stated or default_due_date(),
+        "due_is_default": not stated,
         "assignee_id": [str(a["_id"]) for a in assignees],
         "assignee_name": ", ".join(
             (a.get("full_name") or a.get("name") or a.get("email") or "") for a in assignees
@@ -2974,7 +2998,7 @@ Rules for the "briefing" response:
 - End with ONE next-step question offering to operationalize something (a tracker, a weekly plan, a checklist).
 
 For delegation (when user wants to assign a task or goal to someone AND you have enough context):
-{"type":"delegate","item_type":"task|goal|both","assignee_name":"full name of person (or comma-separated list: "Prince Pandey, Krisha Suchak")","assignee_email":"their email if known","title":"short title (2-8 words)","description":"optional detail","priority":"medium|high|low","answer":"confirmation of intent to show the user (1-2 sentences)"}
+{"type":"delegate","item_type":"task|goal|both","assignee_name":"full name of person (or comma-separated list: "Prince Pandey, Krisha Suchak")","assignee_email":"their email if known","title":"short title (2-8 words)","description":"optional detail","priority":"medium|high|low","due_date":"YYYY-MM-DD only if the user states a deadline (work words like Friday or next week out from the Current date), otherwise empty","answer":"confirmation of intent to show the user (1-2 sentences)"}
 
 For MULTIPLE assignees you may also provide the names as an array: "assignee_name": ["Prince Pandey", "Krisha Suchak"]. ALWAYS use the EXACT names from the "Team members" list above — never invent or guess a teammate's name. One task/goal with multiple assignees (do NOT create a separate task per person).
 
@@ -3115,6 +3139,7 @@ class ActionItem(BaseModel):
     priority: str = "medium"
     assignee_name: str | None = None
     assignee_email: str | None = None
+    due_date: str | None = None   # YYYY-MM-DD; when empty the task gets the default deadline (3 working days)
 
 
 class BulkCreateTasksRequest(BaseModel):
@@ -3881,6 +3906,13 @@ async def confirm_booking(request: ConfirmBookingRequest, current_user=Depends(g
     }
 
 
+def _action_item_due(value: str | None) -> str:
+    """The deadline for a task made from an AI action item: the one given, else 3 working days from today."""
+    from ..utils.dates import default_due_date, normalize_due_date, stated_date
+
+    return normalize_due_date(stated_date(value) or default_due_date())
+
+
 @router.post("/bulk-create-tasks")
 async def bulk_create_tasks(request: BulkCreateTasksRequest):
     """Create multiple tasks from a list of action items extracted by the AI."""
@@ -3923,6 +3955,9 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
                 "assignee_id": assignee_emails,
                 "assignee_email": assignee_email,
                 "assignee_name": canon["assignee_name"] or [assignee_name] if assignee_name else [],
+                # a date and a creator, so the task shows a due date in the To-Do and its creator hears about comments
+                "due_date": _action_item_due(item.due_date),
+                "created_by": (request.context.user_email if request.context else None),
                 "source": "ai_action_item",
                 "created_at": now,
                 "updated_at": now,

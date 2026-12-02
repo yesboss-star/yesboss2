@@ -5,7 +5,7 @@ so every writer must store the same shape. A calendar date with no time means "e
 day": storing it as ``T00:00:00`` made tasks look overdue the moment their due day began.
 """
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 
 _DMY = re.compile(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -30,6 +30,48 @@ def normalize_due_date(value):
     if _DATE_ONLY.match(v):
         v += END_OF_DAY
     return v
+
+
+DEFAULT_DUE_WORKING_DAYS = 3
+
+
+def today_local() -> date:
+    """Today's date where the company works (India), so "by Friday" and the default deadline do not flip a day early."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    except Exception:  # no timezone database on this machine
+        return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+
+def add_working_days(start: date, days: int) -> date:
+    """`days` working days after `start`, skipping Saturdays and Sundays."""
+    day = start
+    left = max(days, 0)
+    while left > 0:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            left -= 1
+    return day
+
+
+def default_due_date(today: date | None = None, days: int = DEFAULT_DUE_WORKING_DAYS) -> str:
+    """The deadline suggested when a task is assigned and nobody said one: 3 working days from today, as YYYY-MM-DD."""
+    return add_working_days(today or today_local(), days).isoformat()
+
+
+def stated_date(value, today: date | None = None) -> str | None:
+    """A deadline a person (or the AI reading their words) gave, as YYYY-MM-DD, or None. A date in the past, or
+    anything that is not a real calendar date, is not taken as a deadline."""
+    text = str(value or "").strip()[:10]
+    if not _DATE_ONLY.match(text):
+        return None
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text if parsed >= (today or today_local()) else None
 
 
 def parse_meeting_dt(raw, naive_tz=UTC) -> datetime | None:

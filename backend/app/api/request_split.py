@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from ..core.database import get_database
 from ..core.request_splitter import MAX_ITEMS, SPLIT_SYSTEM, build_prompt, clean_results, looks_like_several, parse_response, settle
 from ..dependencies.auth import get_current_user
+from ..utils.dates import default_due_date, today_local
 from .assistant import _employee_assignee_spec, _find_employee, _get_session_or_404, _list_team_members, _resolve_assignees
 
 logger = logging.getLogger("yesboss.api.request_split")
@@ -43,12 +44,13 @@ async def split_requests(body: SplitBody, current_user=Depends(get_current_user)
     if db is None:
         return NOT_SEVERAL
     team = _list_team_members(db, body.organization_id, 60)
+    today = today_local()
     try:
-        raw = await _ask_model(build_prompt(body.message, [m["name"] for m in team]), SPLIT_SYSTEM)
+        raw = await _ask_model(build_prompt(body.message, [m["name"] for m in team], today), SPLIT_SYSTEM)
     except Exception as e:  # the chat must not break because this helper did
         logger.warning("Splitting a message failed: %s", e.__class__.__name__)
         return NOT_SEVERAL
-    parsed = parse_response(raw)
+    parsed = parse_response(raw, today)
     if len(parsed) < 2:
         return NOT_SEVERAL
 
@@ -69,7 +71,7 @@ async def split_requests(body: SplitBody, current_user=Depends(get_current_user)
                     attendees.append(found.get("full_name") or found.get("name") or found.get("email") or name)
                 else:
                     unresolved_attendees.append(name)
-        rows.append(settle(item, index, assignees, unresolved, attendees, unresolved_attendees))
+        rows.append(settle(item, index, assignees, unresolved, attendees, unresolved_attendees, default_due_date(today)))
     return {"multi": True, "items": rows, "omitted": omitted}
 
 

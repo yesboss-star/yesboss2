@@ -51,6 +51,9 @@ export interface DelegateParams {
   priority: string;
   item_type: "task" | "goal" | "both";
   department?: string | null;
+  /** the deadline the person said, else a suggested one (3 working days); YYYY-MM-DD */
+  due_date?: string | null;
+  due_is_default?: boolean;
 }
 
 export function delegateAssigneeLabel(params: DelegateParams): string {
@@ -80,6 +83,9 @@ export interface MultiRequestItem {
   priority: string;
   status: "ready" | "needs_answer";
   note: string;
+  /** a task's deadline: the one stated in the message, else a suggested one (YYYY-MM-DD) */
+  due_date?: string | null;
+  due_is_default?: boolean;
   assignees: { id: string; name: string; email?: string | null; role?: string | null; department?: string | null }[];
   attendees: string[];
   meeting_title: string;
