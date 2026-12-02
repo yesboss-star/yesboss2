@@ -357,7 +357,7 @@ const CARD_ASKS: Record<CardKind, { ask: string; reply: string }> = {
 /** What a chip on the message bar says and what the box asks for. "upload" reads like MOM, with the file picker opened first. */
 type ComposeMode = "mom" | "upload" | "book" | "brainstorm" | "journal";
 const COMPOSE: Record<ComposeMode, { chip: string; colour: string; icon: typeof ClipboardList; placeholder: string; help: string }> = {
-  mom: { chip: "MOM", colour: "#7CC8FF", icon: ClipboardList, placeholder: "Paste your meeting notes here", help: "Paste your notes, or tap + to attach a Word, Excel or text file. I list the action items, and nothing is assigned until you press Assign." },
+  mom: { chip: "MOM", colour: "#7CC8FF", icon: ClipboardList, placeholder: "Paste your meeting notes here", help: "Paste your notes, or tap + to attach a PDF, Word, Excel or text file and tell me what to do with it. I list the action items, and nothing is assigned until you press Assign." },
   upload: { chip: "Upload meeting", colour: "#7FE0A0", icon: FileUp, placeholder: "Add a note about the meeting (optional)", help: "Attach a transcript or notes (.txt, .docx, .pdf) or paste them. I read the meeting, keep it in Meeting notes and list the action items." },
   journal: { chip: "Journal", colour: "#FF9FD2", icon: BookOpen, placeholder: "Write privately…", help: "Write freely, then press Enter. It is saved to your private Journal and nobody else can see it. Afterwards I can set a reminder, only if you ask. Remove the chip to talk normally again." },
   brainstorm: { chip: "Brainstorming", colour: "#FF9FD2", icon: Lightbulb, placeholder: "What do you want to think through?", help: "Tell me a topic. I give you five ways to start, and each can become a task or go to your Idea vault. Nothing is saved until you press a button." },
@@ -1269,11 +1269,35 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     // Upload file first (if attached) — before answering a question or sending text
     if (attachedFile) {
       const fileName = attachedFile.name;
+      if (userMsg && readsAsNotes) {
+        // MOM chosen and a file attached: what you typed is the instruction ("convert and assign this as tasks"),
+        // so the file is read now, as meeting notes. Nothing was read when you attached it.
+        setLoading(true);
+        try {
+          const result = await uploadAttachedFile(userMsg);
+          if (!result || !result.fileId) throw new Error("Upload failed");
+          setComposeMode(null);
+          const askMsg: SessionMessage = { role: "user", content: `📎 **${fileName}**\n${userMsg}`, timestamp: nowMs() };
+          const base = [...messages, askMsg];
+          setMessages(base);
+          addMessage(s.id, askMsg);
+          updateSessionContext(s.id, { recently_uploaded_file: fileName, file_text_preview: result.textPreview || "" });
+          await handleMeetingNotes({ text: "", title: fileName, fileId: result.fileId }, base, s);
+        } catch (err: any) {
+          const errMsg: SessionMessage = { role: "assistant", content: `❌ Upload failed: ${err?.message || "Unknown error"}`, timestamp: nowMs() };
+          setMessages((prev) => [...prev, errMsg]);
+          addMessage(s.id, errMsg);
+        } finally {
+          setLoading(false);
+        }
+        return;
+      }
       if (userMsg) {
         // File + text: upload with text context, then proceed
         try {
           const result = await uploadAttachedFile(userMsg);
           if (result) {
+            void loadInsights();
             updateSessionContext(s.id, { recently_uploaded_file: fileName, file_text_preview: result.textPreview });
             checkTaskImport(result.fileId, fileName);
           }
@@ -1295,6 +1319,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             return;
           }
           if (result) {
+            void loadInsights(); // only for an ordinary document: meeting notes returned above
             const hasTasks = await checkTaskImport(result.fileId, fileName);
 
             const fileMsg: SessionMessage = { role: "user", content: `📎 Uploaded: **${fileName}**`, timestamp: Date.now() };
@@ -1629,10 +1654,30 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     setAttachedFile(null);
   };
 
+  /** Suggestions about the company's documents. Asked for after an ordinary upload, never after meeting notes. */
+  const loadInsights = async () => {
+    if (!organization?.id) return;
+    setInsightsLoading(true);
+    try {
+      const insRes = await fetch(`${API_URL}/assistant/generate-insights`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ organization_id: organization.id }),
+      });
+      if (insRes.ok) {
+        const insData = await insRes.json();
+        if (insData.insights && insData.insights.length > 0) {
+          setInsights(insData.insights);
+        }
+      }
+    } catch { /* insights are optional */ } finally {
+      setInsightsLoading(false);
+    }
+  };
+
   const uploadAttachedFile = async (text?: string): Promise<{ message: string; textPreview: string; fileId: string } | null> => {
     if (!attachedFile || !organization?.id) return null;
     setUploading(true);
-    setInsightsLoading(true);
     const formData = new FormData();
     formData.append("file", attachedFile);
     formData.append("organization_id", organization.id);
@@ -1651,28 +1696,12 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         window.dispatchEvent(new CustomEvent("kpi-document-uploaded", { detail: { filename: fileName } }));
       }
 
-      // Fetch proactive insights after successful upload
-      try {
-        const insRes = await fetch(`${API_URL}/assistant/generate-insights`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ organization_id: organization.id }),
-        });
-        if (insRes.ok) {
-          const insData = await insRes.json();
-          if (insData.insights && insData.insights.length > 0) {
-            setInsights(insData.insights);
-          }
-        }
-      } catch { /* insights are optional */ }
-
       return { message: data.message || `File **${fileName}** processed.`, textPreview: data.text_preview || "", fileId: data.file_id || "" };
     } catch (err: any) {
       setAttachedFile(null);
       throw err;
     } finally {
       setUploading(false);
-      setInsightsLoading(false);
     }
   };
 
@@ -3161,7 +3190,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                   sendMessage();
                 }
               }}
-              placeholder={composeMode ? COMPOSE[composeMode].placeholder : attachedFile ? "Add a note about the file (optional)" : "Ask or write anything"}
+              placeholder={attachedFile && readsAsNotes ? "Say what to do with this file, e.g. convert and assign as tasks" : composeMode ? COMPOSE[composeMode].placeholder : attachedFile ? "Add a note about the file (optional)" : "Ask or write anything"}
               className="max-h-[200px] min-h-[40px] w-full resize-none bg-transparent px-2 py-2.5 text-sm text-foreground placeholder:text-text-muted focus:outline-none"
             />
             </div>

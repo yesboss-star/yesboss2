@@ -203,6 +203,19 @@ def test_delegate_multi_assignee_via_http(fake_env):
     assert sorted(db.tasks.inserted[0]["assignee_name"]) == [KRISHA["full_name"], PRINCE["full_name"]]
 
 
+def test_delegate_syncs_a_shared_task_once_for_all_its_people(fake_env, monkeypatch):
+    # One sync per person ran side by side and lost one person's To-Do copy id; it is one sync now.
+    calls = []
+
+    async def record_sync(db, task_doc, org_id, *a, **kw):
+        calls.append(sorted(task_doc["assignee_id"]))
+
+    monkeypatch.setattr("app.api.tasks.sync_task_to_provider", record_sync)
+    resp = _client().post("/api/v1/assistant/delegate", json=_delegate_body())
+    assert resp.status_code == 200, resp.text
+    assert calls == [sorted([PRINCE["email"], KRISHA["email"]])]
+
+
 def test_delegate_multi_assignee_and_separator_via_http(fake_env):
     # " and " separator + first names only (user typed "Prince,krisha")
     resp = _client().post(

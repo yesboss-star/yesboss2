@@ -35,6 +35,11 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const [capture, setCapture] = useState<Capture | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Items with no deadline in the notes: "ask" until you answer, then one date for all, a date on each, or none
+  const [deadline, setDeadline] = useState<"ask" | "same" | "each" | "skip">("ask");
+  const [pickingSame, setPickingSame] = useState(false);
+  const [sameDate, setSameDate] = useState("");
+  const [dates, setDates] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
@@ -49,11 +54,19 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     void load();
   }, [load]);
 
+  /** The date to give an item that has none in the notes, from the answer to the deadline question. */
+  const chosenDate = (s: CaptureSuggestion): string | undefined => {
+    if (s.due_date) return undefined;
+    const date = deadline === "same" ? sameDate : deadline === "each" ? dates[s.id] : "";
+    return date || undefined;
+  };
+
   const act = async (s: CaptureSuggestion, verb: "accept" | "dismiss") => {
     setBusy(s.id);
     setError(null);
     try {
-      setCapture((await call(`/${captureId}/suggestions/${s.id}/${verb}`, "POST", verb === "accept" ? {} : undefined)).capture);
+      const due = chosenDate(s);
+      setCapture((await call(`/${captureId}/suggestions/${s.id}/${verb}`, "POST", verb === "accept" ? (due ? { due_date: due } : {}) : undefined)).capture);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
@@ -65,7 +78,8 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     for (const s of pending) {
       setBusy(s.id);
       try {
-        setCapture((await call(`/${captureId}/suggestions/${s.id}/accept`, "POST", {})).capture);
+        const due = chosenDate(s);
+        setCapture((await call(`/${captureId}/suggestions/${s.id}/accept`, "POST", due ? { due_date: due } : {})).capture);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong");
         break;
@@ -89,6 +103,13 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     ? [["People", e.people, User], ["Dates", e.dates, CalendarDays], ["Amounts", e.amounts, CalendarDays]]
     : [];
   const pending = capture.suggestions.filter((s) => s.status === "pending");
+  const undated = pending.filter((s) => !s.due_date);
+  // Assign waits for the answer when some items have no deadline
+  const asking = deadline === "ask" && undated.length > 0;
+  const ownersOf = (s: CaptureSuggestion) => {
+    const all = s.assignee_emails?.length ? s.assignee_emails : s.assignee_email ? [s.assignee_email] : [];
+    return all.length ? all.map(nameFor).join(" and ") : "you";
+  };
 
   return (
     <div className="rounded-2xl bg-surface border border-primary/20 p-4 space-y-3 min-w-[300px] max-w-[460px]" aria-label="Meeting notes">
@@ -107,6 +128,43 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
         </div>
       )}
 
+      {asking && (
+        <div className="rounded-xl border border-amber-400/40 bg-amber-400/5 p-3 space-y-2" role="group" aria-label="Deadlines">
+          <p className="text-sm text-foreground">
+            {undated.length === 1 ? "1 item has" : `${undated.length} items have`} no deadline in the notes. How should I set {undated.length === 1 ? "it" : "them"}?
+          </p>
+          {pickingSame ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={sameDate}
+                onChange={(e) => setSameDate(e.target.value)}
+                aria-label="Deadline for all"
+                className="rounded-lg border border-border bg-surface-light px-2 py-1 text-sm text-foreground"
+              />
+              <Button size="sm" disabled={!sameDate} onClick={() => setDeadline("same")} className="cursor-pointer">
+                Use this date
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setPickingSame(false)} className="cursor-pointer">
+                Back
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => setPickingSame(true)} className="cursor-pointer">
+                Same date for all
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setDeadline("each")} className="cursor-pointer">
+                Pick for each
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setDeadline("skip")} className="cursor-pointer">
+                Skip, no deadlines
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {capture.suggestions.length === 0 ? (
         <p className="text-xs text-text-muted">No clear action items. The notes are saved and you can ask me about them.</p>
       ) : (
@@ -117,15 +175,24 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
               <li key={s.id} className={`rounded-xl border border-border p-3 space-y-1 ${resolved ? "opacity-60" : ""}`}>
                 <p className={`text-sm text-foreground ${s.status === "dismissed" ? "line-through" : ""}`}>{s.title}</p>
                 <p className="text-xs text-text-muted">
-                  For {s.assignee_email ? nameFor(s.assignee_email) : "you"} · due {day(s.due_date)}
+                  For {ownersOf(s)} · due {s.due_date ? day(s.due_date) : chosenDate(s) ? day(`${chosenDate(s)}T00:00:00`) : "no date"}
                 </p>
+                {!resolved && !s.due_date && deadline === "each" && (
+                  <input
+                    type="date"
+                    value={dates[s.id] || ""}
+                    onChange={(e) => setDates((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                    aria-label={`Deadline for ${s.title}`}
+                    className="rounded-lg border border-border bg-surface-light px-2 py-1 text-xs text-foreground"
+                  />
+                )}
                 {s.status === "accepted" ? (
                   <p className="text-xs text-emerald-400 flex items-center gap-1">
                     <Check className="h-3.5 w-3.5" /> Assigned
                   </p>
                 ) : s.status === "dismissed" ? (
                   <p className="text-xs text-text-muted">Skipped</p>
-                ) : (
+                ) : asking ? null : (
                   <div className="flex gap-2 pt-1">
                     <Button size="sm" disabled={busy !== null} onClick={() => act(s, "accept")} className="cursor-pointer">
                       {busy === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Assign
@@ -141,7 +208,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
         </ul>
       )}
 
-      {pending.length > 1 && (
+      {pending.length > 1 && !asking && (
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => assignAll(pending)} className="cursor-pointer">
           Assign all {pending.length}
         </Button>

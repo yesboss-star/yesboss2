@@ -336,7 +336,8 @@ _SCHEMA = """{
   "analyses": ["what analysis would help, e.g. sales-vs-previous-week, action-items"],
   "entities": {"people": [], "dates": [], "amounts": [], "goals": [], "kpis": []},
   "links": [{"type": "goal|task|capture", "id": "<id from context>", "confidence": 0.0-1.0, "reason": "why related"}],
-  "suggestions": [{"title": "", "description": "", "assignee_email": "<email from members or empty>",
+  "suggestions": [{"title": "", "description": "",
+                   "assignee_emails": ["<every member who owns it: two or more when the note gives it to several people or says 'both'/'combined'; empty if nobody is named>"],
                    "due_date": "YYYY-MM-DD only if the note states one, else null", "priority": "low|medium|high",
                    "reason": "the sentence in the note that implies it"}]
 }"""
@@ -389,12 +390,16 @@ def validate_analysis(raw: dict, ctx: dict) -> dict[str, Any]:
     for item in raw.get("suggestions") or []:
         if not isinstance(item, dict) or not _clip(item.get("title"), 140):
             continue
-        assignee = _clip(item.get("assignee_email"), 120).lower()
+        # one owner (assignee_email) or several (assignee_emails); only real members are kept, once each
+        wanted = item.get("assignee_emails") if isinstance(item.get("assignee_emails"), list) else []
+        owners = list(dict.fromkeys(
+            e for e in (_clip(x, 120).lower() for x in [item.get("assignee_email"), *wanted]) if e in emails))
         due = _clip(item.get("due_date"), 20)
         goal_id = str(item.get("goal_id") or "")
         suggestions.append({
             "title": _clip(item["title"], 140), "description": _clip(item.get("description"), 400),
-            "assignee_email": assignee if assignee in emails else "",
+            "assignee_email": owners[0] if owners else "",
+            "assignee_emails": owners,
             "due_date": normalize_due_date(due) if re.match(r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2})?$", due) else None,
             "priority": item.get("priority") if item.get("priority") in ("low", "medium", "high") else "medium",
             "goal_id": goal_id if goal_id in goal_ids else None,

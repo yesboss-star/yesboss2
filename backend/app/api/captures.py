@@ -74,9 +74,16 @@ class CaptureUpdate(BaseModel):
     confirm: bool = False  # "the classification looks right": clears Needs review
 
 
+def _owners_of(suggestion: dict[str, Any]) -> list[str]:
+    """Everyone a suggestion is for. Older suggestions only have the one assignee_email."""
+    listed = suggestion.get("assignee_emails") if isinstance(suggestion.get("assignee_emails"), list) else []
+    return list(dict.fromkeys(str(e).strip().lower() for e in [suggestion.get("assignee_email"), *listed] if e))
+
+
 class SuggestionAccept(BaseModel):
     title: str | None = Field(default=None, max_length=140)
     assignee_email: str | None = None
+    assignee_emails: list[str] | None = None
     due_date: str | None = None
     priority: Literal["low", "medium", "high"] | None = None
     goal_id: str | None = None
@@ -275,8 +282,9 @@ def _public(capture: dict[str, Any], user, links: list[dict[str, Any]] | None = 
         "links": links or [],
         # Suggestions are the author's to act on; people a capture is shared with do not see them.
         "suggestions": [
-            {k: s.get(k) for k in ("id", "title", "description", "assignee_email", "due_date", "priority", "goal_id",
-                                   "reason", "status", "task_id")}
+            {**{k: s.get(k) for k in ("id", "title", "description", "assignee_email", "due_date", "priority", "goal_id",
+                                      "reason", "status", "task_id")},
+             "assignee_emails": _owners_of(s)}
             for s in (capture.get("suggestions") or [])
         ] if author else [],
         "error": capture.get("error") if author else None,
@@ -514,9 +522,15 @@ async def accept_suggestion(capture_id: str, suggestion_id: str, data: Suggestio
     org_id = capture["org_id"]
 
     me = user_email(current_user) or ""
-    assignee = (data.assignee_email or suggestion.get("assignee_email") or me).strip().lower()
-    if assignee != me and not await email_is_org_member(db, org_id, assignee):
-        raise HTTPException(status_code=400, detail=f"{assignee} is not a member of this organization")
+    # who it is for: what you chose now, else everyone the note named, else you
+    chosen = [e.strip().lower() for e in (data.assignee_emails or []) if e and e.strip()]
+    if data.assignee_email and data.assignee_email.strip():
+        chosen = [data.assignee_email.strip().lower(), *chosen]
+    owners = list(dict.fromkeys(chosen)) or _owners_of(suggestion) or [me]
+    for who in owners:
+        if who != me and not await email_is_org_member(db, org_id, who):
+            raise HTTPException(status_code=400, detail=f"{who} is not a member of this organization")
+    assignee = owners[0]
 
     goal_id = data.goal_id if data.goal_id is not None else suggestion.get("goal_id")
     if goal_id and not (ObjectId.is_valid(str(goal_id)) and db.goals.find_one({"_id": ObjectId(str(goal_id)), "organization_id": org_id})):
@@ -533,7 +547,7 @@ async def accept_suggestion(capture_id: str, suggestion_id: str, data: Suggestio
                 description=suggestion.get("description") or f"From your capture: {capture.get('title') or capture.get('preview') or ''}".strip(),
                 priority=data.priority or suggestion.get("priority") or "medium",
                 goal_id=str(goal_id) if goal_id else None,
-                assignee_email=assignee,
+                assignee_email=owners if len(owners) > 1 else assignee,
                 due_date=due,
                 organization_id=org_id,
             ),

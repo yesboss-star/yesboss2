@@ -62,6 +62,29 @@ def _write_zoho_sync_state(db, task_doc: dict, status: str, *, error: str = "", 
     task_doc.update(updates)
 
 
+def _task_oid(task_doc: dict):
+    raw = task_doc.get("_id")
+    return raw if isinstance(raw, ObjectId) else (ObjectId(raw) if ObjectId.is_valid(str(raw)) else None)
+
+
+def _merged_id_map(db, task_doc: dict, field: str, mine: dict) -> dict:
+    """The per-assignee provider ids ({"email": "provider task id"}) to save: what is in the database right now, plus the
+    ones this sync just made. A sync starts from the copy of the task it was handed, so without this a second sync of the
+    same task running at the same time would write back a map missing the first one's ids, and the first assignee's
+    copy would be forgotten (it could then never be updated or deleted, and would be imported again as a new task)."""
+    merged: dict = {}
+    oid = _task_oid(task_doc)
+    if oid is not None:
+        try:
+            current = (db.tasks.find_one({"_id": oid}, {field: 1}) or {}).get(field)
+            if isinstance(current, dict):
+                merged.update(current)
+        except Exception:
+            pass
+    merged.update(mine)
+    return merged
+
+
 async def sync_task_to_zoho(db, task_doc: dict, org_id: str, old_data: dict = None, max_attempts: int = 5):
     """Push a task out to Zoho Mail To-Do.
 
@@ -162,10 +185,10 @@ async def sync_task_to_zoho(db, task_doc: dict, org_id: str, old_data: dict = No
         if zgid:
             updates["zoho_zgid"] = zgid
         if per_assignee:
-            updates["zoho_task_ids"] = per_assignee
-            updates["zoho_personal_task_id"] = next(iter(per_assignee.values()))
-        raw_id = task_doc.get("_id")
-        oid = raw_id if isinstance(raw_id, ObjectId) else (ObjectId(raw_id) if ObjectId.is_valid(str(raw_id)) else None)
+            saved_ids = _merged_id_map(db, task_doc, "zoho_task_ids", per_assignee)
+            updates["zoho_task_ids"] = saved_ids
+            updates["zoho_personal_task_id"] = next(iter(saved_ids.values()))
+        oid = _task_oid(task_doc)
         if oid is not None and updates:
             db.tasks.update_one({"_id": oid}, {"$set": updates})
 
@@ -298,8 +321,7 @@ async def sync_task_to_google(db, task_doc: dict, org_id: str, old_data: dict = 
                         _write_google_sync_state(db, task_doc, "synced",
                                                  error="",
                                                  attempts=0)
-                        per_assignee = dict(task_doc.get("google_task_ids") or {})
-                        per_assignee[email] = task_id
+                        per_assignee = _merged_id_map(db, task_doc, "google_task_ids", {email: task_id})
                         updates = {
                             "google_task_id": task_id,
                             "google_task_list_id": google_list_id,

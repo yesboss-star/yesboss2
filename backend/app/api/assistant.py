@@ -806,14 +806,15 @@ async def delegate_task(request: DelegateRequest):
     # 4) Provider ToDo sync (sync per assignee email)
     try:
         from .tasks import sync_task_to_provider
-        if task_doc:
-            for a in assignees:
-                zoho_task = {**task_doc, "assignee_id": a.get("email")}
-                asyncio.create_task(sync_task_to_provider(db, zoho_task, org_id))
-        for st in sub_tasks:
-            for a in assignees:
-                st_zoho = {**st, "assignee_id": a.get("email")}
-                asyncio.create_task(sync_task_to_provider(db, st_zoho, org_id))
+
+        # ONE sync per task, covering all its assignees. One sync per assignee ran at the same moment, and each wrote
+        # back the ids it knew about, so the last one to finish erased the other person's Zoho / Google copy from the task.
+        emails = list(dict.fromkeys(str(a.get("email")).strip() for a in assignees if a.get("email")))
+        if emails:
+            if task_doc:
+                asyncio.create_task(sync_task_to_provider(db, {**task_doc, "assignee_id": emails}, org_id))
+            for st in sub_tasks:
+                asyncio.create_task(sync_task_to_provider(db, {**st, "assignee_id": emails}, org_id))
     except Exception as e:
         logger.warning("Provider sync failed in delegate: %s", e)
 

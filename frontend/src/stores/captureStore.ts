@@ -34,6 +34,8 @@ export interface CaptureSuggestion {
   title: string;
   description?: string | null;
   assignee_email?: string | null;
+  /** Everyone it is for: two or more when the notes gave it to several people */
+  assignee_emails?: string[];
   due_date?: string | null;
   priority?: "low" | "medium" | "high" | null;
   goal_id?: string | null;

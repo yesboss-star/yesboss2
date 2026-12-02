@@ -991,6 +991,13 @@ async def sync_zoho_tasks():
         zoho = ZohoOAuth(db)
         now_iso = datetime.utcnow().isoformat()
 
+        # A task given to several people has one Zoho copy per person, but only the first copy's id is in
+        # `zoho_personal_task_id`; the others are only in the per-assignee map. Without this list those copies looked
+        # like unknown Zoho tasks and were imported as new YesBoss tasks (duplicates, with no organisation).
+        linked_copies: set[str] = set()
+        for t in db.tasks.find({"zoho_task_ids": {"$type": "object"}}, {"zoho_task_ids": 1}):
+            linked_copies.update(str(v) for v in (t.get("zoho_task_ids") or {}).values())
+
         users = list(db.zoho_tokens.find({"scope": {"$regex": "ZohoMail"}}))
         for token_doc in users:
             user_id = token_doc.get("user_id", "")
@@ -1020,6 +1027,8 @@ async def sync_zoho_tasks():
                     if updates:
                         updates["updated_at"] = datetime.utcnow()
                         db.tasks.update_one({"_id": existing["_id"]}, {"$set": updates})
+                elif str(zoho_id) in linked_copies:
+                    continue   # another assignee's copy of a YesBoss task: already linked, not a new task
                 else:
                     new_task = {
                         "title": zt.get("title", "Untitled"),

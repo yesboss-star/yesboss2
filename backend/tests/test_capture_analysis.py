@@ -327,6 +327,62 @@ def test_accepting_a_suggestion_creates_one_real_task(world):
     assert world.db.tasks.count_documents({"source": "capture"}) == 1
 
 
+def _two_owner_suggestions(world, monkeypatch):
+    use_model(monkeypatch, {"kind": "mom", "kind_confidence": 0.9, "summary": "Sync", "reason": "mom", "entities": {}, "links": [],
+                            "suggestions": [
+                                {"title": "Test the shared sync", "assignee_emails": [EMP[1], MGR[1]], "due_date": None},
+                                {"title": "Write release notes", "assignee_emails": [MGR[1], EMP[1], MGR[1], "ceo@competitor.test"]},
+                                {"title": "Order laptops", "assignee_email": MGR[1]},
+                                {"title": "Nobody named"},
+                            ]})
+    world.login(EMP)
+    return world.analyze(world.create(text="Weekly sync notes that are long enough to analyse"))
+
+
+def test_a_task_for_two_people_keeps_both_owners(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    by_title = {s["title"]: s for s in cap["suggestions"]}
+    assert by_title["Test the shared sync"]["assignee_emails"] == [EMP[1], MGR[1]]
+    # only real members, each once, in the order the notes gave them
+    assert by_title["Write release notes"]["assignee_emails"] == [MGR[1], EMP[1]]
+    assert by_title["Write release notes"]["assignee_email"] == MGR[1]
+    # one owner (the older single field) and nobody named still work
+    assert by_title["Order laptops"]["assignee_emails"] == [MGR[1]]
+    assert by_title["Nobody named"]["assignee_emails"] == [] and by_title["Nobody named"]["assignee_email"] == ""
+
+
+def test_accepting_a_two_person_suggestion_assigns_both(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    sugg = next(s for s in cap["suggestions"] if s["title"] == "Test the shared sync")
+    r = world.c.post(f"{API}/{cap['id']}/suggestions/{sugg['id']}/accept", json={})
+    assert r.status_code == 200, r.text
+    task = world.db.tasks.find_one({"_id": ObjectId(r.json()["task_id"])})
+    assert sorted(task["assignee_id"]) == sorted([EMP[1], MGR[1]])
+
+
+def test_you_can_change_the_owners_when_accepting(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    sugg = next(s for s in cap["suggestions"] if s["title"] == "Test the shared sync")
+    r = world.c.post(f"{API}/{cap['id']}/suggestions/{sugg['id']}/accept", json={"assignee_emails": [MGR[1]]})
+    assert r.status_code == 200, r.text
+    assert world.db.tasks.find_one({"_id": ObjectId(r.json()["task_id"])})["assignee_id"] == [MGR[1]]
+
+
+def test_a_suggestion_cannot_add_an_outsider_to_a_shared_task(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    sugg = next(s for s in cap["suggestions"] if s["title"] == "Test the shared sync")
+    r = world.c.post(f"{API}/{cap['id']}/suggestions/{sugg['id']}/accept", json={"assignee_emails": [MGR[1], "ceo@competitor.test"]})
+    assert r.status_code == 400 and world.db.tasks.count_documents({"capture_id": cap["id"]}) == 0
+
+
+def test_a_deadline_chosen_at_accept_is_saved_on_the_task(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    sugg = next(s for s in cap["suggestions"] if s["title"] == "Nobody named")
+    assert sugg["due_date"] is None
+    r = world.c.post(f"{API}/{cap['id']}/suggestions/{sugg['id']}/accept", json={"due_date": "2026-12-09"})
+    assert world.db.tasks.find_one({"_id": ObjectId(r.json()["task_id"])})["due_date"] == "2026-12-09T23:59:59"
+
+
 def test_accepting_without_an_assignee_assigns_the_author(world):
     world.login(EMP)
     cid = world.create(text="Action: Order new laptops")
