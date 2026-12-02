@@ -1851,6 +1851,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           department: params.department ?? null,
           due_date: dueDate,
           sub_tasks: selected,
+          // only the steps the person ticked are created: without this the server's default makes up three more
+          create_tasks: false,
           context: {
             user_email: user?.email,
             organization_id: organization?.id,
