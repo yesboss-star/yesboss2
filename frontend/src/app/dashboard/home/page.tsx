@@ -1,13 +1,11 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import CaptureChat from "@/components/capture/CaptureChat";
 import { DailyCheckin } from "@/components/journal/ChatNudges";
 import InboxSummary from "@/components/inbox/InboxSummary";
 import { useOrganizationStore } from "@/stores/organizationStore";
 
 export default function HomePage() {
-  const router = useRouter();
   const { organization } = useOrganizationStore();
 
   return (
@@ -15,8 +13,8 @@ export default function HomePage() {
       <div className="h-[calc(100dvh-7rem-var(--bar,0px))] md:h-[calc(100dvh-8rem)]">
         <CaptureChat
           topSlot={
-            // once a day, one tap: everyone gets it, it is private, and it goes away after an answer or a skip
-            organization?.id ? <DailyCheckin orgId={organization.id} onMore={() => router.push("/dashboard/journal?view=insights")} /> : null
+            // once a day, one tap: everyone gets it, it is private, and it goes away for the day after an answer or a skip
+            organization?.id ? <DailyCheckin orgId={organization.id} /> : null
           }
           extras={
             organization?.id ? (

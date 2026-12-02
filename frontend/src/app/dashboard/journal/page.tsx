@@ -556,7 +556,7 @@ export default function JournalPage() {
 
           {organization?.id && (
             <div className="pt-1">
-              <DailyCheckin orgId={organization.id} onMore={() => openPanel("overview")} />
+              <DailyCheckin orgId={organization.id} />
               <RecapNudge orgId={organization.id} onOpen={() => openPanel("recaps")} />
             </div>
           )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { journalApi, type MoodInsights, type Recap } from "@/lib/journalApi";
 import { useLoader } from "./shared";
@@ -31,12 +31,22 @@ function writeDismissed(key: string) {
   }
 }
 
-/** One-tap mood check-in, shown once a day at the top of the chat. */
-export function DailyCheckin({ orgId, onMore, className = "mb-4" }: { orgId: string; onMore?: () => void; className?: string }) {
+const CHECKIN_KEY = "yesboss-journal-checkin-dismissed";
+const NOTED_MS = 1000; // how long "Noted" stays after a tap, before the card goes for the rest of the day
+
+/** One-tap mood check-in, shown once a day at the top of the chat. After a tap it says "Noted" for a second and is gone
+ *  until tomorrow. A tap that could not be saved keeps the card, with a message, so the mood is never lost silently. */
+export function DailyCheckin({ orgId, className = "mb-4" }: { orgId: string; className?: string }) {
   const { data, loading } = useLoader<MoodInsights>(() => journalApi("/mood-insights", orgId, { query: { days: 7 } }), `nudge-mood-${orgId}`);
-  const [dismissed, setDismissed] = useState(() => readDismissed("yesboss-journal-checkin-dismissed"));
+  const [dismissed, setDismissed] = useState(() => readDismissed(CHECKIN_KEY));
   const [saved, setSaved] = useState<(typeof MOODS)[number] | null>(null);
   const [error, setError] = useState(false);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setDismissed(true), NOTED_MS);
+    return () => clearTimeout(timer);
+  }, [saved]);
 
   if (dismissed) return null;
   if (!saved && (loading || data?.today_checkin)) return null;
@@ -45,6 +55,7 @@ export function DailyCheckin({ orgId, onMore, className = "mb-4" }: { orgId: str
     setError(false);
     try {
       await journalApi("/checkins", orgId, { method: "POST", body: { mood: mood.value } });
+      writeDismissed(CHECKIN_KEY); // remembered at once, so a refresh during the second does not bring the card back
       setSaved(mood);
     } catch {
       setError(true);
@@ -52,7 +63,7 @@ export function DailyCheckin({ orgId, onMore, className = "mb-4" }: { orgId: str
   };
 
   const dismiss = () => {
-    writeDismissed("yesboss-journal-checkin-dismissed");
+    writeDismissed(CHECKIN_KEY);
     setDismissed(true);
   };
 
@@ -63,21 +74,9 @@ export function DailyCheckin({ orgId, onMore, className = "mb-4" }: { orgId: str
       aria-label="Daily mood check-in"
     >
       {saved ? (
-        <>
-          <p className="text-sm font-bold text-foreground">
-            Today: {saved.emoji} {saved.label}. Noted, thank you.
-          </p>
-          <div className="flex items-center gap-3">
-            {onMore && (
-              <button onClick={onMore} className="cursor-pointer text-xs text-primary hover:underline">
-                See your mood trend
-              </button>
-            )}
-            <button onClick={dismiss} aria-label="Close" className="cursor-pointer text-text-muted hover:text-foreground">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </>
+        <p className="text-sm font-bold text-foreground" role="status">
+          {saved.emoji} Noted, thank you.
+        </p>
       ) : (
         <>
           <p className="text-sm font-bold text-foreground">How are you feeling today?</p>
