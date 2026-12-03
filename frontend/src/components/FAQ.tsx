@@ -7,7 +7,7 @@ const faqs = [
   {
     question: "What is YesBoss and how does it work?",
     answer:
-      "YesBoss is an AI Business Operating System that uses multiple AI agents to analyze your business data, predict trends, automate workflows, and provide executive-level insights. Simply upload your documents, connect your tools, and the AI builds a comprehensive understanding of your organization.",
+      "YesBoss is an AI executive assistant that uses multiple AI agents to analyze your business data, predict trends, automate workflows, and provide executive-level insights. Simply upload your documents, connect your tools, and the AI builds a comprehensive understanding of your organization.",
   },
   {
     question: "Do I need technical expertise to use YesBoss?",

@@ -20,8 +20,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "YesBoss - AI Business Operating System",
-  description: "Transform your business with AI-powered intelligence. Automated workflows, predictive analytics, and executive AI assistant all in one platform.",
+  title: "YesBoss - AI Executive Assistant",
+  description: "YesBoss is your AI executive assistant. It knows your goals, your team and your numbers, answers your questions, assigns the work and follows up.",
   applicationName: "YesBoss",
   // the install manifest is src/app/manifest.ts, which Next links automatically
   icons: { apple: "/icons/apple-touch-icon.png" },

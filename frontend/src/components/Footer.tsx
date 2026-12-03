@@ -16,8 +16,8 @@ export default function Footer() {
               </span>
             </div>
             <p className="text-text-muted text-sm leading-relaxed">
-              AI Business Operating System that transforms your data into
-              actionable intelligence.
+              AI executive assistant that turns your data into
+              answers and action.
             </p>
             <div className="flex gap-3 mt-6">
               <a href="#" className="w-9 h-9 rounded-lg glass-light flex items-center justify-center text-text-muted hover:text-foreground transition-colors cursor-pointer">

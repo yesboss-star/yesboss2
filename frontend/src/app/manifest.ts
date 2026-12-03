@@ -9,7 +9,7 @@ export default function manifest(): MetadataRoute.Manifest {
     id: "/",
     name: "YesBoss",
     short_name: "YesBoss",
-    description: "Your AI business operating system",
+    description: "Your AI executive assistant",
     start_url: LANDING_PATH,
     scope: "/",
     display: "standalone",
