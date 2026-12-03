@@ -318,3 +318,38 @@ def send_digest_email(to_email: str, digest_items: list, frequency: str = "daily
     send_email(to_email, f"{APP_NAME} - {frequency.capitalize()} Digest", html,
                text_body=f"{frequency.capitalize()} Digest\n\n" + "\n".join(
                    f"{i.get('title','')}: {i.get('message','')}" for i in digest_items[:20]))
+
+
+def _render_org_invite(org_name: str, inviter: str, name: str, note: str, link: str) -> str:
+    """The "join us on YesBoss" mail an owner sends to a teammate. Every value is escaped here."""
+    e = _html.escape
+    hello = f"Hi {e(name)}," if name else "Hi,"
+    body = f"""<h2 style="margin:0 0 8px;font-size:18px;color:#1e293b">{e(inviter)} invited you to {e(org_name)} on {APP_NAME}</h2>
+      <p style="margin:0 0 12px;color:#555;line-height:1.5">{hello}</p>
+      <p style="margin:0 0 12px;color:#555;line-height:1.5">{e(inviter)} added you to the team on {APP_NAME}, the AI business OS where your tasks, goals and meetings live in one place.</p>"""
+    if note:
+        body += f'<p style="margin:0 0 12px;padding:10px 14px;background:#f1f5f9;border-radius:8px;color:#334155;line-height:1.5">{e(note)}</p>'
+    body += f"""<ol style="margin:0 0 16px;padding-left:18px;color:#555;line-height:1.6">
+        <li>Sign up with <strong>this email address</strong>, so we can match you to the team.</li>
+        <li>Check your team details. The org chart (the team list) can also be uploaded in Settings.</li>
+      </ol>
+      <a href="{e(link)}" style="display:inline-block;padding:10px 20px;background:#6366f1;color:white;text-decoration:none;border-radius:8px;font-size:14px">Sign up on {APP_NAME}</a>"""
+    footer = _TEMPLATE_FOOTER.format(app_name=APP_NAME).replace(
+        f"This notification was sent by {APP_NAME}.",
+        f"You got this because {e(inviter)} entered your email address. If this is not for you, you can ignore it.")
+    return _TEMPLATE_HEADER.format(app_name=APP_NAME) + body + footer
+
+
+def send_org_invite_email(to_email: str, org_name: str, inviter: str, name: str = "", note: str = "", link: str = "") -> bool:
+    org_name = (org_name or "the team").strip()
+    inviter = (inviter or "Your colleague").strip()
+    note = (note or "").strip()[:500]
+    html = _render_org_invite(org_name, inviter, (name or "").strip(), note, link)
+    text = "\n\n".join(filter(None, [
+        f"Hi {name}," if name else "Hi,",
+        f"{inviter} invited you to {org_name} on {APP_NAME}, the AI business OS for tasks, goals and meetings.",
+        note,
+        f"1. Sign up with this email address: {link}",
+        "2. Check your team details. The org chart (team list) can also be uploaded in Settings.",
+    ]))
+    return send_email(to_email, f"{inviter} invited you to {org_name} on {APP_NAME}", html, text_body=text)

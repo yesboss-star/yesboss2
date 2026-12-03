@@ -255,6 +255,9 @@ function OwnerOnboardingContent() {
   const [requestStatus, setRequestStatus] = useState<string | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [requestError, setRequestError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const submitLock = useRef(false);
 
   const initialEmailDomain = (userEmail.split("@")[1] || "").trim();
   const isPersonal = isPersonalEmailDomain(initialEmailDomain);
@@ -361,7 +364,8 @@ function OwnerOnboardingContent() {
           const storedUser = localStorage.getItem("yesboss_user");
           const userData = storedUser ? JSON.parse(storedUser) : {};
           const uid = userData?.uid || user?.uid;
-          const isAlreadyCoOwner = (uid && coOwners.includes(uid)) || (userEmail && coOwners.includes(userEmail));
+          const isAlreadyCoOwner =
+            (uid && org.owner_id === uid) || (uid && coOwners.includes(uid)) || (userEmail && coOwners.includes(userEmail));
           if (isAlreadyCoOwner) {
             const ownerRank = org.owner_id === uid ? 1 : coOwners.indexOf(uid) + 2;
             useOrganizationStore.getState().setOrganization({
@@ -915,32 +919,60 @@ function OwnerOnboardingContent() {
     router.push("/signup");
   };
 
+  // The domain we register the company under: the website if they typed one, else a work-email domain.
+  // A personal email (gmail.com etc.) is never used, or one person would block everyone on that provider.
+  const pickDomain = (): string => {
+    const site = processDomain(orgData.website_url || "");
+    if (site && site.includes(".")) return site;
+    const fromEmail = processDomain(orgData.domain || "");
+    return fromEmail && !isPersonalEmailDomain(fromEmail) ? fromEmail : "";
+  };
+
+  // The person already owns this company (for example a first click that saved but did not move on),
+  // so carry on to the next step instead of asking them to join their own company.
+  const resumeOwnedOrg = (org: any) => {
+    const storedUser = localStorage.getItem("yesboss_user");
+    const userData = storedUser ? JSON.parse(storedUser) : {};
+    const uid = userData?.uid || user?.uid;
+    const coOwners: string[] = org.co_owners || [];
+    const ownerRank = org.owner_id === uid ? 1 : coOwners.indexOf(uid) + 2;
+    setOrganization({
+      id: org._id,
+      name: org.name,
+      domain: org.domain || "",
+      industry: org.industry || "",
+      size: org.size || "",
+      website_url: org.website_url || "",
+      createdAt: org.created_at || new Date().toISOString(),
+      owner_id: org.owner_id,
+      co_owners: coOwners,
+      ownerRank,
+    });
+    setOrgId(org._id);
+    if (storedUser) {
+      const updatedUser = { ...userData, owner_rank: ownerRank, organization_completed: true };
+      localStorage.setItem("yesboss_user", JSON.stringify(updatedUser));
+      document.cookie = `yesboss_user=${JSON.stringify(updatedUser)}; path=/; max-age=86400; SameSite=Lax`;
+    }
+    setStep("file-upload");
+  };
+
   const handleOrgDetailsSubmit = async () => {
+    if (submitLock.current) return; // already working: ignore extra clicks
     if (!orgData.name.trim()) {
-      alert("Please enter a company name to continue.");
+      setSubmitError("Please enter a company name to continue.");
       return;
     }
 
+    submitLock.current = true;
+    setSubmitting(true);
+    setSubmitError("");
+
     try {
-      const domain = processDomain(orgData.domain);
-
-      // Check if domain is already registered before attempting creation
-      const domainCheck = await fetch(`${API_URL}/organizations/by-domain/${encodeURIComponent(domain)}`);
-      if (domainCheck.ok) {
-        const domainData = await domainCheck.json();
-        if (domainData?.organization?._id) {
-          setExistingOrg(domainData.organization);
-          if (domainData.primary_owner) {
-            setPrimaryOwnerInfo(domainData.primary_owner);
-          }
-          setShowDuplicatePrompt(true);
-          return;
-        }
-      }
-
+      // One request. If the domain is taken the server answers 409 and we handle that below.
       const org = await createOrganization({
-        name: orgData.name,
-        domain,
+        name: orgData.name.trim(),
+        domain: pickDomain(),
         industry: orgData.industries[0] || "Technology & Software",
         industries: orgData.industries,
         size: orgData.size || "1",
@@ -960,30 +992,41 @@ function OwnerOnboardingContent() {
 
       setStep("file-upload");
     } catch (error: any) {
-      console.error("Failed to create organization:", error);
-      const is409 = error?.message?.includes("409") || error?.status === 409 || error?.detail?.includes("already exists");
-      if (is409) {
+      const message = String(error?.message || "");
+      const taken = message.includes("409") || error?.status === 409 || /already exists/i.test(message);
+      // "Domain already exists" is handled below (owners just continue), so it is not logged as an error.
+      if (!taken) console.error("Failed to create organization:", error);
+      if (taken) {
         try {
-          const domain = processDomain(orgData.domain);
-          const res = await fetch(`${API_URL}/organizations/by-domain/${encodeURIComponent(domain)}`);
+          const res = await fetch(`${API_URL}/organizations/by-domain/${encodeURIComponent(pickDomain())}`);
           if (res.ok) {
             const data = await res.json();
-            if (data?.organization?._id) {
-              setExistingOrg(data.organization);
-              if (data.primary_owner) {
-                setPrimaryOwnerInfo(data.primary_owner);
+            const found = data?.organization;
+            if (found?._id) {
+              const storedUser = localStorage.getItem("yesboss_user");
+              const uid = (storedUser ? JSON.parse(storedUser) : {})?.uid || user?.uid;
+              if (uid && (found.owner_id === uid || (found.co_owners || []).includes(uid))) {
+                resumeOwnedOrg(found);
+                return;
               }
+              setExistingOrg(found);
+              if (data.primary_owner) setPrimaryOwnerInfo(data.primary_owner);
               setShowDuplicatePrompt(true);
               return;
             }
           }
         } catch {
-          // fallback to alert below
+          // fall through to the message below
         }
-        alert("This company domain is already registered. Please contact the existing owner to be added as a co-owner.");
+        setSubmitError("This company domain is already registered. Ask the existing owner to add you as a co-owner.");
+      } else if (message.includes("401")) {
+        setSubmitError("Your sign-in has expired. Please sign out, sign in again and retry.");
       } else {
-        alert("Failed to create organization. Please try again.");
+        setSubmitError("We could not create your company. Please check your connection and try again.");
       }
+    } finally {
+      submitLock.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -1610,13 +1653,27 @@ function OwnerOnboardingContent() {
                 </div>
               </div>
 
+              {submitError && (
+                <p role="alert" className="text-sm text-red-400 text-center">
+                  {submitError}
+                </p>
+              )}
               <button
                 onClick={handleOrgDetailsSubmit}
-                disabled={!orgData.name.trim() || analyzingIndustry}
+                disabled={!orgData.name.trim() || submitting}
                 className="w-full py-4 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer hover:shadow-lg hover:shadow-accent/25 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
-                Continue
-                <ArrowRight className="w-5 h-5" />
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    Creating your workspace…
+                  </>
+                ) : (
+                  <>
+                    Continue
+                    <ArrowRight className="w-5 h-5" />
+                  </>
+                )}
               </button>
             </div>
           </div>

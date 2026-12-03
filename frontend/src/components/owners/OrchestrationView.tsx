@@ -232,7 +232,11 @@ export default function OrchestrationView() {
   const [uploadResult, setUploadResult] = useState<{
     inserted: number;
     errors: string[];
+    invites_queued?: number;
   } | null>(null);
+  // "Email them an invite to join YesBoss": on by default, the owner can untick it
+  const [inviteUploaded, setInviteUploaded] = useState(true);
+  const [inviteNewMember, setInviteNewMember] = useState(true);
 
   const [manualForm, setManualForm] = useState({
     email: "",
@@ -338,7 +342,7 @@ export default function OrchestrationView() {
     if (!selectedFile) return;
     setUploading(true);
     try {
-      const result = await uploadFile(selectedFile, organization?.id);
+      const result = await uploadFile(selectedFile, organization?.id, inviteUploaded);
       setUploadResult(result);
       fetchMemberStatus(organization?.id);
     } catch (err: any) {
@@ -383,7 +387,7 @@ export default function OrchestrationView() {
   const handleManualAdd = async () => {
     if (!manualForm.email || !manualForm.full_name) return;
     try {
-      await addMember(manualForm, organization?.id);
+      await addMember({ ...manualForm, send_invite: inviteNewMember }, organization?.id);
       fetchMemberStatus(organization?.id);
       setShowManualModal(false);
       setAddChildFor(null);
@@ -726,6 +730,7 @@ export default function OrchestrationView() {
                 )}
                 <span className="text-sm">
                   {uploadResult.inserted} members added
+                  {!!uploadResult.invites_queued && `, ${uploadResult.invites_queued} invite email${uploadResult.invites_queued === 1 ? "" : "s"} on the way`}
                   {uploadResult.errors.length > 0 &&
                     `, ${uploadResult.errors.length} errors`}
                 </span>
@@ -739,6 +744,19 @@ export default function OrchestrationView() {
               )}
             </div>
           )}
+
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={inviteUploaded}
+              onChange={(e) => setInviteUploaded(e.target.checked)}
+              className="mt-0.5 h-4 w-4 cursor-pointer accent-primary"
+            />
+            <span>
+              Email everyone an invite to join YesBoss
+              <span className="block text-xs text-text-muted">People who already have an account are skipped.</span>
+            </span>
+          </label>
 
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setShowUploadModal(false)} className="cursor-pointer">
@@ -895,6 +913,19 @@ export default function OrchestrationView() {
               />
             </div>
           </div>
+
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={inviteNewMember}
+              onChange={(e) => setInviteNewMember(e.target.checked)}
+              className="mt-0.5 h-4 w-4 cursor-pointer accent-primary"
+            />
+            <span>
+              Email them an invite to join YesBoss
+              <span className="block text-xs text-text-muted">Skipped if they already have an account.</span>
+            </span>
+          </label>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={() => setShowManualModal(false)} className="cursor-pointer">

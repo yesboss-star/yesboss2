@@ -16,6 +16,12 @@ export interface OrgMember {
   children?: OrgMember[];
 }
 
+/** What happened to each address when the owner invited people by email. */
+export interface InviteResult {
+  results: { email: string; status: "sent" | "failed" | "invalid" | "is_you" | "already_has_account" | "not_configured" }[];
+  email_configured: boolean;
+}
+
 export interface MemberIntegrationStatus {
   email: string;
   full_name: string;
@@ -40,8 +46,9 @@ interface OrgChartState {
   fetchOrgMembers: (orgId?: string) => Promise<void>;
   fetchMemberStatus: (orgId?: string) => Promise<void>;
   sendReminder: (emails: string[], orgId?: string) => Promise<{ sent: number }>;
-  uploadFile: (file: File, orgId?: string) => Promise<{ inserted: number; errors: string[] }>;
-  addMember: (data: { email: string; full_name: string; role: string; department: string; manager_email?: string; title?: string }, orgId?: string) => Promise<void>;
+  uploadFile: (file: File, orgId?: string, sendInvites?: boolean) => Promise<{ inserted: number; errors: string[]; invites_queued?: number }>;
+  addMember: (data: { email: string; full_name: string; role: string; department: string; manager_email?: string; title?: string; send_invite?: boolean }, orgId?: string) => Promise<void>;
+  inviteByEmail: (people: { email: string; name?: string }[], orgId?: string, message?: string) => Promise<InviteResult>;
   updateMember: (memberId: string, data: Partial<OrgMember>, orgId?: string) => Promise<void>;
   deleteMember: (memberId: string, orgId?: string) => Promise<void>;
 }
@@ -103,12 +110,26 @@ export const useOrgChartStore = create<OrgChartState>()(
       }
     },
 
-    uploadFile: async (file, orgId?: string) => {
+    inviteByEmail: async (people, orgId?: string, message?: string) => {
+      const response = await fetch(`${API_URL}/org-chart/invite${orgId ? `?organization_id=${orgId}` : ""}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ people, message: message || undefined }),
+      });
+      if (!response.ok) throw new Error(response.status === 403 ? "Only the owner can invite people." : "Could not send the invites.");
+      const result = (await response.json()) as InviteResult;
+      // they are on the org chart now, so refresh the list the chat and the org chart page read from
+      await get().fetchOrgMembers(orgId);
+      return result;
+    },
+
+    uploadFile: async (file, orgId?: string, sendInvites?: boolean) => {
       set({ loading: true, error: null });
       try {
         const formData = new FormData();
         formData.append("file", file);
         if (orgId) formData.append("organization_id", orgId);
+        if (sendInvites) formData.append("send_invites", "true");
         const { "Content-Type": _ct, ...authHeaders } = getAuthHeaders();
         const response = await fetch(`${API_URL}/org-chart/upload`, {
           method: "POST",

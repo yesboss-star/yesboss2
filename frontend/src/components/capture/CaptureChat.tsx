@@ -29,6 +29,7 @@ import { journalApi } from "@/lib/journalApi";
 import { cn, getAuthHeaders } from "@/lib/utils";
 import MeetingNotesCard from "@/components/capture/MeetingNotesCard";
 import MultiRequestCard, { type MultiChoice } from "@/components/capture/MultiRequestCard";
+import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
@@ -2638,6 +2639,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           <div ref={chatEndRef} />
           </div>
         <div className="order-2 flex-shrink-0 empty:hidden">
+        {hasMessages && <EmptyOrgNotice />}
         {suggestions && suggestions.length > 0 && !loading && (
           <div className="flex-shrink-0 px-4 py-2 border-t border-border/50">
             <div

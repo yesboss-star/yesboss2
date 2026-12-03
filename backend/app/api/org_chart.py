@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import logging
@@ -9,7 +10,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from ..core.database import get_database
+from ..core.config import settings
+from ..core.email_service import is_email_configured, send_org_invite_email
 from ..dependencies.auth import get_current_user
+from ..dependencies.scope import user_email, user_id
 
 router = APIRouter()
 logger = logging.getLogger("yesboss.org_chart")
@@ -29,6 +33,7 @@ class OrgMemberCreate(BaseModel):
     timezone: str = "Asia/Kolkata"
     working_hours_start: str = "09:00"
     working_hours_end: str = "18:00"
+    send_invite: bool = False  # also email them an invite to join YesBoss
 
 class OrgMemberUpdate(BaseModel):
     full_name: str | None = None
@@ -82,10 +87,64 @@ def normalize_columns(row: dict) -> dict:
             normalized["full_name"] = f"{first} {last}".strip()
     return normalized
 
+class InvitePerson(BaseModel):
+    email: str
+    name: str | None = None
+
+class InviteRequest(BaseModel):
+    people: list[InvitePerson]
+    message: str | None = None
+
+MAX_INVITES_PER_REQUEST = 20
+
+
+def _org_and_inviter(db, org_id: str, user) -> tuple[str, str]:
+    """(company name, the inviting owner's name) for the invite mail."""
+    org_name = ""
+    try:
+        org = db.organizations.find_one({"_id": ObjectId(org_id)}, {"name": 1})
+        org_name = (org or {}).get("name", "") or ""
+    except Exception:
+        pass
+    uid, email = user_id(user), user_email(user)
+    profile = db.users.find_one({"uid": uid}, {"full_name": 1}) if uid else None
+    inviter = (profile or {}).get("full_name") or (email or "").split("@")[0] or "Your colleague"
+    return org_name or "your team", inviter
+
+
+def _has_account(db, email: str) -> bool:
+    return db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 1}) is not None
+
+
+def _send_invites_sync(items: list[tuple[str, str]], org_name: str, inviter: str, note: str) -> list[dict]:
+    """Send one mail per person (blocking SMTP, so call it from a thread)."""
+    link = f"{settings.FRONTEND_URL.rstrip('/')}/signup"
+    out = []
+    for email, name in items:
+        ok = send_org_invite_email(email, org_name, inviter, name, note, link)
+        out.append({"email": email, "status": "sent" if ok else "failed"})
+    return out
+
+
+def _queue_invites(db, org_id: str, user, people: list[tuple[str, str]], note: str = "") -> int:
+    """Send invites in the background so the owner's click is not slowed down. People who already have an
+    account, and the owner themself, are skipped. Returns how many mails were queued."""
+    if not people or not is_email_configured():
+        return 0
+    me = (user_email(user) or "").lower()
+    todo = [(e, n) for e, n in people if e and e != me and not _has_account(db, e)][:50]
+    if not todo:
+        return 0
+    org_name, inviter = _org_and_inviter(db, org_id, user)
+    asyncio.create_task(asyncio.to_thread(_send_invites_sync, todo, org_name, inviter, note))
+    return len(todo)
+
+
 @router.post("/upload")
 async def upload_org_chart(
     file: UploadFile = File(...),
     organization_id: str | None = Form(None),
+    send_invites: bool = Form(False),
     current_user = Depends(get_current_user)
 ):
     db = get_database()
@@ -108,6 +167,7 @@ async def upload_org_chart(
     content = await file.read()
     errors: list[str] = []
     inserted = 0
+    uploaded_people: list[tuple[str, str]] = []
 
     try:
         if filename.endswith(".csv"):
@@ -151,13 +211,15 @@ async def upload_org_chart(
                 upsert=True,
             )
             inserted += 1
+            uploaded_people.append((email, doc["full_name"]))
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Org chart upload error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to process file: {str(e)}")
 
-    return {"inserted": inserted, "errors": errors, "total": inserted + len(errors)}
+    invites_queued = _queue_invites(db, org_id, current_user, uploaded_people) if send_invites else 0
+    return {"inserted": inserted, "errors": errors, "total": inserted + len(errors), "invites_queued": invites_queued}
 
 @router.post("/members")
 async def add_org_member(
@@ -195,7 +257,74 @@ async def add_org_member(
 
     result = db.org_chart_members.insert_one(doc)
     doc["_id"] = str(result.inserted_id)
-    return {"member": doc}
+    invites_queued = _queue_invites(db, org_id, current_user, [(doc["email"], doc["full_name"])]) if member.send_invite else 0
+    return {"member": doc, "invites_queued": invites_queued}
+
+
+@router.post("/invite")
+async def invite_people(
+    body: InviteRequest,
+    organization_id: str | None = None,
+    current_user = Depends(get_current_user),
+):
+    """The owner types a few email addresses (for example in Let's Talk): add each person to the org chart and
+    email them an invite to sign up. Returns what happened to each address so the page can say so."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    from ..dependencies.scope import is_org_owner
+
+    org_id = organization_id or get_user_org_id(current_user)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Organization ID required")
+    if not await is_org_owner(db, org_id, current_user):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    me = (user_email(current_user) or "").lower()
+    seen: set[str] = set()
+    results: list[dict] = []
+    to_send: list[tuple[str, str]] = []
+    now = datetime.utcnow()
+    for person in body.people[:MAX_INVITES_PER_REQUEST]:
+        email = (person.email or "").strip().lower()
+        name = (person.name or "").strip()
+        if not email or email in seen:
+            continue
+        seen.add(email)
+        if not EMAIL_RE.match(email):
+            results.append({"email": email, "status": "invalid"})
+            continue
+        if email == me:
+            results.append({"email": email, "status": "is_you"})
+            continue
+        # Adding them to the org chart lets the owner assign them tasks right away, and lets them sign up even
+        # while the beta is invite-only. A person who is already on the chart is never overwritten.
+        db.org_chart_members.update_one(
+            {"organization_id": org_id, "email": email},
+            {"$setOnInsert": {
+                "organization_id": org_id, "email": email, "full_name": name or email.split("@")[0],
+                "role": "employee", "department": "", "manager_email": None, "title": "",
+                "timezone": "Asia/Kolkata", "working_hours_start": "09:00", "working_hours_end": "18:00",
+                "created_at": now, "updated_at": now,
+            }},
+            upsert=True,
+        )
+        if _has_account(db, email):
+            results.append({"email": email, "status": "already_has_account"})
+        else:
+            to_send.append((email, name))
+
+    if not to_send:
+        return {"results": results, "email_configured": is_email_configured()}
+    if not is_email_configured():
+        results += [{"email": e, "status": "not_configured"} for e, _ in to_send]
+        return {"results": results, "email_configured": False}
+
+    org_name, inviter = _org_and_inviter(db, org_id, current_user)
+    note = (body.message or "").strip()[:500]
+    results += await asyncio.to_thread(_send_invites_sync, to_send, org_name, inviter, note)
+    return {"results": results, "email_configured": True}
 
 @router.get("/tree")
 async def get_org_tree(organization_id: str | None = None, current_user = Depends(get_current_user)):
