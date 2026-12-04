@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..core.database import get_database
+from ..core.org_domain import org_domain_verified
 from ..dependencies.auth import get_current_user
 from ..dependencies.scope import is_org_member, is_org_owner
 
@@ -341,9 +342,14 @@ async def _may_join_org(db, org_id: str, user) -> bool:
         return True
     email = (getattr(user, "email", "") or "").strip().lower()
     uid = getattr(user, "id", None) or getattr(user, "uid", None)
-    org = db.organizations.find_one({"_id": ObjectId(org_id)}, {"domain": 1}) if ObjectId.is_valid(str(org_id)) else None
+    org = (
+        db.organizations.find_one({"_id": ObjectId(org_id)}, {"domain": 1, "domain_verified": 1, "owner_id": 1})
+        if ObjectId.is_valid(str(org_id)) else None
+    )
     domain = ((org or {}).get("domain") or "").strip().lower()
-    if not (domain and email.endswith("@" + domain)):
+    # the company's domain only counts when the company proved it (someone who merely typed it in could otherwise pull
+    # every real colleague into their company)
+    if not (domain and email.endswith("@" + domain) and org_domain_verified(db, org)):
         return False
     profile = db.users.find_one({"uid": uid}, {"email_otp_verified": 1}) or {}
     return bool(profile.get("email_otp_verified"))

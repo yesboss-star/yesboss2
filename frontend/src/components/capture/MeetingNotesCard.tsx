@@ -54,12 +54,16 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     void load();
   }, [load]);
 
-  /** The date to give an item that has none in the notes, from the answer to the deadline question. */
+  /** The date to send when this item is assigned: one you set on its card, else (for an item with no deadline in the
+   *  notes) the answer to the deadline question. Undefined means "keep the date from the notes", or none. */
   const chosenDate = (s: CaptureSuggestion): string | undefined => {
+    if (dates[s.id]) return dates[s.id];
     if (s.due_date) return undefined;
-    const date = deadline === "same" ? sameDate : deadline === "each" ? dates[s.id] : "";
-    return date || undefined;
+    return (deadline === "same" ? sameDate : "") || undefined;
   };
+  /** What the date field on a card shows: your pick, else the notes' date, else the date for all. */
+  const shownDate = (s: CaptureSuggestion): string =>
+    dates[s.id] || (s.due_date ? s.due_date.slice(0, 10) : deadline === "same" ? sameDate : "");
 
   const act = async (s: CaptureSuggestion, verb: "accept" | "dismiss") => {
     setBusy(s.id);
@@ -175,12 +179,13 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
               <li key={s.id} className={`rounded-xl border border-border p-3 space-y-1 ${resolved ? "opacity-60" : ""}`}>
                 <p className={`text-sm text-foreground ${s.status === "dismissed" ? "line-through" : ""}`}>{s.title}</p>
                 <p className="text-xs text-text-muted">
-                  For {ownersOf(s)} · due {s.due_date ? day(s.due_date) : chosenDate(s) ? day(`${chosenDate(s)}T00:00:00`) : "no date"}
+                  For {ownersOf(s)} · due {chosenDate(s) ? day(`${chosenDate(s)}T00:00:00`) : s.due_date ? day(s.due_date) : "no date"}
                 </p>
-                {!resolved && !s.due_date && deadline === "each" && (
+                {/* every item can have its own deadline, also one the notes already gave */}
+                {!resolved && !asking && (
                   <input
                     type="date"
-                    value={dates[s.id] || ""}
+                    value={shownDate(s)}
                     onChange={(e) => setDates((prev) => ({ ...prev, [s.id]: e.target.value }))}
                     aria-label={`Deadline for ${s.title}`}
                     className="rounded-lg border border-border bg-surface-light px-2 py-1 text-xs text-foreground"

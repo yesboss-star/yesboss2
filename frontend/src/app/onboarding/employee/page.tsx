@@ -70,10 +70,9 @@ export default function EmployeeOnboarding() {
   const [roleSuggestions, setRoleSuggestions] = useState<string[]>([]);
   const [showRoleSuggestions, setShowRoleSuggestions] = useState(false);
   const [selectedSubordinates, setSelectedSubordinates] = useState<Employee[]>([]);
-  const [allOrgs, setAllOrgs] = useState<{_id: string; name: string; domain: string; industry: string}[]>([]);
-  const [orgListLoading, setOrgListLoading] = useState(false);
-  const [orgQuery, setOrgQuery] = useState("");
-  const [showOrgDropdown, setShowOrgDropdown] = useState(false);
+  // true once the company lookup for this email has finished (so "not found" is not shown while still checking)
+  const [detectDone, setDetectDone] = useState(false);
+  const [saveError, setSaveError] = useState("");
   interface PersonaQuestion {
     question: string;
     options: string[];
@@ -187,18 +186,6 @@ export default function EmployeeOnboarding() {
     }
   };
 
-  const handleOrgSelect = (org: {_id: string; name: string; domain: string; industry: string}) => {
-    setEmpData((prev) => ({
-      ...prev,
-      orgId: org._id,
-      orgName: org.name,
-      orgDomain: org.domain,
-    }));
-    setOrgQuery(org.name);
-    setShowOrgDropdown(false);
-    fetchOrgChartData(org._id);
-  };
-
   const fetchOrgChartData = async (orgId: string) => {
     if (!user?.email || !orgId) return;
     try {
@@ -253,7 +240,12 @@ export default function EmployeeOnboarding() {
   const goToDashboard = async () => {
     if (isRedirecting) return;
     setIsRedirecting(true);
-    await saveEmployeePersona();
+    const refusal = await saveEmployeePersona();
+    if (refusal) {
+      setSaveError(refusal);
+      setIsRedirecting(false);
+      return;
+    }
     if (empData.orgName) {
       setOrganization({
         id: empData.orgId || Math.random().toString(36).substring(2, 9),
@@ -357,11 +349,12 @@ export default function EmployeeOnboarding() {
     await goToDashboard();
   };
 
-  const saveEmployeePersona = async () => {
+  // Returns the server's refusal message (e.g. not on this company's team), or "" when saved / on a network error.
+  const saveEmployeePersona = async (): Promise<string> => {
     try {
       const userMessages = personaAnswers.map((a) => a.answer);
-      
-      await fetch(`${API_URL}/employees/persona`, {
+
+      const res = await fetch(`${API_URL}/employees/persona`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -378,6 +371,14 @@ export default function EmployeeOnboarding() {
         }),
       });
 
+      if (res.status === 403 || res.status === 409) {
+        let detail = "";
+        try { detail = (await res.json())?.detail || ""; } catch {}
+        return typeof detail === "string" && detail
+          ? detail
+          : "You are not on this company's team yet. Ask the company owner to add you.";
+      }
+
       // Register custom role if user entered one not in the common list
       if (empData.role && !GENERIC_TITLES.has(empData.role.toLowerCase().trim())) {
         fetch(`${API_URL}/org-chart/role-register?role=${encodeURIComponent(empData.role)}`, {
@@ -386,6 +387,7 @@ export default function EmployeeOnboarding() {
       }
     } catch {
     }
+    return "";
   };
 
   useEffect(() => {
@@ -398,47 +400,38 @@ export default function EmployeeOnboarding() {
           const wantedDomain = new URLSearchParams(window.location.search).get("domain") || "";
           const domain = wantedDomain || email.split("@")[1] || "";
 
+          let found: { _id: string; name: string; domain?: string } | null = null;
           const res = await fetch(`${API_URL}/organizations/by-domain/${domain}`);
           if (res.ok) {
-            const data = await res.json();
-            if (data.organization) {
-              setEmpData((prev) => ({
-                ...prev,
-                orgName: data.organization.name,
-                orgDomain: data.organization.domain || domain,
-                orgId: data.organization._id,
-              }));
-              setOrgQuery(data.organization.name);
-              fetchOrgChartData(data.organization._id);
+            found = (await res.json()).organization || null;
+          }
+          if (!found) {
+            // someone the owner added to the team with an address on another domain (e.g. a personal one):
+            // the company still lists them, so look it up by their own address
+            const mine = await fetch(`${API_URL}/organizations/me`);
+            if (mine.ok) {
+              found = (await mine.json()).organization || null;
             }
+          }
+          const org = found;
+          if (org) {
+            setEmpData((prev) => ({
+              ...prev,
+              orgName: org.name,
+              orgDomain: org.domain || domain,
+              orgId: org._id,
+            }));
+            fetchOrgChartData(org._id);
           }
         } catch {
         } finally {
           setLoading(false);
+          setDetectDone(true);
         }
       };
       runDetect();
     }
   }, [step, user?.email]);
-
-  useEffect(() => {
-    if (step === "org-detect" && allOrgs.length === 0) {
-      const loadOrgs = async () => {
-        setOrgListLoading(true);
-        try {
-          const res = await fetch(`${API_URL}/organizations?limit=200`);
-          if (res.ok) {
-            const data = await res.json();
-            setAllOrgs(data.organizations || []);
-          }
-        } catch {
-        } finally {
-          setOrgListLoading(false);
-        }
-      };
-      loadOrgs();
-    }
-  }, [step, allOrgs.length]);
 
   useEffect(() => {
     if (step === "manager" && empData.orgId && !managerAutoFetched) {
@@ -458,15 +451,7 @@ export default function EmployeeOnboarding() {
     }
   }, [step, empData.orgId, managerAutoFetched]);
 
-  const filteredOrgs = allOrgs.filter((org) => {
-    const q = orgQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      org.name?.toLowerCase().includes(q) ||
-      org.domain?.toLowerCase().includes(q) ||
-      org.industry?.toLowerCase().includes(q)
-    );
-  });
+  const companyNotFound = step === "org-detect" && detectDone && !loading && !empData.orgId;
 
   return (
     <div className="min-h-screen bg-background">
@@ -491,6 +476,11 @@ export default function EmployeeOnboarding() {
       </header>
 
       <div className="max-w-7xl mx-auto px-6 py-8">
+        {saveError && (
+          <div className="max-w-xl mx-auto mb-6 p-4 rounded-xl border border-red-500/40 bg-red-500/10 text-sm text-red-400">
+            {saveError}
+          </div>
+        )}
         <div className="flex items-center justify-center gap-2 mb-12">
           {steps.map((s, i) => (
             <div key={s.id} className="flex items-center">
@@ -515,7 +505,41 @@ export default function EmployeeOnboarding() {
           ))}
         </div>
 
-        {step === "org-detect" && (
+        {step === "org-detect" && companyNotFound && (
+          <div className="max-w-xl mx-auto">
+            <div className="glass rounded-xl p-8 text-center">
+              <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-5">
+                <Building2 className="w-7 h-7 text-primary" />
+              </div>
+              <h1 className="text-2xl font-bold mb-3">Your company isn&apos;t on YesBoss yet</h1>
+              <p className="text-text-muted mb-8">
+                We couldn&apos;t find a company for <strong className="text-foreground">{user?.email}</strong>.
+                Your company&apos;s owner needs to set it up on YesBoss first and add you to the team.
+                Once they have, log in with this email and you&apos;ll go straight in.
+              </p>
+              <div className="flex flex-col gap-3">
+                <button
+                  onClick={signOut}
+                  className="w-full py-3.5 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer"
+                >
+                  Use a different email
+                </button>
+                <button
+                  onClick={() =>
+                    router.push(
+                      `/onboarding/owner?email=${encodeURIComponent(user?.email || "")}&name=${encodeURIComponent(user?.displayName || "")}`
+                    )
+                  }
+                  className="w-full py-3.5 rounded-xl border border-border hover:bg-surface-light font-medium transition-colors cursor-pointer"
+                >
+                  I&apos;m the owner, set up my company
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {step === "org-detect" && !companyNotFound && (
           <div className="max-w-xl mx-auto">
             <div className="text-center mb-8">
               <h1 className="text-3xl font-bold mb-2">
@@ -543,78 +567,13 @@ export default function EmployeeOnboarding() {
                   </div>
                   <CheckCircle className="w-6 h-6 text-emerald-400 ml-auto" />
                 </div>
-              ) : loading ? (
+              ) : (
                 <div className="flex items-center gap-3 text-sm text-text-muted">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   Checking your email domain...
                 </div>
-              ) : (
-                <p className="text-sm text-text-muted">
-                  No organization found for your email domain. Select your company from the list below.
-                </p>
               )}
             </div>
-
-            <label className="block text-sm font-medium mb-2">Select your company</label>
-            <div className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-text-muted" />
-              <input
-                type="text"
-                value={orgQuery}
-                onChange={(e) => {
-                  setOrgQuery(e.target.value);
-                  setEmpData((prev) => ({ ...prev, orgId: "", orgName: "", orgDomain: "" }));
-                  setShowOrgDropdown(true);
-                }}
-                onFocus={() => setShowOrgDropdown(true)}
-                placeholder="Search for your company..."
-                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none transition-colors text-sm"
-              />
-              {empData.orgId && (
-                <CheckCircle className="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-emerald-400" />
-              )}
-            </div>
-
-            {orgListLoading ? (
-              <div className="mt-2 p-4 flex items-center justify-center text-sm text-text-muted">
-                <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                Loading companies...
-              </div>
-            ) : allOrgs.length === 0 ? (
-              <p className="mt-2 text-sm text-text-muted">No companies are registered on YesBoss yet.</p>
-            ) : showOrgDropdown ? (
-              filteredOrgs.length > 0 ? (
-                <div className="mt-2 border border-border rounded-xl max-h-64 overflow-y-auto">
-                  {filteredOrgs.map((org) => (
-                    <button
-                      key={org._id}
-                      onClick={() => handleOrgSelect(org)}
-                      className={`w-full px-4 py-3 text-left hover:bg-surface-light transition-colors flex items-center gap-3 cursor-pointer ${
-                        empData.orgId === org._id ? "bg-primary/10" : ""
-                      }`}
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
-                        <Building2 className="w-5 h-5 text-primary" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-sm font-medium">{org.name}</p>
-                        <p className="text-xs text-text-muted">{org.domain}</p>
-                      </div>
-                      {org.industry && (
-                        <span className="text-xs px-2 py-1 rounded bg-primary/10 text-primary">
-                          {org.industry}
-                        </span>
-                      )}
-                      {empData.orgId === org._id && (
-                        <CheckCircle className="w-5 h-5 text-emerald-400" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="mt-2 text-sm text-text-muted">No companies match &quot;{orgQuery}&quot;.</p>
-              )
-            ) : null}
 
             <div className="flex gap-3">
               <button

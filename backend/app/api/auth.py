@@ -4,6 +4,7 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
@@ -11,6 +12,7 @@ from pydantic import BaseModel, field_validator
 from ..core.config import settings
 from ..core.database import get_database
 from ..core.invites import is_invited, require_invite
+from ..core.org_domain import normalize_domain, org_domain_verified
 from ..core.firebase_admin import (
     create_user,
     delete_user,
@@ -782,8 +784,15 @@ async def become_employee(current_user=Depends(get_current_user)):
     if db is None:
         raise HTTPException(status_code=500, detail="Database not configured")
 
-    if not db.users.find_one({"uid": uid}, {"_id": 1}):
+    profile = db.users.find_one({"uid": uid})
+    if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    # Being on an org chart is matched by e-mail address, so the address must first be proven to be theirs: the sign-up
+    # code (email_otp_verified) or an address Firebase has verified (a Google account). Without this, anyone could
+    # register with a colleague's address and be moved into that colleague's company.
+    if not (profile.get("email_otp_verified") or getattr(current_user, "email_verified", False)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verify your email address first")
 
     owns = db.organizations.find_one(
         {"$or": [{"owner_id": uid}, {"co_owners": uid}, {"owner_id": email}, {"co_owners": email}]}, {"_id": 1}
@@ -791,19 +800,39 @@ async def become_employee(current_user=Depends(get_current_user)):
     if owns:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You already own a company")
 
-    member = db.org_chart_members.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
-    if not member:
+    rows = list(db.org_chart_members.find({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"organization_id": 1}))
+    if not rows:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not on a company's org chart")
 
-    org_id = member.get("organization_id")
+    # Listed by more than one company: take the one whose domain is the address's own domain, else do not guess.
+    org_ids = sorted({str(r["organization_id"]) for r in rows if r.get("organization_id")})
+    if len(org_ids) > 1:
+        domain = email.rsplit("@", 1)[-1]
+        same_domain = []
+        for o in org_ids:
+            company = db.organizations.find_one({"_id": ObjectId(o)}, {"domain": 1, "domain_verified": 1, "owner_id": 1}) if ObjectId.is_valid(o) else None
+            # only a domain the company has proved counts, otherwise a company that merely typed it would win the tie
+            if company and normalize_domain(company.get("domain")) == domain and org_domain_verified(db, company):
+                same_domain.append(o)
+        if len(same_domain) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are listed by more than one company. Ask the company you want to join to confirm.",
+            )
+        org_ids = same_domain
+    org_id = org_ids[0] if org_ids else None
+
+    before = {"role": profile.get("role"), "organization_id": profile.get("organization_id"), "updated_at": profile.get("updated_at")}
     update: dict = {"role": "employee", "updated_at": datetime.utcnow().isoformat()}
     db.users.update_one({"uid": uid}, {"$set": update})
     if org_id:
-        db.users.update_one({"uid": uid, "organization_id": None}, {"$set": {"organization_id": str(org_id)}})
+        db.users.update_one({"uid": uid, "organization_id": None}, {"$set": {"organization_id": org_id}})
     try:
         set_custom_user_claims(uid, {"role": "employee"})
     except Exception as e:
         logger.warning("Failed to set employee claims for %s: %s", uid, e)
+        # leave the account as it was: a role in the database that the sign-in token does not carry would split the two
+        db.users.update_one({"uid": uid}, {"$set": before})
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not switch your account")
 
     logger.info("Invited user %s switched to employee (org %s)", email, org_id)

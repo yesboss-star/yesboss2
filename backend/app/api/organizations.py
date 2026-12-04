@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..core.database import get_database
+from ..core.org_domain import normalize_domain, org_domain_verified, user_proves_domain, verified_claim_on
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..dependencies.scope import is_org_member, is_org_owner
 
@@ -52,17 +53,21 @@ async def create_organization(request: OrganizationCreate, current_user=Depends(
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     domain = request.domain.lower().strip() if request.domain else ""
+    domain_verified = False
     if domain:
-        existing = db.organizations.find_one({"domain": {"$regex": f"^{re.escape(domain)}$", "$options": "i"}})
-        if existing:
+        # Only a company that PROVED its domain keeps others from using it. An unproven claim is just text: it blocks no one
+        # (otherwise the first person to type a company's domain would lock the real company out of its own name).
+        if verified_claim_on(db, domain):
             raise HTTPException(
                 status_code=409,
                 detail=f"An organization with domain '{domain}' already exists. Please contact the existing owner to be added as a co-owner."
             )
+        domain_verified = user_proves_domain(db, current_user, domain)
 
     org_doc = {
         "name": request.name,
         "domain": domain,
+        "domain_verified": domain_verified,
         "website_url": request.website_url,
         "industry": request.industry,
         "industries": request.industries or ([request.industry] if request.industry else []),
@@ -194,6 +199,18 @@ async def update_organization(org_id: str, request: OrganizationUpdate, current_
     update_data = {k: v for k, v in request.model_dump().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
 
+    # Changing the domain is claiming a new one: the same proof applies, and a verified holder cannot be taken over.
+    if "domain" in update_data:
+        update_data["domain"] = str(update_data["domain"]).lower().strip()
+        current = db.organizations.find_one({"_id": ObjectId(org_id)}, {"domain": 1}) or {}
+        if normalize_domain(update_data["domain"]) != normalize_domain(current.get("domain")):
+            if update_data["domain"] and verified_claim_on(db, update_data["domain"], exclude_id=ObjectId(org_id)):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"An organization with domain '{update_data['domain']}' already exists. Please contact the existing owner to be added as a co-owner."
+                )
+            update_data["domain_verified"] = bool(update_data["domain"]) and user_proves_domain(db, current_user, update_data["domain"])
+
     db.organizations.update_one(
         {"_id": ObjectId(org_id)},
         {"$set": update_data}
@@ -240,7 +257,9 @@ async def get_organization_by_domain(domain: str, current_user=Depends(get_curre
         raise HTTPException(status_code=500, detail="Database not configured")
 
     domain = domain.lower().strip()
-    org = db.organizations.find_one({"domain": {"$regex": f"^{re.escape(domain)}$", "$options": "i"}})
+    # Several companies can type the same domain; the one that proved it is the real one.
+    candidates = list(db.organizations.find({"domain": {"$regex": f"^{re.escape(domain)}$", "$options": "i"}}))
+    org = next((o for o in candidates if org_domain_verified(db, o)), candidates[0] if candidates else None)
 
     if not org:
         return {"organization": None, "domain": domain}

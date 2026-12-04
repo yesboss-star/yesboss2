@@ -341,7 +341,8 @@ def test_no_code_uses_the_database_object_as_a_truth_value():
     import pathlib
     import re
 
-    pattern = re.compile(r"\bif db else\b|\bif not db\b|\bif db:|\bdb or \w|\bnot db\b|\bif db and\b")
+    # `not db.users.find_one(...)` is fine: the truth value there is the document found, not the database object
+    pattern = re.compile(r"\bif db else\b|\bif not db\b(?!\.)|\bif db:|\bdb or \w|\bnot db\b(?!\.)|\bif db and\b")
     offenders = []
     for path in pathlib.Path(a.__file__).resolve().parents[1].rglob("*.py"):
         for number, line in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
