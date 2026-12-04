@@ -402,3 +402,69 @@ def test_an_event_that_cannot_even_be_read_is_not_claimed_as_deleted(monkeypatch
     zoho, calls = _fake_zoho_client(monkeypatch, get_status=404, delete_status=404)
     assert asyncio.run(zoho.delete_event("tok", "cal", "evt@zoho.com")) is False
     assert "etag" not in calls[-1][2]
+
+
+# ---------------------------------------------------------------- a complete request books straight away; an incomplete one asks
+def _ask(cal, monkeypatch, model_params, history=None, message="book a meeting with emp at 10 today"):
+    import json as _json
+
+    async def fake_ai(*args, **kwargs):
+        return _json.dumps({"type": "meeting_booking", "booking_params": model_params, "answer": "I'll check 10 for you."})
+
+    monkeypatch.setattr(a, "get_ai_response", fake_ai)
+    ctx = a.ChatContext(organization_id=cal.org, user_email=cal.owner_email)
+    request = a.AskRequest(message=message, context=ctx, conversation_history=history)
+    return asyncio.run(a.smart_ask(request, current_user=None))
+
+
+def _full(cal, **extra):
+    return {"attendee_names": [cal.emp], "date": DAY, "duration_minutes": 30, "preferred_time": "10:00", "title": "Sprint Review", **extra}
+
+
+def test_people_time_and_project_given_books_directly(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal))
+    assert resp.type == "answer" and "booked" in resp.answer and "I'll check" not in resp.answer
+    assert len(cal.calls) == 1 and cal.calls[0]["title"] == "Sprint Review" and cal.calls[0]["slot"]["start"] == "10:00"
+    assert resp.suggestions and resp.suggestions[0]["label"] == "Undo"
+    assert "Sprint Review" in resp.suggestions[0]["action"]
+
+
+def test_no_project_named_asks_which_project_and_books_nothing(cal, monkeypatch):
+    cal.db.goals.insert_one({"organization_id": cal.org, "title": "Launch v2", "status": "active"})
+    resp = _ask(cal, monkeypatch, _full(cal, title=""))
+    assert resp.type == "question" and resp.question["text"] == a.PROJECT_QUESTION
+    labels = [o["label"] for o in resp.question["options"]]
+    assert "Launch v2" in labels and "No project, just a meeting" in labels
+    assert cal.calls == [] and cal.db.meetings.count_documents({}) == 0
+
+
+def test_a_generic_title_counts_as_no_project(cal, monkeypatch):
+    assert _ask(cal, monkeypatch, _full(cal, title="Meeting")).type == "question"
+
+
+def test_the_project_question_is_asked_only_once(cal, monkeypatch):
+    history = [{"role": "assistant", "content": a.PROJECT_QUESTION}, {"role": "user", "content": "No project, just a meeting"}]
+    resp = _ask(cal, monkeypatch, _full(cal, title="Meeting"), history=history)
+    assert resp.type == "answer" and "booked" in resp.answer and len(cal.calls) == 1
+
+
+def test_a_name_not_on_the_team_never_books_directly(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal, attendee_names=[cal.emp, "Krisa Nobody"]))
+    assert resp.type == "meeting_booking" and cal.calls == []
+    assert "Krisa Nobody" in resp.answer and "Nothing is booked" in resp.answer
+
+
+def test_no_time_given_still_shows_the_card(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal, preferred_time=""))
+    assert resp.type == "meeting_booking" and cal.calls == []
+
+
+def test_a_repeating_meeting_still_asks_before_booking(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "weekly", "count": 4}))
+    assert resp.type == "meeting_booking" and cal.calls == []
+
+
+def test_the_go_ahead_is_not_left_on_the_card(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal))
+    assert resp.booking_params is not None
+    assert "confirmed" not in resp.booking_params.model_dump()

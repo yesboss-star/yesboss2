@@ -1236,6 +1236,89 @@ async def _book_provider_event(
     return event_ids
 
 
+PROJECT_QUESTION = "Which project or goal is this meeting for?"
+_GENERIC_MEETING_TITLES = {
+    "", "meeting", "a meeting", "the meeting", "new meeting", "team meeting", "call", "a call", "sync",
+    "catch up", "catch-up", "catchup", "discussion", "chat", "meet", "quick sync", "quick call",
+}
+
+
+def _resolve_attendees(db, org_id: str, names: list) -> tuple[list[str], list[str]]:
+    """Names (or e-mails) to e-mail addresses. Returns (emails, names that matched nobody)."""
+    emails: list[str] = []
+    unmatched: list[str] = []
+    for name in names or []:
+        name = str(name or "").strip()
+        if not name:
+            continue
+        member = db.org_chart_members.find_one({
+            "organization_id": org_id,
+            "$or": [
+                {"email": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+                {"full_name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+            ]
+        })
+        if member:
+            emails.append(member.get("email", "").lower())
+        elif "@" in name:
+            emails.append(name.lower())
+        else:
+            unmatched.append(name)
+    return emails, unmatched
+
+
+def _title_names_a_project(title) -> bool:
+    return str(title or "").strip().lower() not in _GENERIC_MEETING_TITLES
+
+
+def _project_already_asked(history) -> bool:
+    return any(PROJECT_QUESTION in str((m or {}).get("content", "")) for m in (history or [])[-8:])
+
+
+def _project_question(db, org_id: str, bp: dict, history) -> dict | None:
+    """The question to ask when a booking request names no project or goal (asked once per conversation)."""
+    if _title_names_a_project(bp.get("title")) or _project_already_asked(history):
+        return None
+    options: list[dict] = []
+    try:
+        if db is not None and org_id:
+            closed = {"$nin": ["completed", "cancelled", "done"]}
+            for g in db.goals.find({"organization_id": org_id, "status": closed}).sort("created_at", -1).limit(6):
+                t = str(g.get("title") or "").strip()
+                if t and all(o["label"] != t for o in options):
+                    options.append({"value": t, "label": t})
+    except Exception:  # pragma: no cover - the goal list is a convenience, never a reason to fail
+        options = []
+    options.append({"value": "no_project", "label": "No project, just a meeting"})
+    return {
+        "id": f"q_{uuid.uuid4().hex[:6]}",
+        "field_id": "meeting_project",
+        "text": PROJECT_QUESTION,
+        "options": options,
+        "allow_custom": True,
+    }
+
+
+def _may_book_directly(bp: dict, db, org_id: str, history) -> bool:
+    """True when the request is complete and unambiguous: people, a time and a project/goal are all given, every
+    name is on the team, and it is a single meeting. Anything less shows the confirm card instead."""
+    if not bp.get("preferred_time") or bp.get("auto") or bp.get("date_start") or bp.get("date_end"):
+        return False
+    if bp.get("recurrence") and bp["recurrence"].get("frequency"):
+        return False
+    if not (_title_names_a_project(bp.get("title")) or _project_already_asked(history)):
+        return False
+    names = bp.get("attendee_names") or []
+    if not names:
+        return False
+    emails, unmatched = _resolve_attendees(db, org_id, names)
+    return bool(emails) and not unmatched
+
+
+def _undo_suggestion(title: str) -> list[dict]:
+    return [{"label": "Undo", "action": f'Cancel the meeting "{title}"'}]
+
+
 async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id: str) -> dict[str, Any]:
     """Handle meeting booking: resolve attendees, check freebusy (per-attendee provider), book."""
     import re as _re
@@ -1256,20 +1339,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
     remind_minutes = int(booking_params.get("remind_before_minutes", 30))
     series_id = booking_params.get("series_id") or str(uuid.uuid4())
 
-    # Resolve names to emails
-    attendee_emails = []
-    for name in attendee_names:
-        member = db.org_chart_members.find_one({
-            "organization_id": org_id,
-            "$or": [
-                {"email": {"$regex": f"^{_re.escape(name)}$", "$options": "i"}},
-                {"full_name": {"$regex": f"^{_re.escape(name)}$", "$options": "i"}},
-            ]
-        })
-        if member:
-            attendee_emails.append(member.get("email", "").lower())
-        elif "@" in name:
-            attendee_emails.append(name.lower())
+    attendee_emails, unmatched = _resolve_attendees(db, org_id, attendee_names)
 
     if not attendee_emails:
         return {"error": "Could not find any attendees in your team. Make sure they are added to the org chart."}
@@ -1423,6 +1493,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             "message": (
                 f"I can book **\"{title}\"** on {chosen['date']} at {chosen['start']}{repeat_note} with "
                 f"{len(attendee_emails)} attendee(s). Nothing is booked or sent until you press a time below."
+                + (f" I couldn't find {', '.join(unmatched)} on your team, so they are not included." if unmatched else "")
             ),
         }
 
@@ -2958,7 +3029,7 @@ When the user asks to book/schedule a meeting (e.g. "add meeting with @john next
    - `attendee_names` — list of full names or emails of attendees (resolve @mentions to names)
    - `date` — the absolute calendar date in YYYY-MM-DD format (today/tomorrow/next Tuesday resolved from Current date). If they gave a RANGE (e.g. "sometime next week", "any day this week", "this month"), set `date` empty and instead set `date_start` + `date_end` (YYYY-MM-DD).
    - `duration_minutes` — numeric duration (15, 30, 60, 90, 120). Default 60 if unclear.
-   - `title` — meeting title (default "Meeting" if unclear)
+   - `title` — the project, goal or subject of the meeting as the user stated it; leave it empty (do NOT invent or default to "Meeting") when they did not say (see rule 9)
    - `preferred_time` — the specific time if they mentioned one (e.g. "15:00", "10:30"); otherwise leave empty.
    - `auto` — true ONLY if they didn't specify a time and clearly want you to pick (e.g. "any time", "whenever works", "book it for me"); system auto-picks the first free slot. For a range with no time, also set auto true.
    - `recurrence` — if recurring, {"frequency":"weekly","count":8} (or "daily").
@@ -2970,6 +3041,8 @@ When the user asks to book/schedule a meeting (e.g. "add meeting with @john next
 7. **Bare-time follow-up:** If the user's message is ONLY a time (e.g. "1:00", "1pm", "3 PM", "13:00") and the recent chat shows you just asked for a meeting time, treat it as the answer — output a meeting_booking with `preferred_time` in HH:MM, reusing the attendees, title and date from the recent chat. NEVER ask another question in that case.
 
 8. **Clarifying questions must carry booking_params:** Whenever you ask a meeting clarifying question (e.g. "what time?", "who should attend?"), include a partial `booking_params` object at the top level of the SAME JSON envelope (alongside `type` and `question`) with whatever you have already gathered — e.g. {"type":"question","question":{...},"booking_params":{"attendee_names":["Krisha"],"title":"YB test project","date":"2026-08-24","duration_minutes":60}}. This lets the system resume booking once the user answers.
+
+9. **Project/goal:** put the project or goal the meeting is about in `title` (e.g. "test1 UAT Project"). Leave `title` empty if the user did not say — the system then asks "Which project or goal is this meeting for?" itself; never ask that yourself. If your recent message was that question, the user's reply IS the title (or "No project, just a meeting" → title "Meeting"): output a meeting_booking reusing the attendees, date and preferred_time from the earlier request in the chat, and NEVER ask another question.
 
 ## MEETING BOOKING RESPONSE FORMAT
 
@@ -3305,8 +3378,22 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                     members = list(db.org_chart_members.find({"organization_id": org_id, "email": {"$in": mention_emails}}))
                     bp["attendee_names"] = [m.get("full_name", m["email"]) for m in members]
 
+            project_q = _project_question(db, org_id, bp, request.conversation_history)
+            if project_q:
+                bp["attendee_emails"] = _resolve_attendees(db, org_id, bp.get("attendee_names") or [])[0]
+                return AskResponse(
+                    type="question",
+                    question=project_q,
+                    booking_params=BookingParams(**bp),
+                    session_id=request.session_id,
+                )
+            direct = _may_book_directly(bp, db, org_id, request.conversation_history)
+            if direct:
+                bp["confirmed"] = True
+
             try:
                 booking_result = await handle_meeting_booking(bp, db, org_id, ctx.user_email or "")
+                bp.pop("confirmed", None)  # the go-ahead was for this one request, never carried on the card
                 if booking_result.get("error"):
                     return AskResponse(
                         type="answer",
@@ -3324,7 +3411,8 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                     slot_date = slot.get("date", "") or bp.get("date", "")
                     count = booking_result.get("count", 1)
                     recurring_note = f" — {count} occurrences" if count and count > 1 else ""
-                    answer_text = parsed.get("answer") or (
+                    # always the factual text: the model's own reply was written before anything was booked
+                    answer_text = (
                         f"✅ Meeting **\"{booking_result['title']}\"** booked "
                         f"on {slot_date} at {time_str}{recurring_note} "
                         f"with {len(booking_result.get('attendees', []))} attendee(s). "
@@ -3334,6 +3422,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                         type="answer",
                         answer=answer_text,
                         booking_params=BookingParams(**bp) if bp else None,
+                        suggestions=_undo_suggestion(booking_result["title"]),
                         session_id=request.session_id,
                     )
 
@@ -3801,7 +3890,19 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
                         if mention_emails and not bp.get("attendee_names"):
                             members = list(db.org_chart_members.find({"organization_id": org_id, "email": {"$in": mention_emails}}))
                             bp["attendee_names"] = [m.get("full_name", m["email"]) for m in members]
+                        project_q = _project_question(db, org_id, bp, request.conversation_history)
+                        if project_q:
+                            bp["attendee_emails"] = _resolve_attendees(db, org_id, bp.get("attendee_names") or [])[0]
+                            metadata["type"] = "question"
+                            metadata["question"] = project_q
+                            metadata["booking_params"] = BookingParams(**bp).model_dump()
+                            yield f"event: metadata\ndata: {json.dumps(metadata)}\n\n"
+                            yield "event: done\ndata: [DONE]\n\n"
+                            return
+                        if _may_book_directly(bp, db, org_id, request.conversation_history):
+                            bp["confirmed"] = True
                         booking_result = await handle_meeting_booking(bp, db, org_id, ctx.user_email or "")
+                        bp.pop("confirmed", None)  # the go-ahead was for this one request, never carried on the card
                         if booking_result.get("error"):
                             metadata["type"] = "answer"
                             metadata["answer"] = f"I couldn't book the meeting: {booking_result['error']}"
@@ -3815,11 +3916,13 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
                                 count = booking_result.get("count", 1)
                                 recurring_note = f" — {count} occurrences" if count and count > 1 else ""
                                 metadata["type"] = "answer"
-                                metadata["answer"] = parsed.get("answer") or (
+                                # always the factual text: the model's own reply was written before anything was booked
+                                metadata["answer"] = (
                                     f"✅ Meeting **\"{booking_result['title']}\"** booked on {slot.get('date', '')} at "
                                     f"{slot.get('start', '')}{recurring_note} with {len(booking_result.get('attendees', []))} attendee(s). "
                                     "Everyone will get a calendar invite."
                                 )
+                                metadata["suggestions"] = _undo_suggestion(booking_result["title"])
                             else:
                                 metadata["type"] = "meeting_booking"
                                 metadata["answer"] = booking_result.get("message", "Available slots:")
