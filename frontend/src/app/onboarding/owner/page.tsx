@@ -247,6 +247,10 @@ function OwnerOnboardingContent() {
   const [existingOrg, setExistingOrg] = useState<{ _id: string; [k: string]: unknown } | null>(null);
   const [primaryOwnerInfo, setPrimaryOwnerInfo] = useState<{ full_name: string; email: string } | null>(null);
   const [showDuplicatePrompt, setShowDuplicatePrompt] = useState(false);
+  // true when the person is already on this company's org chart (an owner invited them), so they are not a second owner
+  const [invitedMember, setInvitedMember] = useState(false);
+  const [goingToApp, setGoingToApp] = useState(false);
+  const [goToAppError, setGoToAppError] = useState("");
   const [duplicateChecking, setDuplicateChecking] = useState(true);
   const [joiningOrg, setJoiningOrg] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -392,6 +396,7 @@ function OwnerOnboardingContent() {
             if (data.primary_owner) {
               setPrimaryOwnerInfo(data.primary_owner);
             }
+            setInvitedMember(!!data.is_member);
             setShowDuplicatePrompt(true);
           }
         }
@@ -899,9 +904,49 @@ function OwnerOnboardingContent() {
     }
   };
 
+  // An invited person who signed up with the Owner card selected: turn the account into a team member
+  // and carry on in the team member flow, which finds their company and their place on the org chart.
+  const handleGoToApp = async () => {
+    if (goingToApp) return;
+    setGoingToApp(true);
+    setGoToAppError("");
+    try {
+      const res = await fetch(`${API_URL}/auth/become-employee`, { method: "POST" });
+      if (!res.ok) throw new Error("switch failed");
+      const current = auth.currentUser;
+      if (!current) throw new Error("not signed in");
+      // the role lives in the sign-in token, so ask for a fresh one before reading it back
+      const token = await current.getIdToken(true);
+      localStorage.setItem("yesboss_id_token", token);
+      const sessionRes = await fetch(`${API_URL}/auth/set-session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ id_token: token }),
+      });
+      const session = await sessionRes.json().catch(() => null);
+      const storedUser = localStorage.getItem("yesboss_user");
+      const baseUser = storedUser ? JSON.parse(storedUser) : {};
+      const updatedUser = { ...baseUser, ...(session?.user || {}), role: "employee" };
+      localStorage.setItem("yesboss_user", JSON.stringify(updatedUser));
+      localStorage.setItem("yesboss_role", "employee");
+      document.cookie = `yesboss_user=${encodeURIComponent(JSON.stringify(updatedUser))}; path=/; max-age=86400; SameSite=Lax`;
+      const name = updatedUser.full_name || searchParams.get("name") || "";
+      const domain = String(existingOrg?.domain || "");
+      // a full page load, so the whole app starts again knowing the person is a team member
+      window.location.href =
+        `/onboarding/employee?email=${encodeURIComponent(userEmail)}&name=${encodeURIComponent(name)}` +
+        (domain ? `&domain=${encodeURIComponent(domain)}` : "");
+    } catch {
+      setGoToAppError("We could not open the app just now. Please check your connection and try again.");
+      setGoingToApp(false);
+    }
+  };
+
   const handleDuplicateNo = async () => {
     setSigningOut(true);
     setShowDuplicatePrompt(false);
+    setInvitedMember(false);
     setPrimaryOwnerInfo(null);
     setRequestSent(false);
     setRequestId(null);
@@ -1011,6 +1056,7 @@ function OwnerOnboardingContent() {
               }
               setExistingOrg(found);
               if (data.primary_owner) setPrimaryOwnerInfo(data.primary_owner);
+              setInvitedMember(!!data.is_member);
               setShowDuplicatePrompt(true);
               return;
             }
@@ -2000,7 +2046,9 @@ function OwnerOnboardingContent() {
               registered.
             </p>
             <p className="text-text-muted text-sm mb-2">
-              Send a request to join as a co-owner?
+              {invitedMember
+                ? `You have been invited to join ${String(existingOrg?.name || "this company")} as a team member.`
+                : "Send a request to join as a co-owner?"}
             </p>
             {primaryOwnerInfo ? (
               <div className="flex items-center gap-3 p-3 rounded-xl bg-surface/50 border border-border mb-4 text-left">
@@ -2019,6 +2067,20 @@ function OwnerOnboardingContent() {
             {requestError && (
               <p className="text-sm text-red-400 mb-4">{requestError}</p>
             )}
+            {invitedMember ? (
+              <>
+                {goToAppError && (
+                  <p className="text-sm text-red-400 mb-4" role="alert">{goToAppError}</p>
+                )}
+                <button
+                  onClick={handleGoToApp}
+                  disabled={goingToApp}
+                  className="w-full py-3 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer hover:shadow-lg hover:shadow-accent/25 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  {goingToApp ? <Loader2 className="w-5 h-5 animate-spin" /> : "Go to app"}
+                </button>
+              </>
+            ) : (
             <div className="flex gap-3">
               <button
                 onClick={handleDuplicateNo}
@@ -2043,6 +2105,7 @@ function OwnerOnboardingContent() {
                 )}
               </button>
             </div>
+            )}
           </div>
         </div>
       )}

@@ -262,7 +262,9 @@ async def get_organization_by_domain(domain: str, current_user=Depends(get_curre
                 "email": user_doc.get("email", ""),
             }
 
-    return {"organization": org, "primary_owner": primary_owner}
+    # is_member tells the sign-up page the caller is already on this company's org chart (someone the owner invited),
+    # so it can send them into the app instead of asking them to request co-owner access.
+    return {"organization": org, "primary_owner": primary_owner, "is_member": is_member}
 
 class AddOwnerRequest(BaseModel):
     uid: str

@@ -6,8 +6,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Eye, EyeOff, User, Mail, Lock, Shield, CheckCircle, AlertCircle, Loader2, MessageSquare, X, ArrowRight } from "lucide-react";
 import { auth } from "@/lib/firebase";
-import { createUserWithEmailAndPassword } from "firebase/auth";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
 import { isSafeRedirect } from "@/lib/safeRedirect";
+import { LANDING_PATH } from "@/lib/landing";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -128,7 +129,23 @@ export default function SignupPage() {
     setError("");
     setOtpError("");
     try {
-      const credential = await createUserWithEmailAndPassword(auth, formData.email.trim(), formData.password);
+      let credential;
+      let resumed = false;
+      try {
+        credential = await createUserWithEmailAndPassword(auth, formData.email.trim(), formData.password);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } catch (createErr: any) {
+        if (createErr?.code !== "auth/email-already-in-use") throw createErr;
+        // The account was already made, for example an earlier sign-up that stopped before the company was set up.
+        // If this is the same person (same password), carry on where they left off instead of dead-ending.
+        try {
+          credential = await signInWithEmailAndPassword(auth, formData.email.trim(), formData.password);
+          resumed = true;
+        } catch {
+          setOtpError("This email is already registered. Log in, or reset your password if you forgot it.");
+          return;
+        }
+      }
       const firebaseUid = credential.user.uid;
 
       const userData = {
@@ -154,8 +171,26 @@ export default function SignupPage() {
         throw new Error(syncData.detail || syncData.message || "Failed to sync account");
       }
 
+      // Resuming an existing account: its saved role and setup progress win over what was just picked on this page.
+      let finalRole: UserRole = role;
+      let setupDone = false;
+      if (resumed) {
+        try {
+          const sessionRes = await fetch(`${API_URL}/auth/set-session`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ id_token: idToken }),
+          });
+          const session = await sessionRes.json();
+          if (session?.user?.role === "owner" || session?.user?.role === "employee") finalRole = session.user.role;
+          setupDone = !!session?.user?.organization_completed;
+        } catch { /* keep the picked role and show the setup steps */ }
+        userData.role = finalRole;
+      }
+
       localStorage.setItem("yesboss_user", JSON.stringify(userData));
-      localStorage.setItem("yesboss_role", role);
+      localStorage.setItem("yesboss_role", finalRole);
       const userCookie = encodeURIComponent(JSON.stringify(userData));
       document.cookie = `yesboss_token=true; path=/; max-age=86400; SameSite=Lax`;
       document.cookie = `yesboss_user=${userCookie}; path=/; max-age=86400; SameSite=Lax`;
@@ -167,7 +202,12 @@ export default function SignupPage() {
         if (!isSafeRedirect(redirect)) redirect = null;
         if (redirect) localStorage.setItem("yesboss_pending_redirect", redirect);
       } catch {}
-      const baseDest = role === "owner"
+      if (setupDone) {
+        // everything was already set up, so this sign-up simply signs them in
+        router.push(redirect || LANDING_PATH);
+        return;
+      }
+      const baseDest = finalRole === "owner"
         ? `/onboarding/owner?email=${encodeURIComponent(userData.email)}&name=${encodeURIComponent(formData.fullName)}`
         : `/onboarding/employee?email=${encodeURIComponent(userData.email)}&name=${encodeURIComponent(formData.fullName)}`;
       const dest = redirect ? `${baseDest}&redirect=${encodeURIComponent(redirect)}` : baseDest;

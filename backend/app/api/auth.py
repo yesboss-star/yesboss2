@@ -768,6 +768,48 @@ async def sync_user(request: SyncUserRequest, current_user=Depends(get_current_u
         )
 
 
+@router.post("/become-employee", response_model=AuthResponse)
+async def become_employee(current_user=Depends(get_current_user)):
+    """Someone an owner invited by email signed up with the Owner card selected (it is the default).
+    If they own no company and are on a company's org chart, turn their account into a team member.
+    Anyone who owns or co-owns a company, or is not on an org chart, is refused: this is not a way to change role."""
+    uid = getattr(current_user, "id", None) or getattr(current_user, "uid", None)
+    email = (getattr(current_user, "email", "") or "").strip().lower()
+    if not uid or not email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    if not db.users.find_one({"uid": uid}, {"_id": 1}):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    owns = db.organizations.find_one(
+        {"$or": [{"owner_id": uid}, {"co_owners": uid}, {"owner_id": email}, {"co_owners": email}]}, {"_id": 1}
+    )
+    if owns:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You already own a company")
+
+    member = db.org_chart_members.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+    if not member:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not on a company's org chart")
+
+    org_id = member.get("organization_id")
+    update: dict = {"role": "employee", "updated_at": datetime.utcnow().isoformat()}
+    db.users.update_one({"uid": uid}, {"$set": update})
+    if org_id:
+        db.users.update_one({"uid": uid, "organization_id": None}, {"$set": {"organization_id": str(org_id)}})
+    try:
+        set_custom_user_claims(uid, {"role": "employee"})
+    except Exception as e:
+        logger.warning("Failed to set employee claims for %s: %s", uid, e)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not switch your account")
+
+    logger.info("Invited user %s switched to employee (org %s)", email, org_id)
+    return AuthResponse(success=True, message="Switched to team member", uid=uid)
+
+
 @router.post("/reset-password", response_model=AuthResponse)
 async def reset_password(request: ResetPasswordRequest):
     try:

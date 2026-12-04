@@ -394,8 +394,10 @@ export default function EmployeeOnboarding() {
         setLoading(true);
         try {
           const email = user.email || "";
-          const domain = email.split("@")[1] || "";
-          
+          // the owner-flow "Go to app" button passes the company's domain, which matters when the invitee uses a personal email
+          const wantedDomain = new URLSearchParams(window.location.search).get("domain") || "";
+          const domain = wantedDomain || email.split("@")[1] || "";
+
           const res = await fetch(`${API_URL}/organizations/by-domain/${domain}`);
           if (res.ok) {
             const data = await res.json();
