@@ -1137,14 +1137,15 @@ async def _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tok
     return busy
 
 
-def _free_slots(window, duration: int, busy: list) -> list:
+def _free_slots(window, duration: int, busy: list, now=None) -> list:
+    """Free start times inside the window. A time that has already started (before ``now``) is never offered."""
     from datetime import timedelta
 
     slots = []
     cur, end = window
     while cur + timedelta(minutes=duration) <= end:
         slot_end = cur + timedelta(minutes=duration)
-        conflict = False
+        conflict = now is not None and cur < now
         for bs, be in busy:
             if bs < slot_end and be > cur:
                 conflict = True
@@ -1324,7 +1325,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                 d = datetime.strptime(date_start, "%Y-%m-%d").date()
                 end = datetime.strptime(date_end, "%Y-%m-%d").date()
             except ValueError:
-                d = end = datetime.now().date()
+                d = end = datetime.now(ref_tz).date()
             while d <= end:
                 yield d
                 d += timedelta(days=1)
@@ -1338,7 +1339,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                     d = datetime.strptime(date_str, "%d/%m/%Y").date()
                 except ValueError:
                     d = None
-        yield d or datetime.now().date()
+        yield d or datetime.now(ref_tz).date()
 
     all_slots: list = []
     for day in _iter_days():
@@ -1366,7 +1367,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             continue
 
         busy = await _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tokens)
-        all_slots.extend(_free_slots((window_start, window_end), duration, busy))
+        all_slots.extend(_free_slots((window_start, window_end), duration, busy, now=datetime.now(ref_tz)))
 
     if not all_slots:
         scope = f"{date_start} to {date_end}" if (date_start and date_end) else (date_str or "that date")
