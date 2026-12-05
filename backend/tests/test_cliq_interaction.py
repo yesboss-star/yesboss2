@@ -446,7 +446,7 @@ def test_route_text_reply_targets_latest_open_thread():
 def test_notify_cliq_assignments_dispatches_only_emails(monkeypatch):
     calls = []
 
-    async def _fake(db, task_doc, email):
+    async def _fake(db, task_doc, email, assigner=None):
         calls.append(email)
         return "tid"
 
@@ -470,7 +470,7 @@ def test_notify_cliq_assignments_dispatches_only_emails(monkeypatch):
 def test_notify_cliq_assignments_noop_without_db_or_assignee(monkeypatch):
     calls = []
 
-    async def _fake(db, task_doc, email):
+    async def _fake(db, task_doc, email, assigner=None):
         calls.append(email)
 
     monkeypatch.setattr(tia, "on_task_assigned", _fake)

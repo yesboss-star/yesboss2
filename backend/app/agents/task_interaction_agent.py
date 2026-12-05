@@ -423,8 +423,102 @@ def _link_task_thread(db: Any, task_id: str, thread: dict[str, Any]) -> None:
 # ── public API ──────────────────────────────────────────────────────────────
 
 
-async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: str) -> str | None:
-    """Create (or reuse) the follow-up thread and send the assignment card."""
+def _person(db: Any, ident: Any) -> tuple[str, str]:
+    """(email, display name) for an email or a user id; ("", "") when it can't be told."""
+    text = str(ident or "").strip()
+    if not text:
+        return "", ""
+    email = normalize_email(text) if "@" in text else ""
+    if not email:
+        try:
+            doc = db.users.find_one({"uid": text}) or db.users.find_one({"id": text}) or {}
+        except Exception:
+            doc = {}
+        email = normalize_email(str(doc.get("email") or ""))
+    if not email:
+        return "", ""
+    name = ""
+    for collection in ("users", "employees", "org_chart_members"):
+        try:
+            doc = db[collection].find_one({"email": email}) or {}
+        except Exception:
+            doc = {}
+        name = str(doc.get("full_name") or doc.get("name") or "").strip()
+        if name:
+            break
+    if not name:
+        name = email.split("@")[0].replace(".", " ").replace("_", " ").title()
+    return email, name
+
+
+def _due_text(task_doc: dict[str, Any]) -> str:
+    full = str(task_doc.get("due_date") or "").strip()
+    raw = full[:10]
+    if not raw:
+        return "no deadline set"
+    try:
+        d = datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        return raw
+    text = f"{d.day} {d.strftime('%b %Y')}"
+    # a stored time of day is shown; the end-of-day / midnight placeholders of a date-only deadline are not
+    clock = full[11:16]
+    if len(full) > 10 and clock not in ("", "23:59", "00:00"):
+        try:
+            t = datetime.strptime(clock, "%H:%M")
+            text += f", {t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+        except ValueError:
+            pass
+    return text
+
+
+def assigned_by_you_text(task_doc: dict[str, Any], assigner_name: str, assignee_name: str) -> str:
+    """The message the assignee sees when it arrives from the assigner's own Cliq account."""
+    from ..core.config import settings
+
+    task_id = str(task_doc.get("_id") or task_doc.get("id") or "")
+    first = (assignee_name or "").split(" ")[0]
+    lines = [
+        f"Hi{(' ' + first) if first else ''}, the task *{task_doc.get('title', '')}* has been assigned to you by {assigner_name}.",
+    ]
+    detail = " ".join(str(task_doc.get("description") or "").split())
+    if detail and detail.lower() != str(task_doc.get("title") or "").strip().lower():
+        lines.append(f"Details: {detail if len(detail) <= 300 else detail[:299].rstrip() + '…'}")
+    lines.append(f"Deadline: {_due_text(task_doc)}")
+    if task_id:
+        lines.append(f"Open it in YesBoss: {settings.FRONTEND_URL.rstrip('/')}/dashboard/task?task={task_id}")
+    return "\n".join(lines)
+
+
+async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str]:
+    """Try to deliver the assignment message from the assigner's own Cliq account.
+
+    Returns (sent, assigner_name). `assigner_name` is filled whenever the assigner is known, so the bot fallback can
+    still say who assigned the task.
+    """
+    sender_email, sender_name = _person(db, assigner or task_doc.get("created_by"))
+    if not sender_email or sender_email == assignee_email:
+        return False, ""
+    try:
+        from ..core.zoho.cliq import ZohoCliq
+
+        _, assignee_name = _person(db, assignee_email)
+        res = await ZohoCliq(db).send_as_user(
+            sender_email, assignee_email, assigned_by_you_text(task_doc, sender_name, assignee_name)
+        )
+        return res is not None, sender_name
+    except Exception as e:
+        logger.warning("cliq as-assigner send failed: %s", e)
+        return False, sender_name
+
+
+async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any = None) -> str | None:
+    """Create (or reuse) the follow-up thread and tell the assignee.
+
+    The message comes from the person who assigned the task (their own Cliq account) when they have connected Zoho;
+    otherwise it is the YesBoss bot's assignment card, which then names who assigned it. `assigner` is that person's
+    email or user id; it defaults to the task's creator.
+    """
     email = normalize_email(assignee_email)
     if not email or "@" not in email:
         return None
@@ -468,21 +562,27 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
     try:
         from ..core.zoho.cliq import ZohoCliq
 
-        due_note = str(task_doc.get("due_date") or "no deadline")[:10]
-        from ..core.provider_sync import connect_hint
+        sent_as_assigner, assigner_name = await _send_as_assigner(db, task_doc, email, assigner)
+        res: dict[str, Any] | None = None
+        if sent_as_assigner:
+            res = {"chat_id": ""}   # delivered from the assigner's own account; no bot card on top of it
+        else:
+            due_note = str(task_doc.get("due_date") or "no deadline")[:10]
+            from ..core.provider_sync import connect_hint
 
-        prompt = (
-            f"Due: {due_note}\n\n"
-            "Tap a button below or reply *started*, *blocked*, or *extension* to update me."
-            + connect_hint(db, email)   # for a person with no Zoho or Google connection: how to get the task into their To-Do
-        )
-        cliq = ZohoCliq(db)
-        res = await cliq.send_card(
-            email, f"📋 New task: {title}", prompt, task_id=task_id, org_id=org_id
-        )
-        if res is None:
-            # Fall back to a plain text DM if the button card is rejected.
-            res = await cliq.send_dm(email, f"📋 *New task:* {title}\n{prompt}", org_id=org_id)
+            by_line = f"Assigned by: {assigner_name}\n" if assigner_name else ""
+            prompt = (
+                f"{by_line}Due: {due_note}\n\n"
+                "Tap a button below or reply *started*, *blocked*, or *extension* to update me."
+                + connect_hint(db, email)   # for a person with no Zoho or Google connection: how to get the task into their To-Do
+            )
+            cliq = ZohoCliq(db)
+            res = await cliq.send_card(
+                email, f"📋 New task: {title}", prompt, task_id=task_id, org_id=org_id
+            )
+            if res is None:
+                # Fall back to a plain text DM if the button card is rejected.
+                res = await cliq.send_dm(email, f"📋 *New task:* {title}\n{prompt}", org_id=org_id)
         if res is not None:
             # send_dm returns a dict only on HTTP 2xx (None on skip/failure); a
             # Cliq bot DM 200 body may carry no chat_id, so don't gate on it.
@@ -503,7 +603,7 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
     return str(thread.get("_id") or "")
 
 
-def notify_cliq_assignments(db: Any, task_doc: dict[str, Any]) -> None:
+def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = None) -> None:
     """Dispatch Cliq follow-up thread(s) for a task's assignees (fire-and-forget).
 
     Call this immediately after a task is inserted (i.e. once ``_id`` is set) from
@@ -533,7 +633,7 @@ def notify_cliq_assignments(db: Any, task_doc: dict[str, Any]) -> None:
             continue
         seen.add(email)
         try:
-            asyncio.create_task(on_task_assigned(db, task_doc, email))
+            asyncio.create_task(on_task_assigned(db, task_doc, email, assigner))
         except Exception as e:
             logger.warning("cliq assign dispatch failed for %s: %s", email, e)
 

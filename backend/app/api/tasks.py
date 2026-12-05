@@ -903,7 +903,8 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
 
         for em in new_assignees:
             if isinstance(em, str) and "@" in em:
-                asyncio.create_task(on_task_assigned(db, task_obj, em))
+                # reassigned: the person making the change is the one the assignee hears it from
+                asyncio.create_task(on_task_assigned(db, task_obj, em, getattr(current_user, "email", None) or getattr(current_user, "id", None)))
         if task.status in ("completed", "approved") and task_obj.get("cliq_thread_id"):
             asyncio.create_task(summarize_thread(db, str(task_obj.get("cliq_thread_id"))))
     except Exception as e:

@@ -13,13 +13,18 @@ import hashlib
 import hmac
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from ..config import settings
-from .base import ZohoOAuth
+from .base import SCOPE_CLIQ_WEBHOOKS, ZohoOAuth
 
 logger = logging.getLogger("yesboss.zoho.cliq")
+
+# Zoho gates every Cliq messaging API, including a person's own "message a user", behind this one scope, which the
+# normal Zoho connection already asks for (nobody has to reconnect).
+SENDER_SCOPE = SCOPE_CLIQ_WEBHOOKS
 
 # email(lower) -> ZUID. ZUIDs are stable per user, so a process-wide cache is safe.
 _ZUID_CACHE: dict[str, str] = {}
@@ -233,6 +238,66 @@ class ZohoCliq:
         except Exception as e:
             logger.warning("cliq DM error: %s", e)
             return None
+
+    def _sender_token_doc(self, sender: str) -> dict[str, Any] | None:
+        """The stored Zoho connection of the person who should appear as the sender (by user id or email)."""
+        s = (sender or "").strip()
+        if self.db is None or not s:
+            return None
+        try:
+            for query in ({"user_id": s}, {"email": s.lower()}, {"email": s}):
+                doc = self.db.zoho_tokens.find_one(query)
+                if doc:
+                    return doc
+        except Exception as e:
+            logger.warning("cliq sender token lookup failed: %s", e)
+        return None
+
+    async def send_as_user(self, sender: str, to_email: str, text: str) -> dict[str, Any] | None:
+        """Send a 1-1 message that shows up in Cliq as written by `sender` (their own Zoho connection, not the bot).
+
+        `sender` is the sender's user id or email. Never raises: returns None whenever it could not send as that
+        person (cliq off, recipient not allowlisted, sender never connected Zoho or has not granted the messaging
+        permission, token expired, Zoho refused), so the caller can fall back to the bot.
+        """
+        if not _cliq_enabled() or not _cliq_allowed(to_email):
+            return None
+        to_email = (to_email or "").strip()
+        if not to_email or "@" not in to_email or not (text or "").strip():
+            return None
+        doc = self._sender_token_doc(sender)
+        if not doc:
+            logger.info("cliq as-user: %s has not connected Zoho — falling back", sender)
+            return None
+        granted = {s.strip().lower() for s in str(doc.get("scope") or "").replace(" ", ",").split(",") if s.strip()}
+        if SENDER_SCOPE.lower() not in granted:
+            logger.info("cliq as-user: %s has not granted %s — falling back", sender, SENDER_SCOPE)
+            return None
+        if (doc.get("email") or "").strip().lower() == to_email.lower():
+            return None  # never message yourself as yourself
+        token = await self.oauth.get_valid_token(doc.get("user_id", ""))
+        if not token:
+            return None
+
+        headers: dict[str, str] = {"Authorization": f"Zoho-oauthtoken {token}"}
+        org_id_hdr = getattr(settings, "ZOHO_CLIQ_ORG_ID", "") or ""
+        if org_id_hdr:
+            headers["orgId"] = org_id_hdr
+        url = f"{self._base()}/buddies/{quote(to_email, safe='@')}/message"
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, json={"text": text}, headers=headers)
+            if resp.status_code in (200, 201, 204):
+                logger.info("cliq as-user message sent: %s -> %s", sender, to_email)
+                try:
+                    data = resp.json()
+                except Exception:
+                    data = {}
+                return _extract_send_result(data)
+            logger.warning("cliq as-user send failed %s: %s", resp.status_code, resp.text[:200])
+        except Exception as e:
+            logger.warning("cliq as-user send error: %s", e)
+        return None
 
     async def send_card(
         self,
