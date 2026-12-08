@@ -81,16 +81,50 @@ def test_let_me_pick_for_you_is_also_only_a_proposal(cal):
     assert cal.calls == [] and cal.db.meetings.count_documents({}) == 0
 
 
-def test_the_proposal_offers_other_free_times_too(cal):
+def test_a_named_free_time_is_the_only_thing_to_confirm(cal):
+    """Asking for 5pm must not come back as a list of nine other times to pick from."""
     result = run(cal, preferred_time="10:00")
+    assert [s["start"] for s in result["available_slots"]] == ["10:00"]
+
+
+def test_other_times_are_offered_only_when_no_time_was_chosen(cal):
+    result = run(cal, auto=True)
     starts = [s["start"] for s in result["available_slots"]]
-    assert starts[0] == "10:00" and len(starts) > 1 and starts.count("10:00") == 1
+    assert starts[0] == "09:00" and len(starts) > 1 and starts.count("09:00") == 1
 
 
 def test_a_recurring_request_says_how_many_times_it_repeats(cal):
     result = run(cal, preferred_time="10:00", recurrence={"frequency": "weekly", "count": 4})
-    assert result["count"] == 4 and "repeating 4 times" in result["message"]
+    assert result["count"] == 4 and "4 times" in result["message"]
+    assert result["last_date"] == "2099-01-26" and result["frequency"] == "weekly"   # 5 Jan + 3 weeks
+    assert [s["start"] for s in result["available_slots"]] == ["10:00"]
     assert cal.calls == []
+
+
+# ---------------------------------------------------------------- how long a series lasts
+def test_an_end_date_works_out_how_many_meetings():
+    rec = {"frequency": "weekly", "until": "2099-02-02"}
+    assert a._series_count(rec, "2099-01-05") == 5          # 5, 12, 19, 26 Jan and 2 Feb
+    assert a._series_count({"frequency": "daily", "until": "2099-01-08"}, "2099-01-05") == 4
+    assert a._series_count({"frequency": "weekly", "until": "2099-01-01"}, "2099-01-05") == 1   # already past: just the first
+
+
+def test_a_count_wins_and_a_series_is_bounded():
+    assert a._series_count({"frequency": "weekly", "count": 3, "until": "2099-12-31"}, "2099-01-05") == 3
+    assert a._series_count({"frequency": "weekly", "count": 500}, "2099-01-05") == a.MAX_SERIES_OCCURRENCES
+    assert a._series_count({"frequency": "weekly", "until": "2199-01-05"}, "2099-01-05") == a.MAX_SERIES_OCCURRENCES
+
+
+def test_a_series_with_no_length_is_not_counted_at_all():
+    assert a._series_count({"frequency": "weekly"}, "2099-01-05") is None
+    assert a._series_count({"frequency": "weekly", "until": "soon"}, "2099-01-05") is None
+    assert a._series_count({}, "2099-01-05") == 1 and a._series_count(None, "2099-01-05") == 1
+
+
+def test_confirming_a_series_with_an_end_date_books_every_meeting(cal):
+    result = run(cal, preferred_time="10:00", confirmed=True, recurrence={"frequency": "weekly", "until": "2099-02-02"})
+    assert result["booked"] is True and result["count"] == 5
+    assert [c["slot"]["date"] for c in cal.calls] == ["2099-01-05", "2099-01-12", "2099-01-19", "2099-01-26", "2099-02-02"]
 
 
 def test_no_time_given_still_lists_slots_as_before(cal):
@@ -462,6 +496,41 @@ def test_no_time_given_still_shows_the_card(cal, monkeypatch):
 def test_a_repeating_meeting_still_asks_before_booking(cal, monkeypatch):
     resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "weekly", "count": 4}))
     assert resp.type == "meeting_booking" and cal.calls == []
+    assert [s.start for s in resp.booking_params.available_slots] == ["10:00"]   # one thing to confirm, not a time list
+
+
+def test_a_repeating_meeting_with_no_length_always_asks_how_long(cal, monkeypatch):
+    """"Every Friday at 5" says nothing about when it stops: the answer is asked for, never assumed."""
+    resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "weekly"}))
+    assert resp.type == "question" and resp.question["text"] == a.RECURRENCE_QUESTION
+    assert resp.question["allow_custom"] is True
+    assert resp.booking_params.recurrence == {"frequency": "weekly"}   # carried, so the answer can resume the booking
+    assert cal.calls == [] and cal.db.meetings.count_documents({}) == 0
+
+
+def test_a_model_that_invents_no_count_cannot_get_a_default_series(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "daily", "count": None, "until": ""}))
+    assert resp.type == "question" and resp.question["text"] == a.RECURRENCE_QUESTION
+
+
+def test_the_length_is_asked_again_if_the_answer_did_not_give_one(cal, monkeypatch):
+    history = [{"role": "assistant", "content": a.RECURRENCE_QUESTION}, {"role": "user", "content": "hmm"}]
+    resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "weekly"}), history=history)
+    assert resp.type == "question" and resp.question["text"] == a.RECURRENCE_QUESTION
+
+
+def test_an_answered_length_goes_on_to_the_confirm_card(cal, monkeypatch):
+    resp = _ask(cal, monkeypatch, _full(cal, recurrence={"frequency": "weekly", "until": "2099-02-02"}))
+    assert resp.type == "meeting_booking" and cal.calls == []
+    assert resp.booking_params.booking_result["count"] == 5
+    assert "5 times" in resp.answer and "Nothing is booked" in resp.answer
+
+
+def test_a_bare_time_does_not_skip_the_how_long_question(cal):
+    pending = json.dumps({"attendee_names": [cal.emp], "date": DAY, "title": "Sync", "duration_minutes": 30,
+                          "recurrence": {"frequency": "weekly"}})
+    det = asyncio.run(a._try_deterministic_booking("11am", {"pending_booking": pending}, cal.db, cal.org, cal.owner_email))
+    assert det is None and cal.calls == []
 
 
 def test_the_go_ahead_is_not_left_on_the_card(cal, monkeypatch):

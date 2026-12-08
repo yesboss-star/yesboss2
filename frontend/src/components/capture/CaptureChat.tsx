@@ -3326,6 +3326,38 @@ function BookingCard({
 
   if (!slots.length) return null;
 
+  // the person named a time and it is free: one thing to confirm, not a list of times to pick from
+  if (confirming && slots.length === 1) {
+    const only = slots[0];
+    const r = params.booking_result;
+    const repeats = r?.count && r.count > 1 ? r : null;
+    return (
+      <div className="rounded-2xl bg-surface border border-border p-4 space-y-3 min-w-[280px] max-w-[420px]">
+        <p className="text-[10px] font-medium text-text-muted uppercase tracking-wider">Confirm meeting</p>
+        <p className="text-sm font-bold">
+          {params.title || "Meeting"} <span className="font-normal text-text-muted">· {people} attendee{people === 1 ? "" : "s"}</span>
+        </p>
+        <p className="text-sm text-foreground">
+          {only.date ? `${only.date} · ` : ""}
+          {only.start} – {only.end}
+        </p>
+        {repeats && (
+          <p className="text-xs text-text-muted">
+            Every {repeats.frequency === "daily" ? "day" : "week"} until {repeats.last_date} · {repeats.count} meetings
+          </p>
+        )}
+        <button
+          onClick={() => onBook(only)}
+          disabled={disabled}
+          className="w-full px-3 py-2 rounded-lg border border-outline bg-highlight text-on-highlight text-sm font-bold transition-all cursor-pointer disabled:opacity-50"
+        >
+          Confirm and send invites
+        </button>
+        <p className="text-[10px] text-text-muted">{done ? "Booked. Ask again to book another time." : "Nothing is booked or sent until you confirm. To change the time, just say so."}</p>
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-2xl bg-surface border border-border p-4 space-y-3 min-w-[280px] max-w-[420px]">
       <p className="text-[10px] font-medium text-text-muted uppercase tracking-wider">{confirming ? "Confirm a time" : "Available Slots"}</p>

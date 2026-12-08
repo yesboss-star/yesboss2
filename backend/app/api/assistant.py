@@ -1299,6 +1299,53 @@ def _project_question(db, org_id: str, bp: dict, history) -> dict | None:
     }
 
 
+RECURRENCE_QUESTION = "How long should this meeting repeat?"
+MAX_SERIES_OCCURRENCES = 52   # a series is bounded: a year of weekly meetings, or fifty-two days of a daily one
+
+
+def _series_step_days(frequency) -> int:
+    return 1 if frequency == "daily" else 7
+
+
+def _series_count(recurrence, first_date: str) -> int | None:
+    """How many meetings a recurrence makes, counting the first. 1 when it does not repeat; None when it is meant to
+    repeat but nobody said for how long (a count, or an end date) — that must be asked, never guessed."""
+    if not recurrence or not recurrence.get("frequency"):
+        return 1
+    try:
+        if recurrence.get("count"):
+            return max(1, min(int(recurrence["count"]), MAX_SERIES_OCCURRENCES))
+        until = str(recurrence.get("until") or "").strip()
+        if until:
+            first = datetime.strptime(first_date[:10], "%Y-%m-%d").date()
+            last = datetime.strptime(until[:10], "%Y-%m-%d").date()
+            step = _series_step_days(recurrence["frequency"])
+            return max(1, min((last - first).days // step + 1, MAX_SERIES_OCCURRENCES))
+    except (ValueError, TypeError):
+        return None
+    return None
+
+
+def _recurrence_question(bp: dict) -> dict | None:
+    """The question to ask when a booking repeats but says nothing about for how long. Always asked: a recurring
+    series is many invites to other people, so its length is never assumed."""
+    rec = bp.get("recurrence") or {}
+    if not rec.get("frequency") or rec.get("count") or str(rec.get("until") or "").strip():
+        return None
+    return {
+        "id": f"q_{uuid.uuid4().hex[:6]}",
+        "field_id": "meeting_recurrence_end",
+        "text": RECURRENCE_QUESTION,
+        "options": [
+            {"value": "for 4 weeks", "label": "4 weeks"},
+            {"value": "for 8 weeks", "label": "8 weeks"},
+            {"value": "for 3 months", "label": "3 months"},
+            {"value": "for 6 months", "label": "6 months"},
+        ],
+        "allow_custom": True,
+    }
+
+
 def _may_book_directly(bp: dict, db, org_id: str, history) -> bool:
     """True when the request is complete and unambiguous: people, a time and a project/goal are all given, every
     name is on the team, and it is a single meeting. Anything less shows the confirm card instead."""
@@ -1478,10 +1525,21 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
 
     # Booking sends calendar invites to other people, so nothing is booked from a request alone: the proposed time goes back
     # first (with other free times), and the person pressing a time books it through /assistant/confirm-booking.
+    series_count = _series_count(recurrence, chosen["date"])
     if not booking_params.get("confirmed"):
-        repeats = max(1, int(recurrence.get("count", 1))) if recurrence and recurrence.get("frequency") else 1
-        repeat_note = f", repeating {repeats} times" if repeats > 1 else ""
-        others = [s for s in all_slots if s is not chosen][:7]
+        repeats = series_count or 1
+        last_date = ""
+        repeat_note = ""
+        if repeats > 1:
+            from datetime import date as _date
+            d0 = chosen["date"]
+            step = _series_step_days(recurrence.get("frequency"))
+            last_date = (_date(int(d0[:4]), int(d0[5:7]), int(d0[8:10])) + timedelta(days=(repeats - 1) * step)).strftime("%Y-%m-%d")
+            every = "day" if recurrence.get("frequency") == "daily" else "week"
+            repeat_note = f", repeating every {every} until {last_date} ({repeats} times)"
+        # The person named a time and it is free: that is the one thing to confirm. Other times are only offered when they
+        # did not choose one (a date range, "any time", or a day with no time given).
+        others = [] if preferred_time else [s for s in all_slots if s is not chosen][:7]
         return {
             "booked": False,
             "needs_confirmation": True,
@@ -1489,20 +1547,22 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             "attendees": attendee_emails,
             "slot": chosen,
             "count": repeats,
+            "last_date": last_date,
+            "frequency": recurrence.get("frequency") if repeats > 1 else None,
             "available_slots": [chosen, *others],
             "message": (
                 f"I can book **\"{title}\"** on {chosen['date']} at {chosen['start']}{repeat_note} with "
-                f"{len(attendee_emails)} attendee(s). Nothing is booked or sent until you press a time below."
+                f"{len(attendee_emails)} attendee(s). Nothing is booked or sent until you confirm."
                 + (f" I couldn't find {', '.join(unmatched)} on your team, so they are not included." if unmatched else "")
             ),
         }
 
     # Build instances (recurring expands a bounded series)
     instances = [chosen]
-    if recurrence and recurrence.get("frequency") and recurrence.get("count"):
+    if series_count and series_count > 1:
         freq = recurrence["frequency"]
-        count = max(1, int(recurrence.get("count", 8)))
-        freq_days = 7 if freq == "weekly" else 1 if freq == "daily" else 7
+        count = series_count
+        freq_days = _series_step_days(freq)
         for i in range(1, count):
             from datetime import date as _date
             d = chosen["date"]
@@ -1742,6 +1802,8 @@ async def _try_deterministic_booking(
         return None
     if not isinstance(pending_bp, dict) or not pending_bp.get("attendee_names"):
         return None
+    if _recurrence_question(pending_bp):
+        return None   # a time alone does not answer "how long should it repeat?": the normal path asks that
 
     bp = dict(pending_bp)
     bp["preferred_time"] = booking_time
@@ -3032,7 +3094,7 @@ When the user asks to book/schedule a meeting (e.g. "add meeting with @john next
    - `title` — the project, goal or subject of the meeting as the user stated it; leave it empty (do NOT invent or default to "Meeting") when they did not say (see rule 9)
    - `preferred_time` — the specific time if they mentioned one (e.g. "15:00", "10:30"); otherwise leave empty.
    - `auto` — true ONLY if they didn't specify a time and clearly want you to pick (e.g. "any time", "whenever works", "book it for me"); system auto-picks the first free slot. For a range with no time, also set auto true.
-   - `recurrence` — if recurring, {"frequency":"weekly","count":8} (or "daily").
+   - `recurrence` — if recurring ("every Friday", "daily", "weekly"), {"frequency":"weekly"} (or "daily") PLUS how long it lasts, but only what the user actually said: {"frequency":"weekly","count":8} for "for 8 weeks" / "8 times", or {"frequency":"weekly","until":"YYYY-MM-DD"} for "until the end of December" / "till 31 Jan" (resolve it from the Current date; the first meeting is the first matching day on or after the start date). NEVER invent a count or an end date. If they gave neither, send {"frequency":"weekly"} alone: the system then asks "How long should this meeting repeat?" itself, so never ask that yourself. When your recent message was that question, their reply ("for 3 months", "till March") IS the length: output a meeting_booking reusing the attendees, title, date, time and frequency from the earlier request, with the count or until it implies, and NEVER ask another question.
    - `remind_before_minutes` — 30 by default; set to their request if they say e.g. "remind me 10 min before".
    - `description` — optional meeting agenda or context
 
@@ -3384,6 +3446,15 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                 return AskResponse(
                     type="question",
                     question=project_q,
+                    booking_params=BookingParams(**bp),
+                    session_id=request.session_id,
+                )
+            recurrence_q = _recurrence_question(bp)
+            if recurrence_q:
+                bp["attendee_emails"] = _resolve_attendees(db, org_id, bp.get("attendee_names") or [])[0]
+                return AskResponse(
+                    type="question",
+                    question=recurrence_q,
                     booking_params=BookingParams(**bp),
                     session_id=request.session_id,
                 )
@@ -3895,6 +3966,15 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
                             bp["attendee_emails"] = _resolve_attendees(db, org_id, bp.get("attendee_names") or [])[0]
                             metadata["type"] = "question"
                             metadata["question"] = project_q
+                            metadata["booking_params"] = BookingParams(**bp).model_dump()
+                            yield f"event: metadata\ndata: {json.dumps(metadata)}\n\n"
+                            yield "event: done\ndata: [DONE]\n\n"
+                            return
+                        recurrence_q = _recurrence_question(bp)
+                        if recurrence_q:
+                            bp["attendee_emails"] = _resolve_attendees(db, org_id, bp.get("attendee_names") or [])[0]
+                            metadata["type"] = "question"
+                            metadata["question"] = recurrence_q
                             metadata["booking_params"] = BookingParams(**bp).model_dump()
                             yield f"event: metadata\ndata: {json.dumps(metadata)}\n\n"
                             yield "event: done\ndata: [DONE]\n\n"
