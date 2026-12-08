@@ -113,3 +113,63 @@ async def test_completing_the_other_assignees_copy_completes_the_task(pull):
     await scheduler.sync_zoho_tasks()
     assert w.db.tasks.find_one({"_id": oid})["status"] == "completed"
     assert w.db.tasks.count_documents({}) == 1
+
+
+async def test_an_open_copy_does_not_reopen_a_task_the_other_assignee_finished(pull):
+    w = pull
+    oid = add_task(w, [w.emp, w.mgr], status="completed", zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1", w.mgr: "z2"})
+    # Zoho reports every open to-do as "In Progress"; the first person's copy is still open
+    w.seen.append({"id": "z1", "title": "Shared work", "status": "In Progress", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.find_one({"_id": oid})["status"] == "completed"
+
+
+async def test_a_finished_zoho_todo_that_yesboss_never_had_is_not_imported(pull):
+    w = pull
+    w.seen.append({"id": "z77", "title": "Old finished to-do", "status": "Completed", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.count_documents({}) == 0
+
+
+async def test_zoho_completion_does_not_downgrade_an_approved_task(pull):
+    w = pull
+    oid = add_task(w, [w.emp], status="approved", zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1"})
+    w.seen.append({"id": "z1", "title": "Shared work", "status": "Completed", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.find_one({"_id": oid})["status"] == "approved"
+
+
+async def test_list_personal_tasks_asks_zoho_for_closed_tasks_too(monkeypatch):
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, tasks):
+            self._tasks = tasks
+
+        def json(self):
+            return {"data": {"tasks": self._tasks}}
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, headers=None):
+            calls.append(url)
+            if "status=closed" in url:
+                return Resp([{"id": "c1", "status": "Completed", "modifiedTime": "2026-12-08T10:53:49+05:30"}])
+            return Resp([{"id": "o1", "status": "In Progress", "modifiedTime": "2026-12-08T10:00:00+05:30"}])
+
+    import app.core.zoho.mail_tasks as mail_tasks
+
+    monkeypatch.setattr(mail_tasks.httpx, "AsyncClient", Client)
+    got = await zoho.ZohoMailTasks(None).list_personal_tasks("tok", since="2000-01-01T00:00:00+05:30")
+    assert [t["id"] for t in got] == ["o1", "c1"]
+    assert any("status=closed" in u for u in calls) and any("status=closed" not in u for u in calls)

@@ -205,33 +205,39 @@ class ZohoMailTasks:
     async def list_personal_tasks(
         self, user_token: str, since: str | None = None
     ) -> list[dict]:
+        """The person's own tasks changed since `since`, open ones ("In Progress") AND closed ones ("Completed").
+
+        GET /tasks/me on its own returns open tasks only; a task someone ticks off in Zoho is only listed with
+        status=closed. Without that second pass a completion made in Zoho never reached YesBoss.
+        """
         tasks = []
-        from_val = 0
         limit = 499
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                while True:
-                    resp = await client.get(
-                        f"{settings.ZOHO_MAIL_API_URL}/tasks/me?from={from_val}&limit={limit}",
-                        headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
-                    )
-                    if resp.status_code != 200:
-                        break
-                    data = resp.json().get("data", {})
-                    batch = data.get("tasks", [])
-                    if not batch:
-                        break
-                    for t in batch:
-                        if since:
-                            mt = t.get("modifiedTime", "")
-                            if mt and mt <= since:
-                                continue
-                        tasks.append(t)
-                    paging = data.get("paging", {})
-                    if "nextPage" in paging and paging["nextPage"]:
-                        from_val += limit
-                    else:
-                        break
+                for status_filter in ("", "&status=closed"):
+                    from_val = 0
+                    while True:
+                        resp = await client.get(
+                            f"{settings.ZOHO_MAIL_API_URL}/tasks/me?from={from_val}&limit={limit}{status_filter}",
+                            headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
+                        )
+                        if resp.status_code != 200:
+                            break
+                        data = resp.json().get("data", {})
+                        batch = data.get("tasks", [])
+                        if not batch:
+                            break
+                        for t in batch:
+                            if since:
+                                mt = t.get("modifiedTime", "")
+                                if mt and mt <= since:
+                                    continue
+                            tasks.append(t)
+                        paging = data.get("paging", {})
+                        if "nextPage" in paging and paging["nextPage"]:
+                            from_val += limit
+                        else:
+                            break
         except Exception as e:
             logger.warning("List personal tasks error: %s", e)
         return tasks

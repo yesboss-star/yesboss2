@@ -1032,7 +1032,12 @@ async def sync_zoho_tasks():
                     updates = {}
                     zoho_status = zt.get("status", "")
                     mapped = ZohoMailTasks.map_zoho_status(zoho_status)
-                    if mapped != existing.get("status"):
+                    current = existing.get("status")
+                    # Zoho only knows "open" (reported as In Progress) and "closed" (Completed). A closed copy completes the
+                    # task, but an open copy never reopens one that is already finished: with several assignees the others'
+                    # copies stay open, and they would otherwise flip the task back every time they are read.
+                    finished = current in ("completed", "approved")
+                    if mapped != current and not finished:
                         updates["status"] = mapped
                     new_title = zt.get("title", "")
                     if new_title and new_title != existing.get("title"):
@@ -1042,6 +1047,8 @@ async def sync_zoho_tasks():
                         db.tasks.update_one({"_id": existing["_id"]}, {"$set": updates})
                 elif str(zoho_id) in linked_copies:
                     continue   # another assignee's copy of a YesBoss task: already linked, not a new task
+                elif ZohoMailTasks.map_zoho_status(zt.get("status", "")) == "completed":
+                    continue   # a finished to-do that YesBoss never had is history, not a new task to import
                 else:
                     new_task = {
                         "title": zt.get("title", "Untitled"),
