@@ -1,6 +1,7 @@
-"""A task assignment reaches the assignee in Zoho Cliq from the ASSIGNER's own account (not the YesBoss bot).
+"""A task assignment, and the deadline reminders after it, reach the assignee in Zoho Cliq from the ASSIGNER's own account.
 
-Falls back to the bot card when the assigner has not connected Zoho / has not granted messaging / Zoho refuses.
+The assignment falls back to a plain YesBoss bot message when the assigner has not connected Zoho / has not granted
+messaging / Zoho refuses. Reminders are only sent from the assigner's account, at working hours, once each.
 """
 import asyncio
 from datetime import datetime, timedelta
@@ -65,11 +66,11 @@ def _cliq(monkeypatch):
     cliq_mod._ZUID_CACHE.clear()
     bot = []
 
-    async def send_card(self, to_email, title, text, task_id="", org_id=""):
-        bot.append({"to": to_email, "title": title, "text": text})
+    async def send_dm(self, to_email, text, buttons=None, org_id=""):
+        bot.append({"to": to_email, "text": text, "buttons": buttons})
         return {"chat_id": "bot-chat"}
 
-    monkeypatch.setattr(cliq_mod.ZohoCliq, "send_card", send_card)
+    monkeypatch.setattr(cliq_mod.ZohoCliq, "send_dm", send_dm)
     return bot
 
 
@@ -84,6 +85,8 @@ def test_assignment_is_sent_from_the_assigners_account_not_the_bot(_cliq):
     assert "Update pricing page" in text and "assigned to you by Krisha Shah" in text
     assert "Deadline: 10 Dec 2026" in text and "/dashboard/task?task=t1" in text
     assert text.startswith("Hi Prince,")
+    task = db.tasks.docs[0]
+    assert task["cliq_assigned_by"] == "krisha@x.com" and task["cliq_assigned_at"]   # reminders go out from the same account
 
 
 def test_falls_back_to_the_bot_when_the_assigner_has_not_connected_zoho(_cliq):
@@ -92,6 +95,8 @@ def test_falls_back_to_the_bot_when_the_assigner_has_not_connected_zoho(_cliq):
     assert _Client.posts == []
     [card] = _cliq
     assert card["to"] == "prince@x.com" and "Assigned by: Krisha Shah" in card["text"]
+    assert card["buttons"] is None and "Deadline" not in card["text"] and "Due: 10 Dec 2026" in card["text"]
+    assert "cliq_assigned_by" not in db.tasks.docs[0]   # nothing was sent from the assigner, so no reminders from them either
 
 
 def test_falls_back_when_messaging_permission_was_not_granted(_cliq):
@@ -159,3 +164,87 @@ def test_a_real_deadline_time_is_shown_and_a_repeat_of_the_title_is_not():
     text = tia.assigned_by_you_text(task, "Krisha", "")
     assert "Deadline: 5 Dec 2026, 5:00 PM" in text and "Details:" not in text
     assert text.startswith("Hi, the task")
+
+
+# ── reminders from the assigner's account ───────────────────────────────────
+
+NOW = datetime(2026, 12, 8, 6, 0, 0)   # 11:30 IST: inside working hours
+
+
+def _assigned_db(due_in_hours, *, status="pending", assigned_hours_ago=48, **task_extra):
+    db = _db()
+    db.tasks.docs[0].update({
+        "assignee_id": ["prince@x.com"], "status": status, "cliq_assigned_by": "krisha@x.com",
+        "cliq_assigned_at": NOW - timedelta(hours=assigned_hours_ago),
+        "due_date": (NOW + timedelta(hours=due_in_hours)).isoformat(), **task_extra,
+    })
+    return db
+
+
+def _remind(db, now=NOW):
+    from app.core import scheduler
+
+    asyncio.run(scheduler.check_personal_reminders(db, now_utc=now))
+
+
+def test_a_reminder_comes_from_the_assigner_once_when_the_deadline_is_near(_cliq):
+    db = _assigned_db(20)
+    _remind(db)
+    [post] = _Client.posts
+    assert post["url"].endswith("/buddies/prince@x.com/message")
+    assert post["headers"]["Authorization"] == "Zoho-oauthtoken krisha-token"
+    assert "reminder" in post["json"]["text"] and "is due soon" in post["json"]["text"]
+    assert "/dashboard/task?task=t1" in post["json"]["text"]
+    assert _cliq == []   # never the bot
+    _remind(db, NOW + timedelta(hours=1))
+    assert len(_Client.posts) == 1   # once per milestone
+
+
+def test_an_overdue_task_gets_one_overdue_reminder_and_old_ones_are_left_alone(_cliq):
+    db = _assigned_db(-30)
+    _remind(db)
+    [post] = _Client.posts
+    assert "is overdue" in post["json"]["text"]
+    stale = _assigned_db(-24 * 8)
+    _Client.posts.clear()
+    _remind(stale)
+    assert _Client.posts == []   # a week past the deadline is the owner's escalation, not a nudge from the assigner
+
+
+def test_no_reminders_outside_working_hours(_cliq):
+    db = _assigned_db(20)
+    _remind(db, datetime(2026, 12, 8, 20, 0, 0))   # 01:30 IST
+    assert _Client.posts == []
+    _remind(db)   # the next morning's pass still sends it, because nothing was marked as sent
+    assert len(_Client.posts) == 1
+
+
+def test_no_reminder_for_a_task_that_is_done_far_off_or_was_just_assigned(_cliq):
+    _remind(_assigned_db(20, status="completed"))
+    _remind(_assigned_db(24 * 5))
+    _remind(_assigned_db(20, assigned_hours_ago=2))
+    assert _Client.posts == []
+
+
+def test_no_reminder_unless_the_assignment_came_from_the_assigners_account(_cliq):
+    db = _assigned_db(20)
+    db.tasks.docs[0].pop("cliq_assigned_by")
+    _remind(db)
+    assert _Client.posts == []
+
+
+def test_an_assigner_can_switch_reminders_off(_cliq):
+    db = _assigned_db(20)
+    db.notification_preferences.insert_one(
+        {"user_id": "uid-krisha", "organization_id": "org1", "cliq": {"reminders_as_me": False}}
+    )
+    _remind(db)
+    assert _Client.posts == []
+    assert tia.personal_reminders_cover(db, db.tasks.docs[0]) is False   # so the bot keeps sending its own reminder instead
+
+
+def test_when_reminders_come_from_a_person_the_bot_does_not_repeat_them():
+    db = _assigned_db(20)
+    assert tia.personal_reminders_cover(db, db.tasks.docs[0]) is True
+    db.tasks.docs[0].pop("cliq_assigned_by")
+    assert tia.personal_reminders_cover(db, db.tasks.docs[0]) is False

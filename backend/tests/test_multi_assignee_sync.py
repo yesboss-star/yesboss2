@@ -103,3 +103,13 @@ async def test_a_task_that_really_only_exists_in_zoho_is_still_imported(pull):
     w.seen.append({"id": "z9", "title": "Made in Zoho", "status": "Open", "dueDate": ""})
     await scheduler.sync_zoho_tasks()
     assert [t["title"] for t in w.db.tasks.find({"source": "zoho_sync"})] == ["Made in Zoho"]
+
+
+async def test_completing_the_other_assignees_copy_completes_the_task(pull):
+    w = pull
+    oid = add_task(w, [w.emp, w.mgr], zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1", w.mgr: "z2"})
+    # the SECOND person ticks their Zoho To-Do: that used to be ignored because only the first copy was matched to the task
+    w.seen.append({"id": "z2", "title": "Shared work", "status": "Completed", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.find_one({"_id": oid})["status"] == "completed"
+    assert w.db.tasks.count_documents({}) == 1

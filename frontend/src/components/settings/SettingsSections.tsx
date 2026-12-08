@@ -42,7 +42,7 @@ const CLIQ_TYPES = [
   { key: "task_comment", label: "Comments on My Tasks" },
   { key: "task_due_changed", label: "Due Date Changed" },
   { key: "task_escalation", label: "Escalations" },
-  { key: "cliq_followup", label: "Follow-up Nudges" },
+  { key: "reminders_as_me", label: "Deadline reminders to my assignees, sent from my own Cliq account" },
   { key: "weekly_digest", label: "Weekly Summary" },
   { key: "alert", label: "Alerts" },
 ];
@@ -227,7 +227,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                   <CardHeader><CardTitle><MessageSquare className="w-4 h-4 inline mr-2" />Zoho Cliq</CardTitle></CardHeader>
                   <CardContent className="space-y-1">
                     <p className="text-xs text-text-muted mb-2">
-                      1-1 bot DMs and follow-up nudges. Email and push are unaffected.
+                      YesBoss bot messages, plus reminders sent from your own Cliq account. Email and push are unaffected.
                     </p>
                     {CLIQ_TYPES.map((t) => (
                       <div key={t.key} className="flex items-center justify-between py-1.5">

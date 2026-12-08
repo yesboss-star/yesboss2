@@ -26,6 +26,11 @@ class _Result:
         self.modified_count = 1
 
 
+class _Cursor(list):
+    def limit(self, n):
+        return _Cursor(self[:n])
+
+
 class _Collection:
     def __init__(self):
         self.docs = []
@@ -41,10 +46,22 @@ class _Collection:
                     return False
                 if "$in" in v and doc.get(k) not in v["$in"]:
                     return False
+                if "$exists" in v and (k in doc) != bool(v["$exists"]):
+                    return False
+                if "$ne" in v and doc.get(k) == v["$ne"]:
+                    return False
                 continue
             if doc.get(k) != v:
                 return False
         return True
+
+    @staticmethod
+    def _apply(d, update):
+        d.update(update.get("$set", {}))
+        for k, v in update.get("$addToSet", {}).items():
+            items = d.setdefault(k, [])
+            if v not in items:
+                items.append(v)
 
     def find_one(self, flt, *args, **kwargs):
         matches = [d for d in self.docs if self._match(d, flt)]
@@ -56,7 +73,7 @@ class _Collection:
 
     def find(self, flt=None, *args, **kwargs):
         flt = flt or {}
-        return [d for d in self.docs if self._match(d, flt)]
+        return _Cursor(d for d in self.docs if self._match(d, flt))
 
     def insert_one(self, doc):
         doc = dict(doc)
@@ -67,11 +84,11 @@ class _Collection:
     def update_one(self, flt, update, upsert=False):
         for d in self.docs:
             if self._match(d, flt):
-                d.update(update.get("$set", {}))
+                self._apply(d, update)
                 return _Result()
         if upsert:
             new = dict(flt)
-            new.update(update.get("$set", {}))
+            self._apply(new, update)
             self.docs.append(new)
         return _Result()
 
@@ -95,6 +112,19 @@ def _task(title="Ship release", due_days=3, priority="medium", org="org1"):
         "priority": priority,
         "due_date": (datetime.utcnow() + timedelta(days=due_days)).isoformat(),
     }
+
+
+def _legacy_thread(db, task_doc, email="dev@x.com"):
+    """A follow-up thread as it exists for a task assigned before threads were retired (replies/taps on it still work)."""
+    now = datetime.utcnow()
+    db.task_followups.insert_one({
+        "task_id": str(task_doc["_id"]), "org_id": task_doc.get("organization_id", ""), "assignee_email": email,
+        "assignee_uid": email, "cliq_chat_id": "", "cliq_message_ids": [], "status": "assigned", "criticality": "low",
+        "risk_score": 0, "risk_notes": "", "messages": [], "nudge_count": 0, "last_reply_at": None, "last_nudge_at": None,
+        "last_send_error": "", "next_followup_at": now + timedelta(hours=4), "summarized": False, "escalated_at": None,
+        "created_at": now, "updated_at": now,
+    })
+    return db.task_followups.docs[-1]
 
 
 # ── classification ──────────────────────────────────────────────────────────
@@ -155,54 +185,37 @@ def test_compute_next_followup_defaults():
 # ── lifecycle ───────────────────────────────────────────────────────────────
 
 
-def test_on_task_assigned_creates_thread_and_links_task():
-    db = FakeDB()
-    db.tasks.insert_one(_task())
-    thread_id = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "Dev@X.com"))
-    assert thread_id == "id1"
-    assert len(db.task_followups.docs) == 1
-    thread = db.task_followups.docs[0]
-    assert thread["assignee_email"] == "dev@x.com"
-    assert thread["status"] == "assigned"
-    assert db.tasks.docs[0]["cliq_thread_id"] == "id1"
-
-
-def test_on_task_assigned_opens_ack_window():
-    db = FakeDB()
-    db.tasks.insert_one(_task())
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
-    delta = thread["next_followup_at"] - datetime.utcnow()
-    assert timedelta(hours=3, minutes=58) < delta < timedelta(hours=4, minutes=2)
-
-
-def test_on_task_assigned_idempotent():
-    db = FakeDB()
-    db.tasks.insert_one(_task())
-    a = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    b = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    assert a == b
-    assert len(db.task_followups.docs) == 1
-
-
 def test_on_task_assigned_skips_bad_email():
     db = FakeDB()
     db.tasks.insert_one(_task())
     assert asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "not-an-email")) is None
-    assert len(db.task_followups.docs) == 0
 
 
-def test_on_task_assigned_records_send_failure_and_notifies():
+def test_on_task_assigned_makes_no_follow_up_thread_and_no_follow_up_notification():
     db = FakeDB()
     db.tasks.insert_one(_task())
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
-    # No OAuth token in the fake DB -> Cliq DM is skipped and surfaced on the thread.
-    assert thread["last_send_error"] == "send_failed"
-    notifs = db.notifications.docs
-    assert len(notifs) == 1
-    assert notifs[0]["type"] == "cliq_followup"
-    assert "dev@x.com" == notifs[0]["user_id"]
+    # no Zoho connection in the fake DB, so nothing is delivered; and nothing is created to follow up on either
+    assert asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "Dev@X.com")) is None
+    assert db.task_followups.docs == []
+    assert db.notifications.docs == []
+
+
+def test_on_task_assigned_tells_each_person_once(monkeypatch):
+    from app.core.zoho import cliq as cliq_mod
+
+    sent = []
+
+    async def send_dm(self, to_email, text, buttons=None, org_id=""):
+        sent.append((to_email, text, buttons))
+        return {"chat_id": "c"}
+
+    monkeypatch.setattr(cliq_mod.ZohoCliq, "send_dm", send_dm)
+    db = FakeDB()
+    db.tasks.insert_one(_task())
+    a = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
+    b = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
+    assert (a, b) == ("bot", None)
+    assert len(sent) == 1 and sent[0][2] is None   # a plain message: no Started/Blocked/Extension buttons
 
 
 # ── ZohoCliq ZUID resolution ────────────────────────────────────────────────
@@ -260,33 +273,6 @@ def test_send_dm_resolves_email_to_zuid(monkeypatch):
     assert _FakeAsyncClient.last_post["json"]["userids"] == "zuid-123"
 
 
-def test_send_card_includes_three_buttons(monkeypatch):
-    from app.core.zoho import cliq as cliq_mod
-
-    cliq_mod._ZUID_CACHE.clear()
-    monkeypatch.setattr(cliq_mod.httpx, "AsyncClient", lambda *a, **k: _FakeAsyncClient())
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_BOT_ID", "yesboss")
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_ENABLED", True)
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_BUTTON_FUNCTION", "YesBossTaskAction")
-
-    db = FakeDB()
-    db.zoho_tokens.insert_one({
-        "user_id": "owner",
-        "org_id": "org1",
-        "access_token": "tok",
-        "expires_at": (datetime.utcnow() + timedelta(hours=1)).isoformat(),
-    })
-    res = asyncio.run(
-        cliq_mod.ZohoCliq(db).send_card("dev@x.com", "Title", "Body", task_id="t1", org_id="org1")
-    )
-    assert res and res["chat_id"] == "c1"
-    buttons = _FakeAsyncClient.last_post["json"]["buttons"]
-    assert [b["arguments"]["action"] for b in buttons] == ["started", "blocked", "extension"]
-    assert all(b["action"]["type"] == "invoke.function" for b in buttons)
-    assert all(b["action"]["data"]["name"] == "YesBossTaskAction" for b in buttons)
-    assert all(b["arguments"]["task_id"] == "t1" for b in buttons)
-
-
 def test_send_dm_without_token_is_skipped(monkeypatch):
     from app.core.zoho import cliq as cliq_mod
 
@@ -309,15 +295,13 @@ def test_extract_send_result_shapes():
 def test_on_reply_updates_status_and_risk():
     db = FakeDB()
     db.tasks.insert_one(_task(priority="critical", due_days=-1, org=""))
-    thread_id = asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
+    thread = _legacy_thread(db, db.tasks.docs[0])
     res = asyncio.run(tia.on_reply(db, thread, "I'm blocked by API keys", cliq_msg_id="m1"))
     assert res["intent"] == "blocked"
     assert res["status"] == "blocked"
     assert res["criticality"] in ("high", "critical")
     assert thread["next_followup_at"] is not None
     assert len(thread["messages"]) == 1
-    assert thread_id
 
 
 @pytest.mark.parametrize(
@@ -334,8 +318,7 @@ def test_on_reply_updates_status_and_risk():
 def test_on_reply_intent_lifecycle(text, expected_status):
     db = FakeDB()
     db.tasks.insert_one(_task(org=""))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
+    thread = _legacy_thread(db, db.tasks.docs[0])
     res = asyncio.run(tia.on_reply(db, thread, text, cliq_msg_id=f"m-{expected_status}"))
     assert res["deduped"] is False
     assert res["status"] == expected_status
@@ -348,8 +331,7 @@ def test_on_reply_intent_lifecycle(text, expected_status):
 def test_on_reply_dedupes_by_cliq_msg_id():
     db = FakeDB()
     db.tasks.insert_one(_task(org=""))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
+    thread = _legacy_thread(db, db.tasks.docs[0])
     asyncio.run(tia.on_reply(db, thread, "started", cliq_msg_id="dup1"))
     again = asyncio.run(tia.on_reply(db, thread, "started", cliq_msg_id="dup1"))
     assert again["deduped"] is True
@@ -359,8 +341,7 @@ def test_on_reply_dedupes_by_cliq_msg_id():
 def test_on_button_sets_in_progress():
     db = FakeDB()
     db.tasks.insert_one(_task(org=""))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    thread = db.task_followups.docs[0]
+    thread = _legacy_thread(db, db.tasks.docs[0])
     res = asyncio.run(tia.on_button(db, thread, "started"))
     assert res["status"] == "in_progress"
     assert thread["status"] == "in_progress"
@@ -401,7 +382,7 @@ def test_resolve_identity_unknown_sender():
 def test_route_button_to_open_thread():
     db = FakeDB()
     db.tasks.insert_one(_task(org=""))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
+    _legacy_thread(db, db.tasks.docs[0])
     normalized = normalize_input({"button": {"payload": {"task_id": "t1", "action": "blocked"}}})
     ident = {"uid": "dev@x.com", "email": "dev@x.com", "org_id": ""}
     res = asyncio.run(route(db, normalized, ident))
@@ -426,9 +407,8 @@ def test_route_text_reply_targets_latest_open_thread():
     newer["_id"] = "tb"
     db.tasks.insert_one(older)
     db.tasks.insert_one(newer)
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[1], "dev@x.com"))
-    old_thread, new_thread = db.task_followups.docs
+    old_thread = _legacy_thread(db, db.tasks.docs[0])
+    new_thread = _legacy_thread(db, db.tasks.docs[1])
     old_thread["updated_at"] = datetime.utcnow() - timedelta(minutes=5)
     new_thread["updated_at"] = datetime.utcnow()
 

@@ -1267,7 +1267,7 @@ async def generate_tasks_from_goal(request: TaskGenerate, current_user = Depends
         try:
             from ..agents.task_interaction_agent import notify_cliq_assignments
 
-            notify_cliq_assignments(db, task_doc)
+            notify_cliq_assignments(db, task_doc, goal.get("created_by"))   # the goal's creator is who assigns its tasks
         except Exception as e:
             logging.getLogger("yesboss.goals").warning("cliq assign failed: %s", e)
 
@@ -1482,7 +1482,7 @@ async def select_strategy(
         try:
             from ..agents.task_interaction_agent import notify_cliq_assignments
 
-            notify_cliq_assignments(db, task_doc)
+            notify_cliq_assignments(db, task_doc, goal.get("created_by"))   # the goal's creator is who assigns its tasks
         except Exception as e:
             logging.getLogger("yesboss.goals").warning("cliq assign failed: %s", e)
 
@@ -1577,7 +1577,7 @@ async def create_tasks_from_suggestions(
         try:
             from ..agents.task_interaction_agent import notify_cliq_assignments
 
-            notify_cliq_assignments(db, task_doc)
+            notify_cliq_assignments(db, task_doc, goal.get("created_by"))   # the goal's creator is who assigns its tasks
         except Exception as e:
             logging.getLogger("yesboss.goals").warning("cliq assign failed: %s", e)
 

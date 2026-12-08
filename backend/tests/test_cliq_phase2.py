@@ -1,4 +1,4 @@
-"""Phase 2 — criticality hybrid, follow-up scheduler, privacy, buttons."""
+"""Phase 2 — criticality hybrid, privacy, replies on existing follow-up threads."""
 
 import asyncio
 from datetime import datetime, timedelta
@@ -213,7 +213,7 @@ def test_on_reply_uses_llm_when_enabled(monkeypatch):
     monkeypatch.setattr(tia, "classify_reply_llm", fake_llm)
     db = FakeDB()
     db.tasks.insert_one(_task())
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
+    db.task_followups.insert_one(_thread())
     thread = db.task_followups.docs[0]
     result = asyncio.run(
         tia.on_reply(db, thread, "hmm ok sure", cliq_msg_id="m1", use_llm=True)
@@ -228,7 +228,7 @@ def test_on_reply_uses_llm_when_enabled(monkeypatch):
 def test_rule_risk_notes_are_manager_safe():
     db = FakeDB()
     db.tasks.insert_one(_task(due_days=5))
-    asyncio.run(tia.on_task_assigned(db, db.tasks.docs[0], "dev@x.com"))
+    db.task_followups.insert_one(_thread())
     thread = db.task_followups.docs[0]
     asyncio.run(
         tia.on_reply(db, thread, "blocked because SECRET_TRANSCRIPT is leaking")
@@ -285,85 +285,6 @@ def test_thread_out_hides_transcript_from_manager():
     assert risk["reply_count"] == 1
     full = _thread_out(doc, False)
     assert full["messages"] and full["cliq_chat_id"] == "c1"
-
-
-# ── scheduler follow-ups (§8.4 / §11) ───────────────────────────────────────
-
-
-def test_check_cliq_followups_nudges_and_reschedules(monkeypatch):
-    sent = []
-
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        sent.append(email)
-        return {"chat_id": "z1"}
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=5))
-    db.task_followups.insert_one(_thread())
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    thread = db.task_followups.docs[0]
-    assert sent == ["dev@x.com"]
-    assert thread["nudge_count"] == 1
-    assert thread["last_send_error"] == ""
-    assert thread["next_followup_at"] > datetime.utcnow()
-
-
-def test_check_cliq_followups_survives_send_failure(monkeypatch):
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        return None
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=5))
-    db.task_followups.insert_one(_thread())
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    thread = db.task_followups.docs[0]
-    assert thread["nudge_count"] == 0
-    assert thread["last_send_error"] == "send_failed"
-    assert thread["next_followup_at"] > datetime.utcnow()
-
-
-def test_check_cliq_followups_bumps_overdue_escalation(monkeypatch):
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        return {"chat_id": "z1"}
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=-3, priority="low"))
-    db.task_followups.insert_one(_thread())
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    assert db.tasks.docs[0]["escalation_level"] == 2
-    assert db.task_followups.docs[0]["status"] == "overdue"
-
-
-def test_check_cliq_followups_noop_when_disabled(monkeypatch):
-    sent = []
-
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        sent.append(email)
-        return {"chat_id": "z1"}
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    monkeypatch.setattr("app.core.zoho.cliq.settings.ZOHO_CLIQ_ENABLED", False)
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=-3, priority="high"))
-    db.task_followups.insert_one(_thread())
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    thread = db.task_followups.docs[0]
-    assert sent == []
-    assert thread["nudge_count"] == 0
-    assert thread["last_nudge_at"] is None
-    assert thread["status"] == "assigned"
-    assert db.tasks.docs[0].get("escalation_level") is None
 
 
 # ── summarize ───────────────────────────────────────────────────────────────
@@ -427,56 +348,6 @@ def test_send_dm_skips_non_allowlisted_recipient(monkeypatch):
 
     assert result is None
     assert resolved == []
-
-
-def test_check_cliq_followups_skips_non_allowlisted_thread(monkeypatch):
-    from app.core.zoho import cliq as cliq_mod
-
-    sent = []
-
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        sent.append(email)
-        return {"chat_id": "z1"}
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_ENABLED", True)
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_TEST_EMAILS", "other@x.com")
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=-3, priority="high"))
-    next_at = datetime.utcnow() - timedelta(minutes=1)
-    db.task_followups.insert_one(_thread(next_followup_at=next_at))
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    thread = db.task_followups.docs[0]
-    assert sent == []
-    assert thread["nudge_count"] == 0
-    assert thread["last_nudge_at"] is None
-    assert thread["status"] == "assigned"
-    assert thread["next_followup_at"] == next_at
-    assert db.tasks.docs[0].get("escalation_level") is None
-
-
-def test_check_cliq_followups_processes_allowlisted_thread(monkeypatch):
-    from app.core.zoho import cliq as cliq_mod
-
-    sent = []
-
-    async def fake_send(self, email, text, buttons=None, org_id=""):
-        sent.append(email)
-        return {"chat_id": "z1"}
-
-    monkeypatch.setattr("app.core.zoho.cliq.ZohoCliq.send_dm", fake_send)
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_ENABLED", True)
-    monkeypatch.setattr(cliq_mod.settings, "ZOHO_CLIQ_TEST_EMAILS", "DEV@x.com")
-    db = FakeDB()
-    db.tasks.insert_one(_task(due_days=5))
-    db.task_followups.insert_one(_thread())
-
-    asyncio.run(sched.check_cliq_followups(db))
-
-    assert sent == ["dev@x.com"]
-    assert db.task_followups.docs[0]["nudge_count"] == 1
 
 
 def test_bot_test_dm_reports_not_allowlisted(monkeypatch):

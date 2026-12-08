@@ -250,6 +250,7 @@ async def check_meeting_reminders():
 
 async def check_deadline_reminders():
     try:
+        from ..agents.task_interaction_agent import personal_reminders_cover
         from ..core.database import get_database
         from ..core.email_service import send_notification_email
         from ..core.notification_service import create_and_deliver
@@ -257,6 +258,10 @@ async def check_deadline_reminders():
         db = get_database()
         if db is None:
             return
+
+        def _no_bot_dm(task) -> tuple:
+            # when the assigner's own account sends the Cliq reminder (check_personal_reminders), the bot must not repeat it
+            return ("cliq",) if personal_reminders_cover(db, task) else ()
 
         now_dt = datetime.utcnow()
         now = now_dt.replace(microsecond=0).isoformat()
@@ -283,6 +288,7 @@ async def check_deadline_reminders():
                 message=f"Task '{task.get('title')}' is due tomorrow",
                 link=f"/tasks/{task.get('_id')}",
                 metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
+                skip_channels=_no_bot_dm(task),
             )
             from ..core.zoho.taz import send_task_reminder as taz_remind
             asyncio.create_task(taz_remind(
@@ -324,6 +330,7 @@ async def check_deadline_reminders():
                 message=f"Task '{task.get('title')}' is due in 3 days",
                 link=f"/tasks/{task.get('_id')}",
                 metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
+                skip_channels=_no_bot_dm(task),
             )
             from ..core.zoho.taz import send_task_reminder as taz_remind
             asyncio.create_task(taz_remind(
@@ -364,6 +371,7 @@ async def check_deadline_reminders():
                 message=f"Task '{task.get('title')}' is overdue!",
                 link=f"/tasks/{task.get('_id')}",
                 metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
+                skip_channels=_no_bot_dm(task),
             )
             from ..core.zoho.taz import send_task_reminder as taz_remind
             asyncio.create_task(taz_remind(
@@ -995,8 +1003,11 @@ async def sync_zoho_tasks():
         # `zoho_personal_task_id`; the others are only in the per-assignee map. Without this list those copies looked
         # like unknown Zoho tasks and were imported as new YesBoss tasks (duplicates, with no organisation).
         linked_copies: set[str] = set()
+        copy_to_task: dict = {}   # Zoho copy id -> YesBoss task id, so a change on ANY assignee's copy reaches the task
         for t in db.tasks.find({"zoho_task_ids": {"$type": "object"}}, {"zoho_task_ids": 1}):
-            linked_copies.update(str(v) for v in (t.get("zoho_task_ids") or {}).values())
+            for v in (t.get("zoho_task_ids") or {}).values():
+                linked_copies.add(str(v))
+                copy_to_task[str(v)] = t["_id"]
 
         users = list(db.zoho_tokens.find({"scope": {"$regex": "ZohoMail"}}))
         for token_doc in users:
@@ -1015,6 +1026,8 @@ async def sync_zoho_tasks():
             for zt in zoho_tasks:
                 zoho_id = zt.get("id")
                 existing = db.tasks.find_one({"zoho_personal_task_id": zoho_id})
+                if existing is None and str(zoho_id) in copy_to_task:
+                    existing = db.tasks.find_one({"_id": copy_to_task[str(zoho_id)]})   # another assignee's copy of a task
                 if existing:
                     updates = {}
                     zoho_status = zt.get("status", "")
@@ -1611,123 +1624,71 @@ async def send_weekly_idea_digest():
         logger.error(f"Weekly idea digest failed: {e}")
 
 
-def _cliq_nudge_text(task, thread) -> str:
-    title = (task or {}).get("title") or "your task"
-    status = thread.get("status")
-    if status == "blocked":
-        return f"Still blocked on *{title}*? Reply with what you need to unblock."
-    if status == "extension_requested":
-        return f"Following up on the extension for *{title}*. Reply with the new date or *started*."
-    return f"Quick check-in on *{title}*. Reply *started*, *blocked*, or *extension*."
+# A reminder that goes out under a person's own name is only sent in working hours (IST).
+PERSONAL_REMINDER_START_HOUR = 9
+PERSONAL_REMINDER_END_HOUR = 19
 
 
-async def check_cliq_followups(db):
-    """Send due Cliq follow-up nudges (guide §11). Never raises into the loop."""
+async def check_personal_reminders(db, now_utc: datetime | None = None):
+    """Remind assignees about a deadline from the ASSIGNER's own Cliq account (never the bot).
+
+    Only tasks whose assignment message was sent that way (`cliq_assigned_by`) are covered; everyone else keeps the
+    in-app / email / bot reminders from check_deadline_reminders. Each task gets at most one "due soon" (within 48h) and
+    one "overdue" reminder (within a week of the deadline), per assignee, and only between 9:00 and 19:00 IST. An assigner
+    can switch this off with the notification preference cliq.reminders_as_me. Never raises into the loop.
+    """
     if db is None:
         return
     try:
         from ..agents.task_interaction_agent import (
-            CLOSED_STATUSES,
-            STATUS_BLOCKED,
-            STATUS_EXTENSION,
-            STATUS_OVERDUE,
-            _load_task,
-            _persist_thread,
-            compute_next_followup,
-            escalate_risk_summary,
-            evaluate_criticality,
+            _assignee_emails,
+            _parse_due,
+            personal_reminders_cover,
+            send_reminder_as_assigner,
         )
-        from ..core.zoho.cliq import ZohoCliq, _cliq_allowed, _cliq_enabled
 
-        if not _cliq_enabled():
+        now = now_utc or datetime.utcnow()
+        ist_hour = now.replace(tzinfo=UTC).astimezone(ZoneInfo("Asia/Kolkata")).hour
+        if not (PERSONAL_REMINDER_START_HOUR <= ist_hour < PERSONAL_REMINDER_END_HOUR):
             return
 
-        now = datetime.utcnow()
-        threads = list(
-            db.task_followups.find({
-                "next_followup_at": {"$lte": now},
-                "status": {"$nin": list(CLOSED_STATUSES)},
-            }).limit(200)
-        )
-        cliq = ZohoCliq(db)
         sent = 0
-
-        for thread in threads:
+        tasks = list(db.tasks.find({
+            "cliq_assigned_by": {"$exists": True},
+            "status": {"$nin": ["completed", "approved"]},
+        }).limit(500))
+        for task in tasks:
             try:
-                email = thread.get("assignee_email", "")
-                if not email:
+                if not personal_reminders_cover(db, task):
                     continue
-                if not _cliq_allowed(email):
-                    logger.info("cliq allowlist: skipping follow-up for %s", email)
+                due = _parse_due(task.get("due_date"))
+                if due is None:
                     continue
-                task = _load_task(db, thread.get("task_id", ""))
-                res = await cliq.send_dm(
-                    email,
-                    _cliq_nudge_text(task, thread),
-                    org_id=thread.get("org_id", ""),
-                )
-                if res is not None:
-                    thread["nudge_count"] = int(thread.get("nudge_count") or 0) + 1
-                    thread["last_send_error"] = ""
-                    sent += 1
-                else:
-                    thread["last_send_error"] = "send_failed"
-                thread["last_nudge_at"] = now
+                if due.tzinfo is not None:
+                    due = due.astimezone(UTC).replace(tzinfo=None)
 
-                due_dt = None
-                if task and task.get("due_date"):
-                    try:
-                        due_dt = datetime.fromisoformat(
-                            str(task["due_date"]).strip().replace("Z", "").replace("+00:00", "")
-                        )
-                    except Exception:
-                        due_dt = None
-                overdue = bool(due_dt and due_dt < now)
+                kind = flag = ""
+                if due < now:
+                    if now - due <= timedelta(days=7) and not task.get("personal_reminded_overdue"):
+                        kind, flag = "overdue", "personal_reminded_overdue"
+                elif due - now <= timedelta(hours=48) and not task.get("personal_reminded_due_soon"):
+                    assigned_at = task.get("cliq_assigned_at")
+                    just_assigned = isinstance(assigned_at, datetime) and now - assigned_at < timedelta(hours=12)
+                    if not just_assigned:   # the assignment message was only just sent, a reminder on top of it is noise
+                        kind, flag = "due_soon", "personal_reminded_due_soon"
+                if not kind:
+                    continue
 
-                if overdue and thread.get("status") not in (STATUS_BLOCKED, STATUS_EXTENSION):
-                    thread["status"] = STATUS_OVERDUE
-                    if task and task.get("_id") is not None:
-                        level = 1
-                        days = _days_overdue(task.get("due_date")) or 0
-                        if days >= 7:
-                            level = 3
-                        elif days >= 3:
-                            level = 2
-                        try:
-                            db.tasks.update_one(
-                                {"_id": task["_id"]},
-                                {"$max": {"escalation_level": level},
-                                 "$set": {"last_cliq_nudge_at": now}},
-                            )
-                        except Exception as e:
-                            logger.debug("cliq escalation bump failed: %s", e)
-
-                crit = evaluate_criticality(task, thread)
-                thread["criticality"] = crit["criticality"]
-                thread["risk_score"] = crit["risk_score"]
-                thread["risk_notes"] = crit["risk_notes"]
-                thread["next_followup_at"] = compute_next_followup(
-                    crit["criticality"],
-                    thread.get("status", ""),
-                    (task or {}).get("due_date"),
-                    int(thread.get("nudge_count") or 0),
-                    now,
-                )
-                thread["updated_at"] = now
-                _persist_thread(db, thread)
-
-                no_reply = not thread.get("last_reply_at")
-                if crit["criticality"] in ("high", "critical") or (
-                    overdue and int(thread.get("nudge_count") or 0) >= 2 and no_reply
-                ):
-                    await escalate_risk_summary(db, thread)
+                for email in _assignee_emails(task):
+                    if await send_reminder_as_assigner(db, task, email, kind):
+                        sent += 1
+                db.tasks.update_one({"_id": task["_id"]}, {"$set": {flag: True}})
             except Exception as e:
-                logger.warning("cliq follow-up thread failed: %s", e)
-
-        if threads:
-            logger.info("Cliq follow-ups: %s due, %s nudged", len(threads), sent)
+                logger.warning("personal reminder failed for task %s: %s", task.get("_id"), e)
+        if sent:
+            logger.info("Personal Cliq reminders sent: %s", sent)
     except Exception as e:
-        logger.error("Cliq follow-up check failed: %s", e)
+        logger.error("Personal reminder check failed: %s", e)
 
 
 async def scheduler_loop():
@@ -1762,6 +1723,7 @@ async def scheduler_loop():
                     pass
                 if db is not None:
                     await check_goal_deadlines(db)
+                    await check_personal_reminders(db)
                     try:
                         from .journal_intel import run_journal_jobs
                         _now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
@@ -1801,14 +1763,6 @@ async def scheduler_loop():
                 await sync_google_calendar()
 
             await check_meeting_reminders()
-
-            try:
-                from ..core.database import get_database as _get_db
-                cliq_db = _get_db()
-                if cliq_db is not None:
-                    await check_cliq_followups(cliq_db)
-            except Exception as e:
-                logger.error("Cliq follow-up tick failed: %s", e)
 
             deadline_counter += 1
             google_sync_counter += 1

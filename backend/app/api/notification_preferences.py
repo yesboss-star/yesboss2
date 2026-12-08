@@ -48,7 +48,7 @@ DEFAULT_PREFERENCES = {
         "task_comment": True,
         "task_due_changed": True,
         "task_escalation": True,
-        "cliq_followup": True,
+        "reminders_as_me": True,
         "weekly_digest": False,
         "alert": True,
     },

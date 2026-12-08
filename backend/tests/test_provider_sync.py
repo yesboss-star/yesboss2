@@ -105,8 +105,8 @@ async def test_the_cliq_assignment_message_carries_the_connect_hint_only_when_ne
         def __init__(self, db):
             pass
 
-        async def send_card(self, email, title, prompt, task_id="", org_id=""):
-            sent.append((email, prompt))
+        async def send_dm(self, email, text, buttons=None, org_id=""):
+            sent.append((email, text))
             return {"chat_id": "c"}
 
     monkeypatch.setattr(cliq, "ZohoCliq", FakeCliq)
@@ -115,8 +115,8 @@ async def test_the_cliq_assignment_message_carries_the_connect_hint_only_when_ne
         task = {"_id": ObjectId(), "organization_id": world.org, "title": "Write the plan", "due_date": "2026-12-09", "assignee_id": [email]}
         await on_task_assigned(world.db, task, email)
     prompts = dict(sent)
-    assert "connect your account" not in prompts[EMP] and "Due: 2026-12-09" in prompts[EMP]
-    assert "connect your account" in prompts[MGR] and "Due: 2026-12-09" in prompts[MGR]
+    assert "connect your account" not in prompts[EMP] and "Due: 9 Dec 2026" in prompts[EMP]
+    assert "connect your account" in prompts[MGR] and "Due: 9 Dec 2026" in prompts[MGR]
 
 
 # ============================================================================================ the Zoho group that could never be created

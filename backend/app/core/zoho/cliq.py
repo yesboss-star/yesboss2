@@ -5,8 +5,11 @@ Mirrors the TAZ pattern (core/zoho/taz.py): never raises to callers, logs +
 returns None on any misconfiguration or API failure so existing task/scheduler
 flows keep working.
 
-send_dm stub (logs when BOT_ID empty, real POST when set), send_card button
-wrapper, HMAC webhook signature verify.
+send_dm stub (logs when BOT_ID empty, real POST when set), send_as_user (a message from a person's own account),
+HMAC webhook signature verify.
+
+The bot is the system voice: notifications, digests, escalations and the Capture inbox. A task assignment or reminder
+from a person goes through send_as_user instead; there are no buttons on bot messages any more.
 """
 
 import hashlib
@@ -298,38 +301,6 @@ class ZohoCliq:
         except Exception as e:
             logger.warning("cliq as-user send error: %s", e)
         return None
-
-    async def send_card(
-        self,
-        to_email: str,
-        title: str,
-        text: str,
-        task_id: str = "",
-        org_id: str = "",
-    ) -> dict[str, Any] | None:
-        """Assignment card with Started/Blocked/Extension buttons."""
-        function_name = getattr(settings, "ZOHO_CLIQ_BUTTON_FUNCTION", "") or ""
-        buttons = [
-            {
-                "label": "Started ✅",
-                "type": "+",
-                "action": {"type": "invoke.function", "data": {"name": function_name}},
-                "arguments": {"task_id": task_id, "action": "started"},
-            },
-            {
-                "label": "Blocked ⛔",
-                "type": "+",
-                "action": {"type": "invoke.function", "data": {"name": function_name}},
-                "arguments": {"task_id": task_id, "action": "blocked"},
-            },
-            {
-                "label": "Extension 📅",
-                "type": "+",
-                "action": {"type": "invoke.function", "data": {"name": function_name}},
-                "arguments": {"task_id": task_id, "action": "extension"},
-            },
-        ]
-        return await self.send_dm(to_email, f"*{title}*\n{text}", buttons=buttons, org_id=org_id)
 
     async def download_file(self, url: str, org_id: str = "") -> tuple[bytes, str] | None:
         """Download a Cliq attachment (e.g. a voice note). Never raises."""

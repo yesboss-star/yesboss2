@@ -1,17 +1,13 @@
-"""Task Interaction Agent — stateful per (task_id, assignee_email) thread.
+"""Task Interaction Agent: tells assignees about a task in Zoho Cliq.
 
-Phase 1 responsibilities (additive only):
-  * on_task_assigned — create the follow-up thread + send assignment card
-  * on_reply         — capture a 1-1 Cliq reply, classify it, update risk
-  * on_button        — handle Started / Blocked / Extension button taps
+  * on_task_assigned: the assignment message, from the ASSIGNER's own Cliq account (their Zoho connection) or, when that
+    is not possible, a plain YesBoss bot message that names who assigned it. No buttons, no follow-up thread.
+  * reminder helpers: deadline reminders sent from that same account (scheduled by core.scheduler.check_personal_reminders).
+  * on_reply / on_button / summarize_thread: kept only for follow-up threads and bot cards that existed before this
+    change, so replies and taps on those still work. New tasks do not create threads.
 
-Every Zoho Cliq send goes through ZohoCliq, which is a no-op (logs only) until
-ZOHO_CLIQ_BOT_ID is configured — so this is fully testable in stub mode and never
-raises into the task/scheduler flows.
-
-Criticality scoring, follow-up cadence and escalation follow the implementation
-guide (§9-§11). LLM augmentation is left pluggable (Phase 2) — rule scoring is
-authoritative in Phase 1.
+Every Zoho Cliq send goes through ZohoCliq, which is a no-op (logs only) until Cliq is enabled and never raises into the
+task/scheduler flows.
 """
 
 import asyncio
@@ -364,21 +360,6 @@ def _find_open_thread(db: Any, email: str) -> dict[str, Any] | None:
         return None
 
 
-def _upsert_thread(db: Any, thread: dict[str, Any]) -> None:
-    if db is None:
-        return
-    try:
-        existing = db.task_followups.find_one(_thread_key(thread))
-        if existing:
-            thread["_id"] = existing.get("_id")
-            db.task_followups.update_one({"_id": existing["_id"]}, {"$set": thread})
-        else:
-            res = db.task_followups.insert_one(dict(thread))
-            thread["_id"] = getattr(res, "inserted_id", None)
-    except Exception as e:
-        logger.warning("upsert thread failed: %s", e)
-
-
 def _persist_thread(db: Any, thread: dict[str, Any]) -> None:
     if db is None:
         return
@@ -401,23 +382,6 @@ def _load_task(db: Any, task_id: str) -> dict[str, Any] | None:
     except Exception as e:
         logger.debug("load task failed: %s", e)
         return None
-
-
-def _link_task_thread(db: Any, task_id: str, thread: dict[str, Any]) -> None:
-    if db is None or not task_id:
-        return
-    try:
-        oid = ObjectId(str(task_id)) if ObjectId.is_valid(str(task_id)) else task_id
-        db.tasks.update_one(
-            {"_id": oid},
-            {"$set": {
-                "cliq_thread_id": str(thread.get("_id") or ""),
-                "criticality": thread.get("criticality", "low"),
-                "last_cliq_nudge_at": thread.get("last_nudge_at"),
-            }},
-        )
-    except Exception as e:
-        logger.warning("link task thread failed: %s", e)
 
 
 # ── public API ──────────────────────────────────────────────────────────────
@@ -490,15 +454,21 @@ def assigned_by_you_text(task_doc: dict[str, Any], assigner_name: str, assignee_
     return "\n".join(lines)
 
 
-async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str]:
+def _task_link(task_id: str) -> str:
+    from ..core.config import settings
+
+    return f"{settings.FRONTEND_URL.rstrip('/')}/dashboard/task?task={task_id}" if task_id else ""
+
+
+async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str, str]:
     """Try to deliver the assignment message from the assigner's own Cliq account.
 
-    Returns (sent, assigner_name). `assigner_name` is filled whenever the assigner is known, so the bot fallback can
-    still say who assigned the task.
+    Returns (sent, assigner_name, assigner_email). The name and email are filled whenever the assigner is known, so the
+    bot fallback can still say who assigned the task.
     """
     sender_email, sender_name = _person(db, assigner or task_doc.get("created_by"))
     if not sender_email or sender_email == assignee_email:
-        return False, ""
+        return False, "", ""
     try:
         from ..core.zoho.cliq import ZohoCliq
 
@@ -506,18 +476,60 @@ async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: s
         res = await ZohoCliq(db).send_as_user(
             sender_email, assignee_email, assigned_by_you_text(task_doc, sender_name, assignee_name)
         )
-        return res is not None, sender_name
+        return res is not None, sender_name, sender_email
     except Exception as e:
         logger.warning("cliq as-assigner send failed: %s", e)
-        return False, sender_name
+        return False, sender_name, sender_email
+
+
+def _task_oid(task_id: str) -> Any:
+    return ObjectId(str(task_id)) if ObjectId.is_valid(str(task_id)) else task_id
+
+
+def _claim_notification(db: Any, task_id: str, email: str) -> bool:
+    """True the first time this person is told about this task; a repeat call for the same task and person is a no-op."""
+    if db is None or not task_id:
+        return True
+    try:
+        task = _load_task(db, task_id) or {}
+        if email in (task.get("cliq_notified") or []):
+            return False
+        db.tasks.update_one({"_id": _task_oid(task_id)}, {"$addToSet": {"cliq_notified": email}})
+    except Exception as e:
+        logger.debug("cliq notified-claim failed: %s", e)
+    return True
+
+
+def _record_personal_assignment(db: Any, task_id: str, sender_email: str) -> None:
+    """Remember who the assignment message came from; reminders for this task are sent from the same account."""
+    if db is None or not task_id:
+        return
+    try:
+        db.tasks.update_one(
+            {"_id": _task_oid(task_id)},
+            {"$set": {"cliq_assigned_by": sender_email, "cliq_assigned_at": _utcnow()}},
+        )
+    except Exception as e:
+        logger.warning("record personal assignment failed: %s", e)
+
+
+def _bot_assignment_text(task_doc: dict[str, Any], assigner_name: str) -> str:
+    lines = [f"📋 *New task:* {task_doc.get('title', '')}"]
+    if assigner_name:
+        lines.append(f"Assigned by: {assigner_name}")
+    lines.append(f"Due: {_due_text(task_doc)}")
+    link = _task_link(str(task_doc.get("_id") or task_doc.get("id") or ""))
+    if link:
+        lines.append(f"Open it in YesBoss: {link}")
+    return "\n".join(lines)
 
 
 async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any = None) -> str | None:
-    """Create (or reuse) the follow-up thread and tell the assignee.
+    """Tell the assignee about a new task, once per task and person.
 
     The message comes from the person who assigned the task (their own Cliq account) when they have connected Zoho;
-    otherwise it is the YesBoss bot's assignment card, which then names who assigned it. `assigner` is that person's
-    email or user id; it defaults to the task's creator.
+    otherwise it is a plain YesBoss bot message that names who assigned it. `assigner` is that person's email or user id;
+    it defaults to the task's creator. Returns "assigner", "bot", or None when nothing was sent.
     """
     email = normalize_email(assignee_email)
     if not email or "@" not in email:
@@ -525,95 +537,26 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
     task_id = str(task_doc.get("_id") or task_doc.get("id") or "")
     if not task_id:
         return None
-    org_id = str(task_doc.get("organization_id") or "")
+    if not _claim_notification(db, task_id, email):
+        return None
 
-    existing = _load_thread(db, task_id, email)
-    if existing:
-        return str(existing.get("_id") or "")
-
-    now = _utcnow()
-    seed = evaluate_criticality(task_doc, {"status": STATUS_ASSIGNED, "nudge_count": 0})
-    thread: dict[str, Any] = {
-        "task_id": task_id,
-        "org_id": org_id,
-        "assignee_email": email,
-        "assignee_uid": email,
-        "cliq_chat_id": "",
-        "cliq_bot_id": _bot_id(),
-        "cliq_message_ids": [],
-        "status": STATUS_ASSIGNED,
-        "criticality": seed["criticality"],
-        "risk_score": seed["risk_score"],
-        "risk_notes": "",
-        "messages": [],
-        "nudge_count": 0,
-        "last_reply_at": None,
-        "last_nudge_at": None,
-        "last_send_error": "",
-        "next_followup_at": now + timedelta(hours=4),
-        "summarized": False,
-        "escalated_at": None,
-        "created_at": now,
-        "updated_at": now,
-    }
-    _upsert_thread(db, thread)
-
-    title = task_doc.get("title", "")
     try:
+        from ..core.provider_sync import connect_hint
         from ..core.zoho.cliq import ZohoCliq
 
-        sent_as_assigner, assigner_name = await _send_as_assigner(db, task_doc, email, assigner)
-        res: dict[str, Any] | None = None
-        if sent_as_assigner:
-            res = {"chat_id": ""}   # delivered from the assigner's own account; no bot card on top of it
-        else:
-            due_note = str(task_doc.get("due_date") or "no deadline")[:10]
-            from ..core.provider_sync import connect_hint
-
-            by_line = f"Assigned by: {assigner_name}\n" if assigner_name else ""
-            prompt = (
-                f"{by_line}Due: {due_note}\n\n"
-                "Tap a button below or reply *started*, *blocked*, or *extension* to update me."
-                + connect_hint(db, email)   # for a person with no Zoho or Google connection: how to get the task into their To-Do
-            )
-            cliq = ZohoCliq(db)
-            res = await cliq.send_card(
-                email, f"📋 New task: {title}", prompt, task_id=task_id, org_id=org_id
-            )
-            if res is None:
-                # Fall back to a plain text DM if the button card is rejected.
-                res = await cliq.send_dm(email, f"📋 *New task:* {title}\n{prompt}", org_id=org_id)
-        if res is not None:
-            # send_dm returns a dict only on HTTP 2xx (None on skip/failure); a
-            # Cliq bot DM 200 body may carry no chat_id, so don't gate on it.
-            thread["cliq_chat_id"] = res.get("chat_id", "") or ""
-            thread["last_send_error"] = ""
-        else:
-            thread["last_send_error"] = "send_failed"
-        _persist_thread(db, thread)
+        sent, assigner_name, sender_email = await _send_as_assigner(db, task_doc, email, assigner)
+        if sent:
+            _record_personal_assignment(db, task_id, sender_email)
+            return "assigner"
+        text = _bot_assignment_text(task_doc, assigner_name) + connect_hint(db, email)   # no Zoho/Google yet: how to get the task into their To-Do
+        res = await ZohoCliq(db).send_dm(email, text, org_id=str(task_doc.get("organization_id") or ""))
+        return "bot" if res is not None else None
     except Exception as e:
         logger.warning("cliq assignment send failed: %s", e)
-        thread["last_send_error"] = f"exception: {e}"
-        _persist_thread(db, thread)
-
-    _notify_in_app(db, org_id, email, task_id, title, thread.get("last_send_error", ""))
-
-    _link_task_thread(db, task_id, thread)
-    logger.info("task_followup created task_id=%s assignee=%s criticality=%s", task_id, email, thread["criticality"])
-    return str(thread.get("_id") or "")
+        return None
 
 
-def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = None) -> None:
-    """Dispatch Cliq follow-up thread(s) for a task's assignees (fire-and-forget).
-
-    Call this immediately after a task is inserted (i.e. once ``_id`` is set) from
-    any creation path — AI executive chat, assistant delegation, goals, meetings,
-    bulk import, etc. It is a safe no-op when the task has no email assignee and it
-    never raises into the caller. Idempotent per (task_id, assignee_email).
-    """
-    if db is None or not task_doc:
-        return
-
+def _assignee_emails(task_doc: dict[str, Any]) -> list[str]:
     candidates: list[Any] = []
     aid = task_doc.get("assignee_id")
     if isinstance(aid, (list, tuple)):
@@ -626,16 +569,81 @@ def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = N
     elif isinstance(ae, str):
         candidates.append(ae)
 
-    seen: set[str] = set()
+    seen: list[str] = []
     for raw in candidates:
         email = normalize_email(str(raw or ""))
-        if not email or "@" not in email or email in seen:
-            continue
-        seen.add(email)
+        if email and "@" in email and email not in seen:
+            seen.append(email)
+    return seen
+
+
+def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = None) -> None:
+    """Tell a task's assignees about it in Cliq (fire-and-forget).
+
+    Call this immediately after a task is inserted (i.e. once ``_id`` is set) from
+    any creation path — AI executive chat, assistant delegation, goals, meetings,
+    bulk import, etc. It is a safe no-op when the task has no email assignee and it
+    never raises into the caller. Idempotent per (task_id, assignee_email).
+    """
+    if db is None or not task_doc:
+        return
+    for email in _assignee_emails(task_doc):
         try:
             asyncio.create_task(on_task_assigned(db, task_doc, email, assigner))
         except Exception as e:
             logger.warning("cliq assign dispatch failed for %s: %s", email, e)
+
+
+# ── reminders, sent from the assigner's own account ─────────────────────────
+
+
+def reminder_text(task_doc: dict[str, Any], assignee_name: str, kind: str) -> str:
+    """kind: "due_soon" | "overdue". Short and plain; it arrives as a normal message from the assigner."""
+    first = (assignee_name or "").split(" ")[0]
+    title = task_doc.get("title", "")
+    due = _due_text(task_doc)
+    if kind == "overdue":
+        head = f"the task *{title}* is overdue (the deadline was {due})."
+    else:
+        head = f"the task *{title}* is due soon (deadline: {due})."
+    lines = [f"Hi{(' ' + first) if first else ''}, a reminder that {head}"]
+    link = _task_link(str(task_doc.get("_id") or task_doc.get("id") or ""))
+    if link:
+        lines.append(f"Update its status in YesBoss or Zoho To-Do: {link}")
+    return "\n".join(lines)
+
+
+def reminders_as_assigner_enabled(db: Any, assigner_email: str, org_id: str) -> bool:
+    """Each assigner can switch reminders-from-my-account off (notification preference cliq.reminders_as_me); on by default."""
+    try:
+        user = db.users.find_one({"email": assigner_email}) or {}
+        uid = user.get("uid") or user.get("user_id") or assigner_email
+        prefs = db["notification_preferences"].find_one({"user_id": uid, "organization_id": org_id}) or {}
+        return (prefs.get("cliq") or {}).get("reminders_as_me", True) is not False
+    except Exception:
+        return True
+
+
+def personal_reminders_cover(db: Any, task_doc: dict[str, Any]) -> bool:
+    """True when this task's deadline reminders go out from the assigner's account, so the bot must not repeat them."""
+    sender = normalize_email(str(task_doc.get("cliq_assigned_by") or ""))
+    return bool(sender) and reminders_as_assigner_enabled(db, sender, str(task_doc.get("organization_id") or ""))
+
+
+async def send_reminder_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, kind: str) -> bool:
+    sender = normalize_email(str(task_doc.get("cliq_assigned_by") or ""))
+    email = normalize_email(assignee_email)
+    if not sender or not email or sender == email:
+        return False
+    try:
+        from ..core.zoho.cliq import ZohoCliq
+
+        _, assignee_name = _person(db, email)
+        res = await ZohoCliq(db).send_as_user(sender, email, reminder_text(task_doc, assignee_name, kind))
+        return res is not None
+    except Exception as e:
+        logger.warning("cliq reminder as assigner failed: %s", e)
+        return False
 
 
 async def on_reply(
@@ -852,43 +860,11 @@ async def summarize_thread(db: Any, thread_id: str) -> dict[str, Any]:
 # ── internal helpers ────────────────────────────────────────────────────────
 
 
-def _bot_id() -> str:
-    try:
-        from ..core.config import settings
-
-        return getattr(settings, "ZOHO_CLIQ_BOT_ID", "") or ""
-    except Exception:
-        return ""
-
-
 def _fmt(dt: datetime) -> str:
     try:
         return dt.strftime("%Y-%m-%d %H:%M")
     except Exception:
         return ""
-
-
-def _notify_in_app(db: Any, org_id: str, user_id: str, task_id: str, title: str, error: str = "") -> None:
-    """In-app-only signal so Cliq follow-up activity is visible even when a DM is
-    skipped (e.g. bot not yet org-approved). No email/push side effects."""
-    if db is None:
-        return
-    try:
-        message = f"Cliq follow-up started for '{title}'"
-        if error:
-            message += f" — Cliq DM not delivered ({error})"
-        db.notifications.insert_one({
-            "type": "cliq_followup",
-            "title": "Cliq follow-up started",
-            "message": message,
-            "user_id": user_id,
-            "organization_id": org_id,
-            "link": f"/tasks/{task_id}",
-            "read": False,
-            "created_at": _utcnow(),
-        })
-    except Exception as e:
-        logger.warning("cliq in-app notify failed: %s", e)
 
 
 async def _send_dm(db: Any, thread: dict[str, Any], text: str) -> None:
