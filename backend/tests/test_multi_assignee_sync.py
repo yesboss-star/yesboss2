@@ -173,3 +173,29 @@ async def test_list_personal_tasks_asks_zoho_for_closed_tasks_too(monkeypatch):
     got = await zoho.ZohoMailTasks(None).list_personal_tasks("tok", since="2000-01-01T00:00:00+05:30")
     assert [t["id"] for t in got] == ["o1", "c1"]
     assert any("status=closed" in u for u in calls) and any("status=closed" not in u for u in calls)
+
+
+async def test_an_open_zoho_todo_leaves_a_pending_task_pending(pull):
+    w = pull
+    oid = add_task(w, [w.emp], status="pending", zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1"})
+    # Zoho reports every open to-do, touched or not, as "In Progress"
+    w.seen.append({"id": "z1", "title": "Shared work", "status": "In Progress", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.find_one({"_id": oid})["status"] == "pending"
+
+
+async def test_an_open_zoho_todo_does_not_change_a_task_marked_blocked_in_yesboss(pull):
+    w = pull
+    oid = add_task(w, [w.emp], status="blocked", zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1"})
+    w.seen.append({"id": "z1", "title": "Shared work", "status": "In Progress", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    assert w.db.tasks.find_one({"_id": oid})["status"] == "blocked"
+
+
+async def test_a_title_changed_in_zoho_still_reaches_the_task(pull):
+    w = pull
+    oid = add_task(w, [w.emp], zoho_personal_task_id="z1", zoho_task_ids={w.emp: "z1"})
+    w.seen.append({"id": "z1", "title": "Renamed in Zoho", "status": "In Progress", "dueDate": ""})
+    await scheduler.sync_zoho_tasks()
+    task = w.db.tasks.find_one({"_id": oid})
+    assert task["title"] == "Renamed in Zoho" and task["status"] == "pending"

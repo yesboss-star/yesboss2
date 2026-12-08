@@ -164,3 +164,30 @@ def test_only_one_scheduler_holds_the_lease(offline_db, monkeypatch):
     assert sched.acquire_scheduler_lease(db, later) is True
     monkeypatch.setattr(sched, "_SCHEDULER_ID", "worker-a")
     assert sched.acquire_scheduler_lease(db, later + timedelta(seconds=1)) is False
+
+
+def test_stale_old_code_cannot_take_the_current_lease(offline_db, monkeypatch):
+    """Old code competes for the legacy "scheduler" lease. Once that one is parked far in the future it can never
+    lead again, and the current code's own lease is independent of it."""
+    from datetime import datetime, timedelta
+
+    db = offline_db.db
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    # an old-code process holds the legacy lease
+    db.scheduler_locks.insert_one({"_id": "scheduler", "owner": "old-laptop", "expires_at": now + timedelta(minutes=10)})
+
+    # current code is not blocked by it
+    monkeypatch.setattr(sched, "_SCHEDULER_ID", "container-worker")
+    assert sched.acquire_scheduler_lease(db, now) is True
+    assert db.scheduler_locks.find_one({"_id": sched.SCHEDULER_LEASE_KEY})["owner"] == "container-worker"
+
+    # parking the legacy lease: the old process (same query the old code runs) can no longer get it, even once its
+    # own lease would have lapsed
+    db.scheduler_locks.update_one(
+        {"_id": "scheduler"}, {"$set": {"owner": "retired", "expires_at": now + timedelta(days=3650)}}
+    )
+    later = now + timedelta(hours=5)
+    old_match = db.scheduler_locks.find_one(
+        {"_id": "scheduler", "$or": [{"owner": "old-laptop"}, {"expires_at": {"$lt": later}}]}
+    )
+    assert old_match is None

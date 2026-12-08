@@ -20,6 +20,12 @@ _scheduler_stop = threading.Event()
 # Cliq DM is sent once per worker.
 _SCHEDULER_ID = uuid.uuid4().hex
 LEADER_LEASE_SECONDS = CHECK_INTERVAL * 3
+# The lease document's _id. Every process that shares this Mongo database competes for the SAME lease, so a stale
+# copy of the backend running older code (an old laptop, a forgotten container) can win it and run the old jobs while
+# the real deployment sits idle. Bumping this key moves the real deployment to a fresh lease; the old key can then be
+# parked (owner "retired", expiry years ahead) so old code can no longer become leader.
+SCHEDULER_LEASE_KEY = "scheduler-v2"
+LEGACY_SCHEDULER_LEASE_KEY = "scheduler"
 
 
 def acquire_scheduler_lease(db, now: datetime | None = None) -> bool:
@@ -29,7 +35,7 @@ def acquire_scheduler_lease(db, now: datetime | None = None) -> bool:
     now = now or datetime.utcnow()
     try:
         db.scheduler_locks.find_one_and_update(
-            {"_id": "scheduler", "$or": [{"owner": _SCHEDULER_ID}, {"expires_at": {"$lt": now}}]},
+            {"_id": SCHEDULER_LEASE_KEY, "$or": [{"owner": _SCHEDULER_ID}, {"expires_at": {"$lt": now}}]},
             {"$set": {"owner": _SCHEDULER_ID, "renewed_at": now,
                       "expires_at": now + timedelta(seconds=LEADER_LEASE_SECONDS)}},
             upsert=True,
@@ -1033,12 +1039,12 @@ async def sync_zoho_tasks():
                     zoho_status = zt.get("status", "")
                     mapped = ZohoMailTasks.map_zoho_status(zoho_status)
                     current = existing.get("status")
-                    # Zoho only knows "open" (reported as In Progress) and "closed" (Completed). A closed copy completes the
-                    # task, but an open copy never reopens one that is already finished: with several assignees the others'
-                    # copies stay open, and they would otherwise flip the task back every time they are read.
-                    finished = current in ("completed", "approved")
-                    if mapped != current and not finished:
-                        updates["status"] = mapped
+                    # Zoho only knows "open" (its API reports every open to-do as In Progress, even one nobody has touched)
+                    # and "closed" (Completed). So only a CLOSED copy says anything about the task: it completes it. An open
+                    # copy leaves the status alone: it must not turn a pending task into in_progress, and it must not
+                    # reopen a finished one (with several assignees the others' copies stay open).
+                    if mapped == "completed" and current not in ("completed", "approved"):
+                        updates["status"] = "completed"
                     new_title = zt.get("title", "")
                     if new_title and new_title != existing.get("title"):
                         updates["title"] = new_title
