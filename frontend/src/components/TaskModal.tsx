@@ -8,6 +8,16 @@ import { useOrganizationStore } from "@/stores/organizationStore";
 import { useAuth } from "@/contexts/AuthContext";
 import { X, Loader2, Sparkles, Calendar, Users, Flag, CheckSquare, ChevronDown, Check, Clock, AlertTriangle, Zap, ArrowLeft, Info } from "lucide-react";
 
+const LABEL = "mb-1.5 block text-xs font-extrabold uppercase tracking-wider text-text-muted";
+const FIELD = "w-full rounded-xl border-2 border-outline bg-surface-light px-3.5 py-2.5 text-sm outline-none transition-shadow focus:shadow-[0_0_0_3px_var(--highlight)]";
+const PRIORITIES = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "urgent", label: "Urgent" },
+];
+const DEFAULT_DEPARTMENTS = ["Engineering", "Marketing", "Sales", "Operations", "Finance", "Human Resources", "Product", "Design", "Customer Support", "R&D", "Supply Chain", "Legal"];
+
 function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, onChange }: {
   label: string;
   valueIds: string[];
@@ -45,11 +55,11 @@ function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, o
 
   return (
     <div ref={ref} className="relative">
-      <label className="block text-sm font-medium mb-2"><Users className="w-4 h-4 inline mr-1" />{label}</label>
+      <label className={LABEL}><Users className="mr-1 inline h-3.5 w-3.5" />{label}</label>
       {valueIds.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2">
           {valueIds.map((id, i) => (
-            <span key={id} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-primary/10 text-primary text-xs">
+            <span key={id} className="inline-flex items-center gap-1 rounded-full border-2 border-outline bg-surface-light px-2.5 py-0.5 text-xs font-bold">
               {valueNames[i] || id}
               <button type="button" onClick={() => onChange(valueIds.filter((_, j) => j !== i), valueNames.filter((_, j) => j !== i))} className="cursor-pointer hover:text-primary-light">
                 <X className="w-3 h-3" />
@@ -65,12 +75,12 @@ function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, o
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
           placeholder="Type name to search..."
-          className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm pr-10"
+          className={`${FIELD} pr-10`}
         />
         <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
       </div>
       {open && (
-        <div className="absolute z-50 mt-1 w-full bg-background border border-border rounded-xl shadow-2xl max-h-48 overflow-y-auto">
+        <div className="task-pop absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-2xl border-[2.5px] border-outline bg-background shadow-[4px_4px_0_var(--shadow-hard)]">
           {filtered.length > 0 ? (
             filtered.slice(0, 8).map((m) => {
               const selected = valueIds.includes(m.email);
@@ -138,6 +148,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
   }, [isOpen, goalId]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [showMore, setShowMore] = useState(!!goalId);
 
   const [suggestions, setSuggestions] = useState<any>(null);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
@@ -262,159 +273,189 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
   };
 
   const userEmail = (user as any)?.email || "";
+  // quick department picks: the ones people in this organisation already belong to (or common ones), typing any other still works
+  const orgDepartments = Array.from(new Set(members.map((m) => (m.department || "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const quickDepartments = (orgDepartments.length > 0 ? orgDepartments : DEFAULT_DEPARTMENTS).slice(0, 8);
+  const hasSuggestions = suggestionsLoading || (suggestions && suggestions.suggestions?.length > 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-2xl mx-4 bg-background rounded-2xl border border-border shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between p-6 border-b border-border">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
-              <CheckSquare className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold">Create New Task</h2>
-              <p className="text-sm text-text-muted">Assign tasks across your organization</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {onBack && (
-              <button type="button" onClick={onBack} className="p-2 rounded-lg hover:bg-surface transition-colors cursor-pointer">
-                <ArrowLeft className="w-5 h-5 text-text-muted" />
-              </button>
-            )}
-            <button onClick={onClose} className="p-2 rounded-lg hover:bg-surface transition-colors cursor-pointer">
-              <X className="w-5 h-5 text-text-muted" />
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={handleSubmit} className="flex">
-          <div className="flex-1 p-6 space-y-5 max-h-[70vh] overflow-y-auto">
-            {error && (
-              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">{error}</div>
-            )}
-
-            <div>
-              <label className="block text-sm font-medium mb-2">Task Title <span className="text-red-400">*</span></label>
-              <input type="text" value={formData.title} onChange={(e) => handleTitleChange(e.target.value)} placeholder="e.g., Design new landing page" className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-2">Description</label>
-              <textarea value={formData.description} onChange={(e) => handleDescriptionChange(e.target.value)} placeholder="Describe the task details, acceptance criteria, etc..." rows={3} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm resize-none" />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-2"><Flag className="w-4 h-4 inline mr-1" />Department</label>
-              <div className="relative">
-                <input type="text" value={formData.department} onChange={(e) => handleDepartmentChange(e.target.value)} placeholder="e.g., Engineering, Marketing..." list="dept-list" className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-                <datalist id="dept-list">
-                  {["Engineering", "Marketing", "Sales", "Operations", "Finance", "Human Resources", "Product", "Design", "Customer Support", "R&D", "Supply Chain", "Legal"].map((d) => <option key={d} value={d} />)}
-                </datalist>
+    <div className="fixed inset-0 z-50 grid place-items-start justify-center overflow-y-auto p-4 sm:p-6">
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+      <div className={`task-sheet relative my-auto w-full overflow-visible rounded-3xl border-[2.5px] border-outline bg-surface shadow-[6px_6px_0_var(--shadow-hard)] ${hasSuggestions ? "max-w-[52rem]" : "max-w-[34rem]"}`}>
+        <form onSubmit={handleSubmit} className="flex flex-col md:flex-row">
+          <div className="min-w-0 flex-1 space-y-4 p-5 sm:p-6">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-text-muted">New task</span>
+              <div className="flex items-center gap-1.5">
+                {onBack && (
+                  <button type="button" onClick={onBack} aria-label="Back" className="grid h-9 w-9 cursor-pointer place-items-center rounded-full border-2 border-outline transition-transform hover:-rotate-6">
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                )}
+                <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 cursor-pointer place-items-center rounded-full border-2 border-outline transition-transform hover:rotate-90">
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            {error && <div className="rounded-xl border-2 border-outline bg-rose-500/10 p-3 text-sm text-rose-400">{error}</div>}
+
+            <input
+              type="text"
+              autoFocus
+              aria-label="Task title"
+              value={formData.title}
+              onChange={(e) => handleTitleChange(e.target.value)}
+              placeholder="What needs to be done?"
+              className="w-full border-0 border-b-[2.5px] border-outline bg-transparent px-0.5 py-2 text-xl font-extrabold outline-none placeholder:font-bold placeholder:text-text-muted"
+            />
+
+            <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
               <div>
-                <label className="block text-sm font-medium mb-2"><Flag className="w-4 h-4 inline mr-1" />Priority</label>
-                <select value={formData.priority} onChange={(e) => setFormData({ ...formData, priority: e.target.value })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm appearance-none cursor-pointer">
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
-                </select>
+                <span className={LABEL}>Priority</span>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Priority">
+                  {PRIORITIES.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-pressed={formData.priority === p.id}
+                      onClick={() => setFormData({ ...formData, priority: p.id })}
+                      className={`cursor-pointer rounded-full border-2 border-outline px-3.5 py-1 text-sm font-bold transition-transform hover:-translate-y-0.5 ${formData.priority === p.id ? "bg-highlight text-on-highlight" : "bg-surface text-foreground"}`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium mb-2"><Calendar className="w-4 h-4 inline mr-1" />Deadline</label>
-                <div className="flex gap-2">
-                  <input type="date" value={formData.due_date} onChange={(e) => setFormData({ ...formData, due_date: e.target.value })} className="flex-1 px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-                  {deadlineLoading && <Loader2 className="w-5 h-5 animate-spin text-primary mt-3" />}
+              <div className="min-w-[10rem] flex-1">
+                <label className={LABEL} htmlFor="task-deadline"><Calendar className="mr-1 inline h-3.5 w-3.5" />Deadline</label>
+                <div className="flex items-center gap-2">
+                  <input id="task-deadline" type="date" value={formData.due_date} onChange={(e) => setFormData({ ...formData, due_date: e.target.value })} className={FIELD} />
+                  {deadlineLoading && <Loader2 className="h-5 w-5 flex-shrink-0 animate-spin text-primary" />}
                   {deadlineSuggestion && !deadlineLoading && (
                     <button
                       type="button"
                       onClick={() => setFormData((prev) => ({ ...prev, due_date: deadlineSuggestion.suggested_date }))}
-                      className="px-2 py-1 rounded-lg bg-accent/10 text-accent text-xs hover:bg-accent/20 transition-colors flex items-center gap-1 cursor-pointer"
+                      className="inline-flex flex-shrink-0 cursor-pointer items-center gap-1 rounded-full border-2 border-outline bg-[#FFD93D] px-2.5 py-1 text-xs font-extrabold text-[#111]"
                       title={`Suggested: ${deadlineSuggestion.suggested_text} (~${deadlineSuggestion.estimated_hours}h)`}
                     >
-                      <Zap className="w-3 h-3" /> Auto-fill
+                      <Zap className="h-3 w-3" /> Auto-fill
                     </button>
                   )}
                 </div>
                 {deadlineSuggestion && !deadlineLoading && (
-                  <p className="text-xs text-text-muted mt-1">
-                    <Clock className="w-3 h-3 inline mr-1" />~{deadlineSuggestion.estimated_hours}h ({deadlineSuggestion.complexity}) &rarr; {deadlineSuggestion.suggested_text}
+                  <p className="mt-1 text-xs text-text-muted">
+                    <Clock className="mr-1 inline h-3 w-3" />~{deadlineSuggestion.estimated_hours}h ({deadlineSuggestion.complexity}) &rarr; {deadlineSuggestion.suggested_text}
                   </p>
                 )}
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-2"><CheckSquare className="w-4 h-4 inline mr-1" />Related Goal (optional)</label>
-              <select value={formData.goal_id} onChange={(e) => setFormData({ ...formData, goal_id: e.target.value })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm appearance-none cursor-pointer">
-                <option value="">No goal linked</option>
-                {goals.filter((g) => g.status === "active").map((goal) => (
-                  <option key={goal.id} value={goal.id}>{goal.title}</option>
+              <label className={LABEL} htmlFor="task-dept"><Flag className="mr-1 inline h-3.5 w-3.5" />Department</label>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {quickDepartments.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={formData.department === d}
+                    onClick={() => handleDepartmentChange(formData.department === d ? "" : d)}
+                    className={`cursor-pointer rounded-full border-2 border-outline px-3 py-0.5 text-[13px] font-bold transition-transform hover:-translate-y-0.5 ${formData.department === d ? "bg-highlight text-on-highlight" : "bg-surface text-foreground"}`}
+                  >
+                    {d}
+                  </button>
                 ))}
-              </select>
+              </div>
+              <input id="task-dept" type="text" value={formData.department} onChange={(e) => handleDepartmentChange(e.target.value)} placeholder="or type another department" list="dept-list" className={FIELD} />
+              <datalist id="dept-list">
+                {DEFAULT_DEPARTMENTS.map((d) => <option key={d} value={d} />)}
+              </datalist>
             </div>
 
-            <PersonMultiSelect
-              label="Assign to"
-              valueIds={formData.assignee_id}
-              valueNames={formData.assignee_name}
-              members={members}
-              filterDept={formData.department || null}
-              onChange={(ids, names) => setFormData({ ...formData, assignee_id: ids, assignee_name: names })}
-            />
-            {formData.assignee_id.length === 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFormData({ ...formData, assignee_id: [userEmail], assignee_name: ["Myself"] });
-                }}
-                className="text-xs text-primary hover:text-primary-light transition-colors"
-              >
-                Assign to myself
-              </button>
-            )}
-            {formData.assignee_id.length > 0 && (
-              <p className="text-[11px] text-text-muted flex items-start gap-1.5 mt-1">
-                <Info className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                The assigned person will also see this task in their Zoho Mail To-Do once they connect Zoho (Settings &rarr; Integrations).
-              </p>
-            )}
+            <div>
+              <PersonMultiSelect
+                label="Assign to"
+                valueIds={formData.assignee_id}
+                valueNames={formData.assignee_name}
+                members={members}
+                filterDept={formData.department || null}
+                onChange={(ids, names) => setFormData({ ...formData, assignee_id: ids, assignee_name: names })}
+              />
+              {formData.assignee_id.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormData({ ...formData, assignee_id: [userEmail], assignee_name: ["Myself"] });
+                  }}
+                  className="mt-1.5 cursor-pointer text-xs font-extrabold text-accent"
+                >
+                  Assign to myself
+                </button>
+              )}
+              {formData.assignee_id.length > 0 && (
+                <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-text-muted">
+                  <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+                  The assigned person will also see this task in their Zoho Mail To-Do once they connect Zoho (Settings &rarr; Integrations).
+                </p>
+              )}
+            </div>
 
             {Object.entries(workloadWarnings).map(([email, w]: [string, any]) => (
               w.is_overloaded ? (
-                <div key={email} className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                <div key={email} className="flex items-start gap-2 rounded-xl border-2 border-outline bg-amber-500/10 p-3 text-xs text-amber-400">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
                   <span>{w.warning}</span>
                 </div>
               ) : null
             ))}
 
-            <div className="flex gap-3 pt-2">
-              <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl glass hover:bg-surface-light text-foreground font-medium transition-all cursor-pointer">Cancel</button>
-              <button type="submit" disabled={submitting || loading} className="flex-1 py-3 rounded-xl bg-accent hover:bg-accent-hover text-white font-medium transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2">
-                {submitting ? <><Loader2 className="w-4 h-4 animate-spin" /> Creating...</> : <><Sparkles className="w-4 h-4" /> Create Task</>}
+            <button type="button" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-extrabold text-accent">
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showMore ? "rotate-180" : ""}`} strokeWidth={3} />
+              {showMore ? "Fewer details" : "More details: description, related goal"}
+            </button>
+            {showMore && (
+              <div className="task-rise space-y-4">
+                <div>
+                  <label className={LABEL} htmlFor="task-desc">Description</label>
+                  <textarea id="task-desc" value={formData.description} onChange={(e) => handleDescriptionChange(e.target.value)} placeholder="Describe the task details, acceptance criteria, etc..." rows={2} className={`${FIELD} resize-none`} />
+                </div>
+                <div>
+                  <label className={LABEL} htmlFor="task-goal"><CheckSquare className="mr-1 inline h-3.5 w-3.5" />Related goal (optional)</label>
+                  <select id="task-goal" value={formData.goal_id} onChange={(e) => setFormData({ ...formData, goal_id: e.target.value })} className={`${FIELD} cursor-pointer appearance-none`}>
+                    <option value="">No goal linked</option>
+                    {goals.filter((g) => g.status === "active").map((goal) => (
+                      <option key={goal.id} value={goal.id}>{goal.title}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-1">
+              <button type="button" onClick={onClose} className="cursor-pointer rounded-full border-[2.5px] border-outline bg-surface px-5 py-2.5 text-sm font-bold transition-transform hover:-translate-y-px">Cancel</button>
+              <button
+                type="submit"
+                disabled={submitting || loading || !formData.title.trim()}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border-[2.5px] border-outline bg-accent px-5 py-2.5 text-sm font-bold text-white shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submitting ? <><Loader2 className="h-4 w-4 animate-spin" /> Creating...</> : <><Sparkles className="h-4 w-4" /> Create task</>}
               </button>
             </div>
           </div>
 
           {suggestionsLoading && (
-            <div className="w-72 p-4 border-l border-border flex items-center justify-center">
-              <Loader2 className="w-5 h-5 animate-spin text-primary" />
+            <div className="flex w-full items-center justify-center border-t-2 border-outline p-4 md:w-72 md:border-l-2 md:border-t-0">
+              <Loader2 className="h-5 w-5 animate-spin text-primary" />
             </div>
           )}
           {suggestions && !suggestionsLoading && suggestions.suggestions?.length > 0 && (
-            <div className="w-72 p-4 border-l border-border max-h-[70vh] overflow-y-auto">
-              <div className="flex items-center gap-2 mb-3">
-                <Zap className="w-4 h-4 text-accent" />
+            <div className="max-h-[70vh] w-full overflow-y-auto border-t-2 border-outline p-4 md:w-72 md:border-l-2 md:border-t-0">
+              <div className="mb-3 flex items-center gap-2">
+                <Zap className="h-4 w-4 text-accent" />
                 <h3 className="text-sm font-semibold">AI Suggestions</h3>
               </div>
               {suggestions.analysis && (
-                <p className="text-[10px] text-text-muted mb-3">
+                <p className="mb-3 text-[10px] text-text-muted">
                   Category: {suggestions.analysis.work_category} &middot; Complexity: {suggestions.analysis.complexity_level}
                 </p>
               )}
@@ -430,10 +471,10 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
                         assignee_name: [members.find((m) => m.email === s.email)?.full_name || s.email],
                       }));
                     }}
-                    className="w-full text-left p-3 rounded-xl bg-surface hover:bg-surface-light border border-border transition-all cursor-pointer"
+                    className="w-full cursor-pointer rounded-xl border-2 border-outline bg-surface p-3 text-left transition-all hover:-translate-y-0.5 hover:bg-surface-light"
                   >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-sm font-medium truncate">{members.find((m) => m.email === s.email)?.full_name || s.email}</span>
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="truncate text-sm font-medium">{members.find((m) => m.email === s.email)?.full_name || s.email}</span>
                       <span className="text-xs font-bold text-accent">{s.match_percent}%</span>
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-text-muted">
@@ -441,7 +482,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
                       <span>&middot;</span>
                       <span>{s.level}</span>
                     </div>
-                    <div className="flex items-center gap-2 text-[10px] text-text-muted mt-0.5">
+                    <div className="mt-0.5 flex items-center gap-2 text-[10px] text-text-muted">
                       <span>{s.frequency_per_week.toFixed(1)}/wk</span>
                       <span>&middot;</span>
                       <span>~{s.avg_completion_hours.toFixed(1)}h avg</span>

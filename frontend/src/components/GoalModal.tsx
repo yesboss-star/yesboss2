@@ -10,6 +10,15 @@ import { X, Loader2, Sparkles, Calendar, Users, Flag, CheckCircle2, ChevronDown,
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 const DEPARTMENTS = ["Engineering", "Marketing", "Sales", "Operations", "Finance", "Human Resources", "Product", "Design", "Customer Support", "R&D", "Supply Chain", "Legal"];
 
+const LABEL = "mb-1.5 block text-xs font-extrabold uppercase tracking-wider text-text-muted";
+const FIELD = "w-full rounded-xl border-2 border-outline bg-surface-light px-3.5 py-2.5 text-sm outline-none transition-shadow focus:shadow-[0_0_0_3px_var(--highlight)]";
+const PRIORITIES = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "urgent", label: "Urgent" },
+];
+
 function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, onChange }: {
   label: string;
   valueIds: string[];
@@ -47,11 +56,11 @@ function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, o
 
   return (
     <div ref={ref} className="relative">
-      <label className="block text-sm font-medium mb-2"><Users className="w-4 h-4 inline mr-1" />{label}</label>
+      <label className={LABEL}><Users className="mr-1 inline h-3.5 w-3.5" />{label}</label>
       {valueIds.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2">
           {valueIds.map((id, i) => (
-            <span key={id} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-primary/10 text-primary text-xs">
+            <span key={id} className="inline-flex items-center gap-1 rounded-full border-2 border-outline bg-surface-light px-2.5 py-0.5 text-xs font-bold">
               {valueNames[i] || id}
               <button type="button" onClick={() => onChange(valueIds.filter((_, j) => j !== i), valueNames.filter((_, j) => j !== i))} className="cursor-pointer hover:text-primary-light">
                 <X className="w-3 h-3" />
@@ -67,12 +76,12 @@ function PersonMultiSelect({ label, valueIds, valueNames, members, filterDept, o
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
           placeholder="Type name to search..."
-          className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm pr-10"
+          className={`${FIELD} pr-10`}
         />
         <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
       </div>
       {open && (
-        <div className="absolute z-50 mt-1 w-full bg-background border border-border rounded-xl shadow-2xl max-h-48 overflow-y-auto">
+        <div className="task-pop absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-2xl border-[2.5px] border-outline bg-background shadow-[4px_4px_0_var(--shadow-hard)]">
           {filtered.length > 0 ? (
             filtered.slice(0, 8).map((m) => {
               const selected = valueIds.includes(m.email);
@@ -149,6 +158,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
   const [selectedTasks, setSelectedTasks] = useState<Set<number>>(new Set());
   const [fetchingBreakdown, setFetchingBreakdown] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
+  const [showMore, setShowMore] = useState(false);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -361,189 +371,227 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
     }
   };
 
+  const orgDepartments = Array.from(new Set(members.map((m) => (m.department || "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const quickDepartments = (orgDepartments.length > 0 ? orgDepartments : DEPARTMENTS).slice(0, 8);
+  const parentPool = existingGoals
+    .filter((g) => g.title.toLowerCase().includes(parentQuery.toLowerCase()) && g.id !== formData.parent_goal_id)
+    .filter((g) => (formData.goal_type === "short_term" ? g.goal_type === "long_term" : true));
+  const choice = (on: boolean) =>
+    `cursor-pointer rounded-full border-2 border-outline px-3.5 py-1 text-sm font-bold transition-transform hover:-translate-y-0.5 ${on ? "bg-highlight text-on-highlight" : "bg-surface text-foreground"}`;
+  const breakdownCard = (on: boolean) =>
+    `w-full cursor-pointer rounded-xl border-2 p-2.5 text-left text-xs transition-all ${on ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400" : "border-outline bg-surface text-text-muted hover:-translate-y-0.5"}`;
+  const tick = (on: boolean) => `flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border-2 ${on ? "border-emerald-500 bg-emerald-500" : "border-outline"}`;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-lg mx-4 bg-background rounded-2xl border border-border shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between p-6 border-b border-border">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
-              <Flag className="w-5 h-5 text-primary" />
+    <div className="fixed inset-0 z-50 grid place-items-start justify-center overflow-y-auto p-4 sm:p-6">
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="task-sheet relative my-auto w-full max-w-[34rem] rounded-3xl border-[2.5px] border-outline bg-surface shadow-[6px_6px_0_var(--shadow-hard)]">
+        <form onSubmit={handleSubmit} className="space-y-4 p-5 sm:p-6">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-text-muted">New goal</span>
+            <div className="flex items-center gap-1.5">
+              {onBack && (
+                <button type="button" onClick={onBack} aria-label="Back" className="grid h-9 w-9 cursor-pointer place-items-center rounded-full border-2 border-outline transition-transform hover:-rotate-6">
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+              )}
+              <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 cursor-pointer place-items-center rounded-full border-2 border-outline transition-transform hover:rotate-90">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {error && <div className="rounded-xl border-2 border-outline bg-rose-500/10 p-3 text-sm text-rose-400">{error}</div>}
+
+          <input
+            type="text"
+            autoFocus
+            aria-label="Goal title"
+            value={formData.title}
+            onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+            placeholder="What is the goal?"
+            className="w-full border-0 border-b-[2.5px] border-outline bg-transparent px-0.5 py-2 text-xl font-extrabold outline-none placeholder:font-bold placeholder:text-text-muted"
+          />
+
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <div>
+              <span className={LABEL}><GitBranch className="mr-1 inline h-3.5 w-3.5" />Goal type</span>
+              <div className="flex gap-1.5" role="group" aria-label="Goal type">
+                {([["short_term", "Short term"], ["long_term", "Long term"]] as const).map(([id, text]) => (
+                  <button key={id} type="button" aria-pressed={formData.goal_type === id} onClick={() => setFormData({ ...formData, goal_type: id })} className={choice(formData.goal_type === id)}>{text}</button>
+                ))}
+              </div>
             </div>
             <div>
-              <h2 className="text-lg font-semibold">Create New Goal</h2>
-              <p className="text-sm text-text-muted">AI auto-detects department &amp; suggests assignees</p>
+              <span className={LABEL}><Clock className="mr-1 inline h-3.5 w-3.5" />Duration</span>
+              <div className="flex gap-1.5" role="group" aria-label="Duration">
+                {([["one_time", "One time"], ["continuous", "Continuous"]] as const).map(([id, text]) => (
+                  <button key={id} type="button" aria-pressed={formData.duration === id} onClick={() => setFormData({ ...formData, duration: id })} className={choice(formData.duration === id)}>{text}</button>
+                ))}
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            {onBack && (
-              <button type="button" onClick={onBack} className="p-2 rounded-lg hover:bg-surface transition-colors cursor-pointer">
-                <ArrowLeft className="w-5 h-5 text-text-muted" />
-              </button>
+
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+            <div>
+              <span className={LABEL}>Priority</span>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Priority">
+                {PRIORITIES.map((p) => (
+                  <button key={p.id} type="button" aria-pressed={formData.priority === p.id} onClick={() => setFormData({ ...formData, priority: p.id })} className={choice(formData.priority === p.id)}>{p.label}</button>
+                ))}
+              </div>
+            </div>
+            <div className="min-w-[9rem] flex-1">
+              <label className={LABEL} htmlFor="goal-deadline"><Calendar className="mr-1 inline h-3.5 w-3.5" />Deadline</label>
+              <input id="goal-deadline" type="date" value={formData.due_date} onChange={(e) => setFormData({ ...formData, due_date: e.target.value })} className={FIELD} />
+            </div>
+            {formData.duration === "continuous" && (
+              <div className="task-rise min-w-[9rem] flex-1">
+                <label className={LABEL} htmlFor="goal-end"><Calendar className="mr-1 inline h-3.5 w-3.5" />End date (optional)</label>
+                <input id="goal-end" type="date" value={formData.end_date} onChange={(e) => setFormData({ ...formData, end_date: e.target.value })} className={FIELD} />
+              </div>
             )}
-            <button type="button" onClick={onClose} className="p-2 rounded-lg hover:bg-surface transition-colors cursor-pointer">
-              <X className="w-5 h-5 text-text-muted" />
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
-          {error && (
-            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">{error}</div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium mb-2">Goal Title <span className="text-red-400">*</span></label>
-            <input type="text" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} placeholder="e.g., Increase Q4 Revenue by 25%" className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-2">Description</label>
-            <textarea value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Describe the goal and its expected outcomes..." rows={3} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm resize-none" />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium mb-2"><Flag className="w-4 h-4 inline mr-1" />Department <span className="text-[10px] text-text-muted">(AI detected &mdash; you can edit)</span></label>
-            <div className="relative">
-              <input type="text" value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="Type or select department..." list="dept-list" className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-              <datalist id="dept-list">
-                {DEPARTMENTS.map((d) => <option key={d} value={d} />)}
-              </datalist>
+            <label className={LABEL} htmlFor="goal-dept"><Flag className="mr-1 inline h-3.5 w-3.5" />Department <span className="font-semibold normal-case tracking-normal">(AI detects it, you can edit)</span></label>
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {quickDepartments.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  aria-pressed={formData.department === d}
+                  onClick={() => setFormData({ ...formData, department: formData.department === d ? "" : d })}
+                  className={`cursor-pointer rounded-full border-2 border-outline px-3 py-0.5 text-[13px] font-bold transition-transform hover:-translate-y-0.5 ${formData.department === d ? "bg-highlight text-on-highlight" : "bg-surface text-foreground"}`}
+                >
+                  {d}
+                </button>
+              ))}
             </div>
+            <input id="goal-dept" type="text" value={formData.department} onChange={(e) => setFormData({ ...formData, department: e.target.value })} placeholder="or type another department" list="dept-list" className={FIELD} />
+            <datalist id="dept-list">
+              {DEPARTMENTS.map((d) => <option key={d} value={d} />)}
+            </datalist>
             {analyzing && (
-              <div className="flex items-center gap-1.5 mt-1.5 text-xs text-primary">
-                <Loader2 className="w-3 h-3 animate-spin" /> AI analyzing...
+              <div className="mt-1.5 flex items-center gap-1.5 text-xs text-primary">
+                <Loader2 className="h-3 w-3 animate-spin" /> AI analyzing...
               </div>
             )}
             {detectedDept && !analyzing && formData.department === detectedDept && (
-              <div className="flex items-center gap-1 mt-1.5 text-xs text-emerald-400">
-                <CheckCircle2 className="w-3 h-3" /> AI detected: {detectedDept}
+              <div className="mt-1.5 flex items-center gap-1 text-xs text-emerald-400">
+                <CheckCircle2 className="h-3 w-3" /> AI detected: {detectedDept}
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium mb-2"><Flag className="w-4 h-4 inline mr-1" />Priority</label>
-              <select value={formData.priority} onChange={(e) => setFormData({ ...formData, priority: e.target.value })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm appearance-none cursor-pointer">
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="urgent">Urgent</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-2"><Calendar className="w-4 h-4 inline mr-1" />Deadline</label>
-              <input type="date" value={formData.due_date} onChange={(e) => setFormData({ ...formData, due_date: e.target.value })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-            </div>
+          <div>
+            <PersonMultiSelect
+              label="Defaulter (assign to)"
+              valueIds={formData.assignee_id}
+              valueNames={formData.assignee_name}
+              members={members}
+              filterDept={formData.department || null}
+              onChange={(ids, names) => setFormData({ ...formData, assignee_id: ids, assignee_name: names })}
+            />
+            {formData.assignee_id.length > 0 && <p className="mt-1.5 text-xs text-text-muted">Tasks will be shown to these people in real-time</p>}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium mb-2"><GitBranch className="w-4 h-4 inline mr-1" />Goal Type</label>
-              <select value={formData.goal_type} onChange={(e) => setFormData({ ...formData, goal_type: e.target.value as "short_term" | "long_term" })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm appearance-none cursor-pointer">
-                <option value="short_term">Short Term</option>
-                <option value="long_term">Long Term</option>
-              </select>
-              {formData.goal_type === "short_term" && (
-                <p className="text-[11px] text-text-muted mt-1.5 flex items-center gap-1">
-                  <GitBranch className="w-3 h-3 text-primary flex-shrink-0" />
-                  Link this under a long-term goal below to show how it contributes to bigger objectives
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-2"><Clock className="w-4 h-4 inline mr-1" />Duration</label>
-              <select value={formData.duration} onChange={(e) => setFormData({ ...formData, duration: e.target.value as "one_time" | "continuous" })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm appearance-none cursor-pointer">
-                <option value="one_time">One Time</option>
-                <option value="continuous">Continuous</option>
-              </select>
-            </div>
-          </div>
+          <button type="button" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-extrabold text-accent">
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showMore ? "rotate-180" : ""}`} strokeWidth={3} />
+            {showMore ? "Fewer details" : "More details: description, parent goal, reviewer"}
+          </button>
 
-          {formData.duration === "continuous" && (
-            <div>
-              <label className="block text-sm font-medium mb-2"><Calendar className="w-4 h-4 inline mr-1" />End Date (optional for continuous)</label>
-              <input type="date" value={formData.end_date} onChange={(e) => setFormData({ ...formData, end_date: e.target.value })} className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm" />
-            </div>
-          )}
+          {showMore && (
+            <div className="task-rise space-y-4">
+              <div>
+                <label className={LABEL} htmlFor="goal-desc">Description</label>
+                <textarea id="goal-desc" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Describe the goal and its expected outcomes..." rows={2} className={`${FIELD} resize-none`} />
+              </div>
 
-          <div ref={parentRef} className="relative">
-            <label className="block text-sm font-medium mb-2"><GitBranch className="w-4 h-4 inline mr-1" />
-              {formData.goal_type === "short_term" ? "Link under a Long-Term Goal (optional)" : "Parent Goal (optional — makes this a sub-goal)"}
-            </label>
-            {formData.goal_type === "short_term" && !formData.parent_goal_id && (
-              <div className="mb-2 p-2.5 rounded-lg bg-primary/5 border border-primary/20 text-[11px] text-text-muted flex items-center gap-2">
-                <GitBranch className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-                <span>Short-term goals work best when linked to a long-term goal. Select a <strong className="text-primary">Long Term</strong> goal below as the parent.</span>
-              </div>
-            )}
-            {formData.parent_goal_id && (
-              <div className="flex items-center gap-2 mb-2 px-3 py-2 rounded-lg bg-primary/10 text-primary text-sm">
-                <span>Sub-goal of: {formData.parent_goal_title}</span>
-                <button type="button" onClick={() => setFormData({ ...formData, parent_goal_id: "", parent_goal_title: "" })} className="ml-auto cursor-pointer hover:text-primary-light">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-            {!formData.parent_goal_id && (
-              <div className="relative">
-                <input
-                  type="text"
-                  value={parentQuery}
-                  onChange={(e) => { setParentQuery(e.target.value); setParentSearchOpen(true); }}
-                  onFocus={() => setParentSearchOpen(true)}
-                  placeholder={formData.goal_type === "short_term" ? "Search long-term goals..." : "Search existing goals..."}
-                  className="w-full px-4 py-3 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none text-sm"
-                />
-                {parentSearchOpen && (
-                  <div className="absolute z-50 mt-1 w-full bg-background border border-border rounded-xl shadow-2xl max-h-48 overflow-y-auto">
-                    {existingGoals
-                      .filter((g) => g.title.toLowerCase().includes(parentQuery.toLowerCase()) && g.id !== formData.parent_goal_id)
-                      .filter((g) => formData.goal_type === "short_term" ? g.goal_type === "long_term" : true)
-                      .slice(0, 8)
-                      .map((g) => (
-                        <button
-                          key={g.id}
-                          type="button"
-                          onClick={() => { setFormData({ ...formData, parent_goal_id: g.id, parent_goal_title: g.title }); setParentSearchOpen(false); setParentQuery(""); }}
-                          className="w-full text-left px-4 py-2.5 text-sm hover:bg-surface flex items-center gap-2"
-                        >
-                          <GitBranch className="w-4 h-4 text-text-muted flex-shrink-0" />
-                          <span className="truncate">{g.title}</span>
-                          {g.goal_type && <span className="text-[10px] text-text-muted ml-auto capitalize">{g.goal_type.replace("_", " ")}</span>}
-                        </button>
-                      ))}
-                    {existingGoals.filter((g) => g.title.toLowerCase().includes(parentQuery.toLowerCase()) && (formData.goal_type !== "short_term" || g.goal_type === "long_term")).length === 0 && (
-                      <div className="p-3 text-xs text-text-muted">
-                        {formData.goal_type === "short_term" ? "No long-term goals found. Create a long-term goal first." : "No goals found"}
+              <div ref={parentRef} className="relative">
+                <span className={LABEL}>
+                  <GitBranch className="mr-1 inline h-3.5 w-3.5" />
+                  {formData.goal_type === "short_term" ? "Link under a long-term goal (optional)" : "Parent goal (optional, makes this a sub-goal)"}
+                </span>
+                {formData.goal_type === "short_term" && !formData.parent_goal_id && (
+                  <p className="mb-2 flex items-center gap-2 text-[11px] text-text-muted">
+                    <GitBranch className="h-3.5 w-3.5 flex-shrink-0 text-primary" />
+                    Short-term goals work best linked to a long-term goal.
+                  </p>
+                )}
+                {formData.parent_goal_id && (
+                  <div className="mb-1 flex items-center gap-2 rounded-full border-2 border-outline bg-surface-light px-3 py-1.5 text-sm font-bold">
+                    <span className="truncate">Sub-goal of: {formData.parent_goal_title}</span>
+                    <button type="button" aria-label="Remove parent goal" onClick={() => setFormData({ ...formData, parent_goal_id: "", parent_goal_title: "" })} className="ml-auto cursor-pointer">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+                {!formData.parent_goal_id && (
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={parentQuery}
+                      onChange={(e) => { setParentQuery(e.target.value); setParentSearchOpen(true); }}
+                      onFocus={() => setParentSearchOpen(true)}
+                      placeholder={formData.goal_type === "short_term" ? "Search long-term goals..." : "Search existing goals..."}
+                      className={FIELD}
+                    />
+                    {parentSearchOpen && (
+                      <div className="task-pop absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-2xl border-[2.5px] border-outline bg-background shadow-[4px_4px_0_var(--shadow-hard)]">
+                        {parentPool.slice(0, 8).map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => { setFormData({ ...formData, parent_goal_id: g.id, parent_goal_title: g.title }); setParentSearchOpen(false); setParentQuery(""); }}
+                            className="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm hover:bg-surface"
+                          >
+                            <GitBranch className="h-4 w-4 flex-shrink-0 text-text-muted" />
+                            <span className="truncate">{g.title}</span>
+                            {g.goal_type && <span className="ml-auto text-[10px] capitalize text-text-muted">{g.goal_type.replace("_", " ")}</span>}
+                          </button>
+                        ))}
+                        {parentPool.length === 0 && (
+                          <div className="p-3 text-xs text-text-muted">
+                            {formData.goal_type === "short_term" ? "No long-term goals found. Create a long-term goal first." : "No goals found"}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
+
+              <PersonMultiSelect
+                label="Reviewer"
+                valueIds={formData.reviewer_id}
+                valueNames={formData.reviewer_name}
+                members={members}
+                filterDept={formData.department || null}
+                onChange={(ids, names) => setFormData({ ...formData, reviewer_id: ids, reviewer_name: names })}
+              />
+            </div>
+          )}
 
           {/* AI Suggestions */}
           {fetchingBreakdown && formData.title.trim().length >= 5 && (
-            <div className="p-4 rounded-xl bg-surface border border-primary/20 text-center">
-              <Loader2 className="w-5 h-5 animate-spin text-primary mx-auto mb-2" />
+            <div className="rounded-2xl border-2 border-outline bg-surface-light p-4 text-center">
+              <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-primary" />
               <p className="text-xs text-text-muted">AI is analyzing your goal and suggesting breakdown...</p>
             </div>
           )}
 
           {!fetchingBreakdown && (breakdownSuggestions.sub_goals.length > 0 || breakdownSuggestions.tasks.length > 0) && (
-            <div className="p-4 rounded-xl bg-primary/5 border border-primary/20">
-              <h4 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-primary" />
+            <div className="task-rise rounded-2xl border-2 border-outline bg-surface-light p-4">
+              <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="h-4 w-4 text-primary" />
                 AI Suggested Breakdown
-                <span className="text-[10px] text-text-muted font-normal">(select items to auto-create)</span>
+                <span className="text-[10px] font-normal text-text-muted">(select items to auto-create)</span>
               </h4>
 
               {breakdownSuggestions.sub_goals.length > 0 && (
                 <div className="mb-3">
-                  <p className="text-xs font-medium text-text-muted mb-2">Sub-Goals</p>
+                  <p className="mb-2 text-xs font-medium text-text-muted">Sub-Goals</p>
                   <div className="space-y-1.5">
                     {breakdownSuggestions.sub_goals.map((sg: any, i: number) => {
                       const sel = selectedSubGoals.has(i);
@@ -556,26 +604,16 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
                             sel ? next.delete(i) : next.add(i);
                             setSelectedSubGoals(next);
                           }}
-                          className={`w-full text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer ${
-                            sel
-                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                              : "bg-surface border-border/50 hover:border-primary/40 text-text-muted"
-                          }`}
+                          className={breakdownCard(sel)}
                         >
                           <div className="flex items-center gap-2">
-                            <div className={`w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 ${
-                              sel ? "bg-emerald-500 border-emerald-500" : "border-border"
-                            }`}>
-                              {sel && <Check className="w-3 h-3 text-white" />}
-                            </div>
-                            <div className="flex-1 min-w-0">
+                            <div className={tick(sel)}>{sel && <Check className="h-3 w-3 text-white" />}</div>
+                            <div className="min-w-0 flex-1">
                               <span className="font-medium text-foreground">{sg.title}</span>
-                              <p className="text-[10px] text-text-muted truncate">{sg.description}</p>
-                              <div className="flex items-center gap-2 mt-1">
-                                {sg.department && <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/10 text-primary">{sg.department}</span>}
-                                {sg.priority && <span className={`text-[9px] px-1.5 py-0.5 rounded-full ${
-                                  sg.priority === "high" ? "bg-red-500/10 text-red-400" : "bg-amber-500/10 text-amber-400"
-                                }`}>{sg.priority}</span>}
+                              <p className="truncate text-[10px] text-text-muted">{sg.description}</p>
+                              <div className="mt-1 flex items-center gap-2">
+                                {sg.department && <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] text-primary">{sg.department}</span>}
+                                {sg.priority && <span className={`rounded-full px-1.5 py-0.5 text-[9px] ${sg.priority === "high" ? "bg-red-500/10 text-red-400" : "bg-amber-500/10 text-amber-400"}`}>{sg.priority}</span>}
                                 {sg.suggested_timeline && <span className="text-[9px] text-text-muted">{sg.suggested_timeline}</span>}
                               </div>
                             </div>
@@ -589,7 +627,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
 
               {breakdownSuggestions.tasks.length > 0 && (
                 <div>
-                  <p className="text-xs font-medium text-text-muted mb-2">Tasks</p>
+                  <p className="mb-2 text-xs font-medium text-text-muted">Tasks</p>
                   <div className="space-y-1.5">
                     {breakdownSuggestions.tasks.map((t: any, i: number) => {
                       const sel = selectedTasks.has(i);
@@ -602,25 +640,15 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
                             sel ? next.delete(i) : next.add(i);
                             setSelectedTasks(next);
                           }}
-                          className={`w-full text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer ${
-                            sel
-                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                              : "bg-surface border-border/50 hover:border-primary/40 text-text-muted"
-                          }`}
+                          className={breakdownCard(sel)}
                         >
                           <div className="flex items-center gap-2">
-                            <div className={`w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 ${
-                              sel ? "bg-emerald-500 border-emerald-500" : "border-border"
-                            }`}>
-                              {sel && <Check className="w-3 h-3 text-white" />}
-                            </div>
-                            <div className="flex-1 min-w-0">
+                            <div className={tick(sel)}>{sel && <Check className="h-3 w-3 text-white" />}</div>
+                            <div className="min-w-0 flex-1">
                               <span className="font-medium text-foreground">{t.title}</span>
-                              <p className="text-[10px] text-text-muted truncate">{t.description}</p>
-                              <div className="flex items-center gap-2 mt-1">
-                                {t.priority && <span className={`text-[9px] px-1.5 py-0.5 rounded-full ${
-                                  t.priority === "high" ? "bg-red-500/10 text-red-400" : "bg-amber-500/10 text-amber-400"
-                                }`}>{t.priority}</span>}
+                              <p className="truncate text-[10px] text-text-muted">{t.description}</p>
+                              <div className="mt-1 flex items-center gap-2">
+                                {t.priority && <span className={`rounded-full px-1.5 py-0.5 text-[9px] ${t.priority === "high" ? "bg-red-500/10 text-red-400" : "bg-amber-500/10 text-amber-400"}`}>{t.priority}</span>}
                                 {t.assignee_hint && <span className="text-[9px] text-text-muted">Assignee: {t.assignee_hint}</span>}
                               </div>
                             </div>
@@ -633,8 +661,8 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
               )}
 
               {(selectedSubGoals.size > 0 || selectedTasks.size > 0) && (
-                <p className="text-[10px] text-emerald-400 mt-2 flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3" />
+                <p className="mt-2 flex items-center gap-1 text-[10px] text-emerald-400">
+                  <CheckCircle2 className="h-3 w-3" />
                   {selectedSubGoals.size} sub-goal{selectedSubGoals.size !== 1 ? "s" : ""}
                   {selectedTasks.size > 0 && (selectedSubGoals.size > 0 ? " & " : " ")}
                   {selectedTasks.size > 0 && `${selectedTasks.size} task${selectedTasks.size !== 1 ? "s" : ""}`}
@@ -644,47 +672,26 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
             </div>
           )}
 
-          <PersonMultiSelect
-            label="Defaulter (Assign to)"
-            valueIds={formData.assignee_id}
-            valueNames={formData.assignee_name}
-            members={members}
-            filterDept={formData.department || null}
-            onChange={(ids, names) => setFormData({ ...formData, assignee_id: ids, assignee_name: names })}
-          />
-          {formData.assignee_id.length > 0 && (
-            <p className="text-xs text-text-muted -mt-3">Tasks will be shown to these people in real-time</p>
-          )}
-
-          <PersonMultiSelect
-            label="Reviewer"
-            valueIds={formData.reviewer_id}
-            valueNames={formData.reviewer_name}
-            members={members}
-            filterDept={formData.department || null}
-            onChange={(ids, names) => setFormData({ ...formData, reviewer_id: ids, reviewer_name: names })}
-          />
-
-          <div className="flex gap-3 pt-2">
-            <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl glass hover:bg-surface-light text-foreground font-medium transition-all cursor-pointer">Cancel</button>
+          <div className="flex gap-3 pt-1">
+            <button type="button" onClick={onClose} className="cursor-pointer rounded-full border-[2.5px] border-outline bg-surface px-5 py-2.5 text-sm font-bold transition-transform hover:-translate-y-px">Cancel</button>
             <button
               type="submit"
-              disabled={submitting || loading || fetchingBreakdown}
-              className="flex-1 py-3 rounded-xl bg-accent hover:bg-accent-hover text-white font-medium transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              disabled={submitting || loading || fetchingBreakdown || !formData.title.trim()}
+              className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border-[2.5px] border-outline bg-accent px-5 py-2.5 text-sm font-bold text-white shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? (
-                <><Loader2 className="w-4 h-4 animate-spin" /> Creating...</>
+                <><Loader2 className="h-4 w-4 animate-spin" /> Creating...</>
               ) : fetchingBreakdown ? (
-                <><Loader2 className="w-4 h-4 animate-spin" /> Generating...</>
+                <><Loader2 className="h-4 w-4 animate-spin" /> Generating...</>
               ) : !showBreakdown ? (
-                <><Sparkles className="w-4 h-4" /> Generate Breakdown</>
+                <><Sparkles className="h-4 w-4" /> Generate Breakdown</>
               ) : (selectedSubGoals.size > 0 || selectedTasks.size > 0) ? (
-                <><Sparkles className="w-4 h-4" /> Create Goal
+                <><Sparkles className="h-4 w-4" /> Create Goal
                   {selectedSubGoals.size > 0 && ` (+${selectedSubGoals.size} sub-goal${selectedSubGoals.size > 1 ? "s" : ""})`}
                   {selectedTasks.size > 0 && ` (+${selectedTasks.size} task${selectedTasks.size > 1 ? "s" : ""})`}
                 </>
               ) : (
-                <><Sparkles className="w-4 h-4" /> Create Goal</>
+                <><Sparkles className="h-4 w-4" /> Create Goal</>
               )}
             </button>
           </div>

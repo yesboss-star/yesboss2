@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Check, Flag, Link2, Loader2, Users } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Flag, Link2, Loader2, Users } from "lucide-react";
 import { useTaskStore, Task } from "@/stores/taskStore";
 import { cn } from "@/lib/utils";
+import { useClickOutside } from "@/hooks/useClickOutside";
 
 const AVATAR_COLOURS = ["#FFD93D", "#B6F36B", "#7CC8FF", "#FF9FD2", "#C9A7FF", "#FFB36B"];
 
@@ -72,11 +73,15 @@ interface Props {
   goalTitle?: string;
   /** "Shared with Asha +1" / "You review this", or null when the task is not shared. */
   sharedLabel?: string | null;
+  /** Position in its column, so cards rise in one after another. */
+  index?: number;
 }
 
-export default function TaskBoardCard({ task, assignee, members, isOwner, onError, onOpen, departments = [], goalTitle, sharedLabel }: Props) {
+export default function TaskBoardCard({ task, assignee, members, isOwner, onError, onOpen, departments = [], goalTitle, sharedLabel, index = 0 }: Props) {
   const { completeTask, approveTask, updateTask } = useTaskStore();
   const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useClickOutside<HTMLDivElement>(() => setMenuOpen(false), menuOpen);
 
   const awaiting = task.status === "completed";
   const approved = task.status === "approved";
@@ -119,8 +124,10 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
           open();
         }
       }}
+      style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
       className={cn(
-        "relative cursor-pointer rounded-2xl border-[2.5px] border-l-[9px] border-outline bg-surface p-4",
+        "task-rise relative cursor-pointer rounded-2xl border-[2.5px] border-l-[9px] border-outline bg-surface p-4",
+        menuOpen && "z-30",
         "shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[5px_5px_0_var(--shadow-hard)]",
         STRIPE[task.priority] || "border-l-border-light"
       )}
@@ -185,28 +192,52 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
       <div className="mt-3 flex flex-wrap items-center gap-2.5">
         {isOwner && !approved ? (
           // The owner can hand the task to anyone, or take it back to "Nobody yet"
-          <select
-            value={current}
-            disabled={busy}
-            aria-label={`Assign "${task.title}"`}
-            onClick={stop}
-            onKeyDown={stop}
-            onChange={(e) => {
-              const email = e.target.value;
-              void run(() => updateTask(task.id, { assignee_id: email ? [email] : [] }));
-            }}
-            className={cn(
-              "mr-auto max-w-[11rem] cursor-pointer truncate rounded-full border-2 border-outline py-0.5 pl-2.5 pr-1 text-sm font-bold disabled:opacity-60 [&>option]:bg-surface [&>option]:text-foreground",
-              current ? "bg-surface text-foreground" : "bg-[#FF9FD2] text-[#111]"
+          <div ref={menuRef} className="relative mr-auto" onClick={stop} onKeyDown={stop}>
+            <button
+              type="button"
+              disabled={busy}
+              aria-haspopup="listbox"
+              aria-expanded={menuOpen}
+              aria-label={`Assign "${task.title}"`}
+              onClick={() => setMenuOpen((v) => !v)}
+              className={cn(
+                "inline-flex max-w-[11rem] cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline py-0.5 pl-1 pr-2 text-sm font-bold transition-transform hover:-translate-y-px disabled:opacity-60",
+                current ? "bg-surface text-foreground" : "bg-[#FF9FD2] text-[#111]"
+              )}
+            >
+              <span
+                className={cn("grid h-5 w-5 flex-shrink-0 place-items-center rounded-full border-2 border-outline text-[9px] font-bold text-[#111]", !current && "border-dashed")}
+                style={{ background: current ? colour : "transparent" }}
+                aria-hidden
+              >
+                {(assignee[0] || "?").toUpperCase()}
+              </span>
+              <span className="truncate">{assignee || "Nobody yet"}</span>
+              {busy ? <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" /> : <ChevronDown className="h-3 w-3 flex-shrink-0" />}
+            </button>
+            {menuOpen && (
+              <ul role="listbox" className="task-pop absolute left-0 top-full z-40 mt-1.5 max-h-64 min-w-[13rem] overflow-y-auto rounded-2xl border-[2.5px] border-outline bg-surface p-1.5 shadow-[4px_4px_0_var(--shadow-hard)]">
+                {[{ email: "", full_name: "Nobody yet" }, ...options].map((m) => {
+                  const selected = m.email.toLowerCase() === current.toLowerCase();
+                  return (
+                    <li key={m.email || "nobody"} role="option" aria-selected={selected}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          if (!selected) void run(() => updateTask(task.id, { assignee_id: m.email ? [m.email] : [] }));
+                        }}
+                        className={cn("flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-bold hover:bg-surface-light", selected && "bg-surface-light")}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{m.full_name || m.email}</span>
+                        {selected && <Check className="h-4 w-4 flex-shrink-0" />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
-          >
-            <option value="">Nobody yet</option>
-            {options.map((m) => (
-              <option key={m.email} value={m.email}>
-                {m.full_name || m.email}
-              </option>
-            ))}
-          </select>
+          </div>
         ) : (
           <span className="mr-auto inline-flex items-center gap-2 text-sm font-semibold">
             <span

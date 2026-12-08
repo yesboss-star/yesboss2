@@ -19,16 +19,32 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
 <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@500,700,800&f[]=switzer@400,500,600&display=swap">
-<link rel="stylesheet" href="/landing/styles.css?v=12019">
+<link rel="stylesheet" href="/landing/styles.css?v=12060">
 <script>try{if(window.matchMedia("(display-mode: standalone)").matches)location.replace("/dashboard/home")}catch(e){}</script>
 <script>document.documentElement.classList.add('js');try{var u=null;try{u=JSON.parse(localStorage.getItem('yesboss-ui')||'null')}catch(e){}var a=u&&u.state&&u.state.theme;var t=new URLSearchParams(location.search).get('theme')||(a==='light'||a==='dark'?a:null)||localStorage.getItem('yb-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>(function(){var r=document.documentElement,f=/[?&]intro=1/.test(location.search),seen=false;try{seen=sessionStorage.getItem('yb-intro')==='1'}catch(e){}var still=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;if(f||(!seen&&!still)){r.classList.add('has-intro');try{sessionStorage.setItem('yb-intro','1')}catch(e){}setTimeout(function(){if(!r.classList.contains('intro-done')){r.classList.remove('has-intro');r.classList.add('intro-done');window.dispatchEvent(new Event('yb:intro-done'))}},10000)}})()</script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="yb-mark" viewBox="30 34 196 192"><path fill="currentColor" d="M36.00 38.00 L94.00 38.00 L128.00 96.00 L162.00 38.00 L220.00 38.00 L178.49 105.93 L96.90 137.66 Z M168.17 122.82 L154.00 146.00 L154.00 218.00 L102.00 218.00 L102.00 148.55 Z"/></symbol></defs></svg>
+<div class="intro" id="intro" aria-hidden="true">
+  <div class="in-bg"></div>
+  <div class="in-tiles" aria-hidden="true"></div>
+  <div class="in-stage">
+    <div class="in-row">
+      <div class="in-mark">
+        <span class="in-flash"></span>
+        <svg viewBox="30 34 196 192"><path class="in-top" d="M36.0 40.0 L94.0 40.0 L128.0 98.0 L162.0 40.0 L220.0 40.0 L178.5 107.9 L96.9 139.7 Z"/><path class="in-bot" d="M168.2 124.8 L154.0 148.0 L154.0 220.0 L102.0 220.0 L102.0 150.5 Z"/></svg>
+      </div>
+      <div class="in-word"><div><span>Y</span><span>e</span><span>s</span><span>B</span><span>o</span><span>s</span><span>s</span></div></div>
+    </div>
+    <p class="in-tag">Your executive AI assistant</p>
+  </div>
+  <button class="in-skip" type="button">Skip</button>
+</div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><mask id="yb-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><path d="M20 176 L236 92" stroke="#000" stroke-width="12"/></mask><symbol id="yb-mark" viewBox="30 34 196 192"><path mask="url(#yb-cut)" d="M36 40 L94 40 L128 98 L162 40 L220 40 L154 148 L154 220 L102 220 L102 148 Z" fill="currentColor"/></symbol></defs></svg>
 
 <header class="nav" id="nav">
   <div class="wrap nav__bar">
-    <a class="logo" href="#top" aria-label="YesBoss, back to top"><img class="logo__img logo__img--dark" src="/landing/logo-dark.svg" alt="YesBoss" width="145" height="28"><img class="logo__img logo__img--light" src="/landing/logo-light.svg" alt="" aria-hidden="true" width="145" height="28"></a>
+    <a class="logo" href="#top" aria-label="YesBoss, back to top"><svg class="ybm" viewBox="0 0 196 192" aria-hidden="true"><use href="#yb-mark"/></svg>YesBoss</a>
     <nav class="nav__links" aria-label="Main">
       <a href="#features">Product</a>
       <a href="#journal">Journal</a>
@@ -193,7 +209,7 @@
           <p>“Is hafte kaun peeche hai?” works just as well as English.</p>
         </div>
       </div>
-      <div class="integ">
+      <div class="integ" id="integrations">
         <div class="integ__head" data-reveal>
           <h3>Works with the tools you already use</h3>
           <p class="muted">Mail, calendars, chat, tasks and accounts flow into one place.</p>
@@ -279,12 +295,14 @@
   <div class="wrap">
     <div class="foot__top">
       <div style="display:grid;gap:14px;max-width:320px">
-        <a class="logo" href="#top" aria-label="YesBoss, back to top"><img class="logo__img logo__img--dark" src="/landing/logo-dark.svg" alt="YesBoss" width="145" height="28"><img class="logo__img logo__img--light" src="/landing/logo-light.svg" alt="" aria-hidden="true" width="145" height="28"></a>
+        <a class="logo" href="#top"><svg class="ybm" viewBox="0 0 196 192" aria-hidden="true"><use href="#yb-mark"/></svg>YesBoss</a>
         <p class="muted">Yes, Boss. The executive AI assistant for business owners.</p>
       </div>
       <div class="foot__cols">
-        <div><h4>Product</h4><a href="#features">Features</a><a href="#journal">Journal</a><a href="#how">How it works</a></div>
-        <div><h4>Account</h4><a href="#" data-auth="login">Log in</a><a href="#" data-auth="signup">Sign up</a></div><div><h4>Company</h4><a href="#security">Security</a><a href="#faq">FAQ</a></div>
+        <div><h4>Product</h4><a href="#features">Features</a><a href="#journal">Journal</a><a href="#how">How it works</a><a href="#integrations">Integrations</a><a href="#security">Security</a><a href="#faq">FAQ</a></div>
+        <div><h4>Account</h4><a href="#" data-auth="login">Log in</a><a href="#" data-auth="signup">Sign up</a><a href="#" data-auth="install">Install the app</a></div>
+        <div><h4>Company</h4><a href="#" data-soon="About">About</a><a href="#" data-soon="Contact us">Contact us</a><a href="#" data-soon="Support">Support</a></div>
+        <div><h4>Legal</h4><a href="#" data-soon="Privacy Policy">Privacy Policy</a><a href="#" data-soon="Terms of Use">Terms of Use</a><a href="#" data-soon="Data protection">Data protection</a></div>
       </div>
     </div>
     <div class="foot__word" aria-hidden="true">YesBoss</div>
@@ -295,6 +313,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
 <script src="https://unpkg.com/lenis@1.1.13/dist/lenis.min.js"></script>
-<script src="/landing/main.js?v=12019"></script>
+<script src="/landing/intro.js?v=13"></script>
+<script src="/landing/main.js?v=12024"></script>
 </body>
 </html>

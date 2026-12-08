@@ -30,6 +30,7 @@ import { cn, getAuthHeaders } from "@/lib/utils";
 import MeetingNotesCard from "@/components/capture/MeetingNotesCard";
 import MultiRequestCard, { type MultiChoice } from "@/components/capture/MultiRequestCard";
 import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
+import RobotLoader from "@/components/RobotLoader";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
@@ -2465,7 +2466,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                       <Sparkles className="w-3.5 h-3.5 text-on-highlight" />
                     </div>
                     <div className="flex items-center gap-3">
-                      <div className="claude-loader" />
+                      <RobotLoader />
                       <span className="text-xs text-text-muted">Thinking...</span>
                     </div>
                   </div>

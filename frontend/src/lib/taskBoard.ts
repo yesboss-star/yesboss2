@@ -66,6 +66,36 @@ export function taskDepartments(task: Task, departmentOf: (email: string) => str
   return out;
 }
 
+export type ColumnKey = "todo" | "doing" | "done";
+
+export interface BoardColumn {
+  key: ColumnKey;
+  title: string;
+  /** Tailwind colour of the column heading. */
+  head: string;
+  /** What the column says when it is empty. */
+  empty: string;
+  tasks: Task[];
+}
+
+const byDue = (a: Task, b: Task) => {
+  const da = a.due_date ? new Date(a.due_date).getTime() : Infinity;
+  const db = b.due_date ? new Date(b.due_date).getTime() : Infinity;
+  return (Number.isNaN(da) ? Infinity : da) - (Number.isNaN(db) ? Infinity : db);
+};
+
+// Done holds finished work: completed tasks (flagged "Needs your OK" until approved) come first, then approved ones.
+const byRecent = (a: Task, b: Task) => (new Date(b.updated_at).getTime() || 0) - (new Date(a.updated_at).getTime() || 0);
+
+/** To do / Doing / Done from a list of tasks. */
+export function buildColumns(tasks: Task[]): BoardColumn[] {
+  return [
+    { key: "todo", title: "To do", head: "bg-[#FFD93D]", empty: "All clear", tasks: tasks.filter((t) => t.status !== "in_progress" && t.status !== "completed" && t.status !== "approved").sort(byDue) },
+    { key: "doing", title: "Doing", head: "bg-[#7CC8FF]", empty: "Nothing in progress", tasks: tasks.filter((t) => t.status === "in_progress").sort(byDue) },
+    { key: "done", title: "Done", head: "bg-[#B6F36B]", empty: "Nothing finished yet", tasks: tasks.filter((t) => t.status === "completed" || t.status === "approved").sort((a, b) => Number(b.status === "completed") - Number(a.status === "completed") || byRecent(a, b)) },
+  ];
+}
+
 /** "You review this", "You and 2 more review", or "Shared with Asha +1". null when the task is not shared. */
 export function sharedLabel(task: Task, myEmail: string, firstNameOf: (email: string) => string): string | null {
   const people = reviewersOf(task);

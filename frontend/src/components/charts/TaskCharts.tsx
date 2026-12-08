@@ -52,8 +52,8 @@ export function StatusDonut({ data }: { data: { name: string; value: number; col
 /** Pending, in progress and completed as one line with its area filled and each count written on its point. */
 export function CompletionLine({ points }: { points: { name: string; value: number }[] }) {
   const max = Math.max(1, ...points.map((p) => p.value));
-  const xs = [20, 150, 280];
-  const ys = points.map((p) => 90 - (p.value / max) * 80);
+  const xs = [34, 150, 266];
+  const ys = points.map((p) => 90 - (p.value / max) * 66);
   const line = xs.map((x, i) => `${x},${ys[i]}`).join(" ");
   return (
     <svg viewBox="0 0 300 124" width="100%" style={{ maxWidth: 420 }} role="img" aria-label={`Completed against total tasks: ${points.map((p) => `${p.value} ${p.name}`).join(", ")}`}>

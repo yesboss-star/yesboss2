@@ -47,14 +47,25 @@ window.addEventListener('scroll', onScroll, { passive: true }); onScroll();
 })();
 
 
-/* ---------- log in (owner or employee) / sign up ---------- */
-// The real YesBoss app addresses (same site): one login page for owners and employees, and sign up.
-const AUTH_URLS = { login: '/login', signup: '/signup' };
+/* ---------- log in / sign up / install ---------- */
+// Paste the YesBoss app's addresses here when they are live. Empty ones show a short notice instead.
+const AUTH_URLS = { login: '/login', signup: '/signup', install: '' };
 (() => {
+  const toast = document.getElementById('toast');
+  let hideT;
+  const say = msg => {
+    if (!toast) return;
+    toast.textContent = msg; toast.classList.add('is-on');
+    clearTimeout(hideT); hideT = setTimeout(() => toast.classList.remove('is-on'), 3200);
+  };
+  const MSG = { login: 'Log in opens when YesBoss launches.', signup: 'Sign up opens when YesBoss launches.', install: 'Installing the app is coming soon.' };
   document.querySelectorAll('[data-auth]').forEach(a => {
     const url = AUTH_URLS[a.dataset.auth];
-    if (url) a.href = url;
+    if (url) { a.href = url; return; }
+    a.addEventListener('click', e => { e.preventDefault(); e.stopImmediatePropagation(); say(MSG[a.dataset.auth]); });
   });
+  // footer pages that are still being written (About, Contact, Legal)
+  document.querySelectorAll('[data-soon]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopImmediatePropagation(); say(a.dataset.soon + ' page is coming soon.'); }));
 })();
 
 /* ---------- FAQ accordion ---------- */
@@ -301,7 +312,9 @@ if (!motion) {
   document.querySelectorAll('.hero h1 .line > span').forEach(sp => {
     sp.innerHTML = [...sp.textContent].map(ch => ch === ' ' ? ' ' : `<span class="ch" style="display:inline-block">${ch}</span>`).join('');
   });
-  const intro = gsap.timeline({ defaults: { ease } });
+  // the hero waits for the logo intro to finish (if it is playing)
+  const intro = gsap.timeline({ defaults: { ease }, paused: document.documentElement.classList.contains('has-intro') });
+  window.addEventListener('yb:intro-done', () => intro.play());
   intro.from('.hero h1 .ch', { yPercent: 120, rotate: 12, opacity: 0, filter: 'blur(10px)', duration: 1, stagger: .028 })
        .from('[data-hero]', { y: 30, opacity: 0, filter: 'blur(6px)', duration: .9, stagger: .1 }, '-=.6')
        .from('.window', { y: 120, opacity: 0, duration: 1.3 }, '-=.7')
