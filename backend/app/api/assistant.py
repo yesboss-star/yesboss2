@@ -1079,18 +1079,40 @@ def _slot_iso(day_str: str, hhmm: str, tz_name: str) -> str:
     return aware.strftime("%Y%m%dT%H%M00%z")
 
 
-async def _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tokens) -> list:
-    """Busy intervals (aware datetimes in ref_tz) across all attendees on their own provider."""
+def _unchecked_note(db, org_id: str, emails: list[str], organizer_email: str = "") -> str:
+    """A sentence saying a calendar could not be read, or nothing when it was."""
+    if not emails:
+        return ""
+    if all(e == organizer_email for e in emails):
+        return " I could not read your calendar (it may not be connected), so I cannot confirm this time is free."
+    names = []
+    for email in emails:
+        member = db.org_chart_members.find_one({
+            "organization_id": org_id, "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}) or {}
+        names.append(member.get("full_name") or email)
+    return f" I could not check the calendar of {', '.join(names)}, so their free time is not confirmed."
+
+
+async def _collect_busy_blocks(db, org_id, ref_tz, day, emails, tokens, unchecked: list | None = None) -> list:
+    """Busy intervals (aware datetimes in ref_tz) across the organizer and every attendee, each on their own provider.
+    Anyone whose calendar could not be read (none connected, or the provider refused) is added to `unchecked`:
+    an unreadable calendar must never be mistaken for an empty one."""
     from datetime import UTC, timedelta
     from zoneinfo import ZoneInfo
 
     from ..core.google import GoogleCalendar
     from ..core.zoho import ZohoCalendar
+    from ..core.zoho.calendar import parse_stamp
+
+    def unreadable(email: str) -> None:
+        if unchecked is not None and email not in unchecked:
+            unchecked.append(email)
 
     busy: list = []
-    for email in attendee_emails:
-        tok = att_tokens.get(email)
+    for email in emails:
+        tok = tokens.get(email)
         if not tok:
+            unreadable(email)
             continue
         provider, token = tok
         att_tz_name = _member_calendar_settings(db, org_id, email)[0]
@@ -1104,7 +1126,11 @@ async def _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tok
                     [email],
                     day_start_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     day_end_local.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    strict=True,
                 )
+                if blocks is None:
+                    unreadable(email)
+                    continue
                 for b in blocks:
                     s, e = b.get("start", ""), b.get("end", "")
                     if not s or not e:
@@ -1114,26 +1140,29 @@ async def _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tok
                         e_dt = datetime.fromisoformat(e.replace("Z", "+00:00")).astimezone(ref_tz)
                         busy.append((s_dt, e_dt))
                     except Exception:
-                        pass
+                        unreadable(email)   # a block that cannot be read could be the very time asked for
             else:
                 blocks = await ZohoCalendar.check_freebusy(
                     token,
                     email,
-                    day_start_local.strftime("%Y%m%dT%H%M%S"),
-                    day_end_local.strftime("%Y%m%dT%H%M%S"),
+                    day_start_local.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ"),   # Zoho speaks UTC, with the Z
+                    day_end_local.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ"),
+                    strict=True,
                 )
+                if blocks is None:
+                    unreadable(email)
+                    continue
                 for b in blocks:
                     fb_s, fb_e = b.get("startTime", ""), b.get("endTime", "")
                     if not fb_s or not fb_e:
                         continue
-                    try:
-                        s_dt = datetime.strptime(fb_s.replace("T", ""), "%Y%m%d%H%M%S").replace(tzinfo=att_tz).astimezone(ref_tz)
-                        e_dt = datetime.strptime(fb_e.replace("T", ""), "%Y%m%d%H%M%S").replace(tzinfo=att_tz).astimezone(ref_tz)
-                        busy.append((s_dt, e_dt))
-                    except Exception:
-                        pass
+                    s_dt, e_dt = parse_stamp(fb_s, att_tz), parse_stamp(fb_e, att_tz)
+                    if s_dt is None or e_dt is None:
+                        unreadable(email)
+                        continue
+                    busy.append((s_dt.astimezone(ref_tz), e_dt.astimezone(ref_tz)))
         except Exception:
-            pass
+            unreadable(email)
     return busy
 
 
@@ -1435,6 +1464,12 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
         if tok:
             att_tokens[email] = tok
 
+    # Only the organizer's own calendar decides whether a time is free (invitees get an invite and accept or decline
+    # it themselves). If it cannot be read, the time is proposed but never booked on a chat request alone.
+    people = [organizer_email] if organizer_email else []
+    check_tokens = {organizer_email: provider_token} if organizer_email else {}
+    unchecked: list[str] = []
+
     # Determine the days to search
     def _iter_days():
         if date_start and date_end:
@@ -1458,75 +1493,135 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                     d = None
         yield d or datetime.now(ref_tz).date()
 
+    now = datetime.now(ref_tz)
+    own_tz, own_start, own_end = _member_calendar_settings(db, org_id, organizer_email) if organizer_email else (ref_tz_name, "09:00", "18:00")
+
+    async def day_state(day):
+        """(working window, busy blocks) of the organizer on one day; the window is None on a day with no hours."""
+        try:
+            wh, wm = (int(x) for x in own_start.split(":"))
+            eh, em = (int(x) for x in own_end.split(":"))
+        except Exception:
+            wh, wm, eh, em = 9, 0, 18, 0
+        tz = ZoneInfo(own_tz)
+        w_start = datetime(day.year, day.month, day.day, wh, wm, tzinfo=tz).astimezone(ref_tz)
+        w_end = datetime(day.year, day.month, day.day, eh, em, tzinfo=tz).astimezone(ref_tz)
+        if w_end <= w_start:
+            w_end += timedelta(days=1)
+        busy_blocks = await _collect_busy_blocks(db, org_id, ref_tz, day, people, check_tokens, unchecked)
+        return (w_start, w_end), busy_blocks
+
+    def minutes(hhmm: str) -> int:
+        return int(hhmm[:2]) * 60 + int(hhmm[3:5])
+
+    async def next_days_slots(after_day, pref_minutes=None, want=4, horizon=7) -> list:
+        """The best free time on each of the next few days (the one closest to the asked-for time, else the earliest)."""
+        found = []
+        day = after_day
+        for _ in range(horizon):
+            day = day + timedelta(days=1)
+            window, busy_blocks = await day_state(day)
+            slots_that_day = _free_slots(window, duration, busy_blocks, now=now)
+            if slots_that_day:
+                found.append(min(slots_that_day, key=lambda sl: abs(minutes(sl["start"]) - pref_minutes)) if pref_minutes is not None else slots_that_day[0])
+            if len(found) >= want:
+                break
+        return found
+
+    days = list(_iter_days())
+    states = {}
     all_slots: list = []
-    for day in _iter_days():
-        # Intersection of working windows across organizer + attendees
-        window_start = None
-        window_end = None
-        for email in [organizer_email] + attendee_emails:
-            if not email:
-                continue
-            tz_name, ws, we = _member_calendar_settings(db, org_id, email)
-            att_tz = ZoneInfo(tz_name)
-            try:
-                wh, wm = (int(x) for x in ws.split(":"))
-                eh, em = (int(x) for x in we.split(":"))
-            except Exception:
-                wh, wm, eh, em = 9, 0, 18, 0
-            s_local = datetime(day.year, day.month, day.day, wh, wm, tzinfo=att_tz).astimezone(ref_tz)
-            e_local = datetime(day.year, day.month, day.day, eh, em, tzinfo=att_tz).astimezone(ref_tz)
-            if e_local <= s_local:
-                e_local += timedelta(days=1)
-            window_start = s_local if window_start is None else max(window_start, s_local)
-            window_end = e_local if window_end is None else min(window_end, e_local)
-
-        if window_start is None or window_end is None or window_start >= window_end:
-            continue
-
-        busy = await _collect_busy_blocks(db, org_id, ref_tz, day, attendee_emails, att_tokens)
-        all_slots.extend(_free_slots((window_start, window_end), duration, busy, now=datetime.now(ref_tz)))
-
-    if not all_slots:
-        scope = f"{date_start} to {date_end}" if (date_start and date_end) else (date_str or "that date")
-        return {
-            "booked": False,
-            "message": f"No available slots {('between ' + scope) if (date_start and date_end) else ('on ' + (date_str or 'that date'))} for a {duration}-minute meeting. Try another date.",
-            "available_slots": [],
-            "attendees": attendee_emails,
-        }
+    for day in days:
+        states[day] = await day_state(day)
+        window, busy_blocks = states[day]
+        all_slots.extend(_free_slots(window, duration, busy_blocks, now=now))
+    note = _unchecked_note(db, org_id, unchecked, organizer_email)
+    scope = f"{date_start} to {date_end}" if (date_start and date_end) else (days[0].strftime("%Y-%m-%d") if days else "that date")
 
     # Decide which slot to book
     chosen = None
+    pref = None
     if preferred_time:
         match = _re.match(r"(\d{1,2})(?::(\d{2}))?", preferred_time.strip())
         if match:
             pref = f"{int(match.group(1)):02d}:{int(match.group(2) or 0):02d}"
-            for slot in all_slots:
-                if slot["start"] == pref:
-                    chosen = slot
-                    break
+    if pref and len(days) == 1:
+        # Exactly the time that was asked for, even one that is not on the half-hour grid ("4:15")
+        day = days[0]
+        (w_start, w_end), busy_blocks = states[day]
+        start_dt = datetime(day.year, day.month, day.day, int(pref[:2]), int(pref[3:]), tzinfo=ref_tz)
+        end_dt = start_dt + timedelta(minutes=duration)
+        problem = None
+        if start_dt < now:
+            problem = "has already passed"
+        elif start_dt < w_start or end_dt > w_end:
+            problem = f"is outside your working hours ({w_start:%H:%M} to {w_end:%H:%M})"
+        else:
+            clash = next(((bs, be) for bs, be in busy_blocks if bs < end_dt and be > start_dt), None)
+            if clash:
+                problem = f"is busy: you have an event on your calendar from {clash[0]:%H:%M} to {clash[1]:%H:%M}"
+        if problem is None:
+            chosen = {"date": day.strftime("%Y-%m-%d"), "start": pref, "end": end_dt.strftime("%H:%M")}
+        else:
+            near = sorted(sorted(all_slots, key=lambda sl: abs(minutes(sl["start"]) - minutes(pref)))[:5], key=lambda sl: sl["start"])
+            if near:
+                return {
+                    "booked": False,
+                    "message": f"The time {pref} {problem}. These are the closest free times:" + note,
+                    "available_slots": near,
+                    "attendees": attendee_emails,
+                    "unchecked": unchecked,
+                }
+            later = await next_days_slots(day, minutes(pref))
+            return {
+                "booked": False,
+                "message": (f"The time {pref} {problem}, and nothing else fits on {day.strftime('%Y-%m-%d')}. "
+                            + ("The closest free times on the next days:" if later else "I found no free time in the next week.") + note),
+                "available_slots": later,
+                "attendees": attendee_emails,
+                "unchecked": unchecked,
+            }
+    elif pref:
+        for slot in all_slots:
+            if slot["start"] == pref:
+                chosen = slot
+                break
         if not chosen:
             return {
                 "booked": False,
-                "message": f"The time {preferred_time} is busy. Here are available slots:",
+                "message": f"The time {pref} is busy on those days. Here are your free times:" + note,
                 "available_slots": all_slots[:8],
                 "attendees": attendee_emails,
+                "unchecked": unchecked,
             }
+    elif not all_slots:
+        later = await next_days_slots(days[-1] if days else now.date()) if not (date_start and date_end) else []
+        return {
+            "booked": False,
+            "message": (f"You have no free {duration}-minute slot on {scope}. "
+                        + ("The first free times on the next days:" if later else "Try another date.") + note),
+            "available_slots": later,
+            "attendees": attendee_emails,
+            "unchecked": unchecked,
+        }
     elif auto or len(all_slots) == 1:
         chosen = all_slots[0]
 
     if not chosen:
         return {
             "booked": False,
-            "message": f"Found {len(all_slots)} available slot(s):",
+            "message": f"Your free times on {scope}:" + note if len(days) == 1 else f"Found {len(all_slots)} free slot(s):" + note,
             "available_slots": all_slots[:8],
             "attendees": attendee_emails,
+            "unchecked": unchecked,
         }
 
     # Booking sends calendar invites to other people, so nothing is booked from a request alone: the proposed time goes back
     # first (with other free times), and the person pressing a time books it through /assistant/confirm-booking.
     series_count = _series_count(recurrence, chosen["date"])
-    if not booking_params.get("confirmed"):
+    # A time that could not be checked against everyone's calendar is never booked on a chat request alone: only
+    # pressing the time ("picked") books it, and the card says whose calendar was not checked.
+    if not booking_params.get("confirmed") or (unchecked and not booking_params.get("picked")):
         repeats = series_count or 1
         last_date = ""
         repeat_note = ""
@@ -1554,7 +1649,9 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                 f"I can book **\"{title}\"** on {chosen['date']} at {chosen['start']}{repeat_note} with "
                 f"{len(attendee_emails)} attendee(s). Nothing is booked or sent until you confirm."
                 + (f" I couldn't find {', '.join(unmatched)} on your team, so they are not included." if unmatched else "")
+                + _unchecked_note(db, org_id, unchecked, organizer_email)
             ),
+            "unchecked": unchecked,
         }
 
     # Build instances (recurring expands a bounded series)
@@ -1812,6 +1909,7 @@ async def _try_deterministic_booking(
     bp.pop("booking_result", None)
     # the person typed the time themselves, in answer to the booking question: that is the confirmation
     bp["confirmed"] = True
+    bp["picked"] = True
 
     try:
         result = await handle_meeting_booking(bp, db, org_id, organizer_email or "")
@@ -1823,6 +1921,7 @@ async def _try_deterministic_booking(
         return {"type": "answer", "answer": f"I couldn't book the meeting: {result['error']}"}
 
     bp.pop("confirmed", None)  # the confirmation was for this one request, never carried on the card
+    bp.pop("picked", None)
     bp["attendee_emails"] = result.get("attendees", [])
     bp["available_slots"] = result.get("available_slots")
     bp["booking_result"] = result
@@ -4061,6 +4160,7 @@ async def confirm_booking(request: ConfirmBookingRequest, current_user=Depends(g
     bp["preferred_time"] = request.slot.start
     bp["auto"] = False
     bp["confirmed"] = True
+    bp["picked"] = True   # the person pressed this time, even where someone's calendar could not be read
 
     result = await handle_meeting_booking(bp, db, request.organization_id, user_email)
     if result.get("error"):
@@ -4078,7 +4178,7 @@ async def confirm_booking(request: ConfirmBookingRequest, current_user=Depends(g
             "booking_result": result,
         }
     # that time is no longer free: show what is
-    card = {k: v for k, v in bp.items() if k not in ("attendee_names", "confirmed")}
+    card = {k: v for k, v in bp.items() if k not in ("attendee_names", "confirmed", "picked")}
     card.update(
         attendee_emails=result.get("attendees") or bp.get("attendee_emails", []),
         available_slots=result.get("available_slots"),

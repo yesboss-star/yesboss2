@@ -83,8 +83,10 @@ class GoogleCalendar:
         emails: list[str],
         time_min: str,
         time_max: str,
-    ) -> list[dict[str, Any]]:
-        """Returns a list of {start, end} busy blocks across all requested emails."""
+        strict: bool = False,
+    ) -> list[dict[str, Any]] | None:
+        """Returns a list of {start, end} busy blocks across all requested emails. A failed lookup is an empty list
+        (the same as a free day); with strict=True it is None, so the caller can say it could not be checked."""
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.post(
@@ -101,6 +103,8 @@ class GoogleCalendar:
                     busy = []
                     calendars = data.get("calendars", {})
                     for email, cal in calendars.items():
+                        if cal.get("errors") and strict:
+                            return None   # Google could not read that calendar (not shared with us, unknown address)
                         for block in cal.get("busy", []):
                             busy.append({
                                 "email": email,
@@ -111,7 +115,7 @@ class GoogleCalendar:
                 logger.warning("get_freebusy: non-200: %s %s", resp.status_code, resp.text)
         except Exception as e:
             logger.warning("get_freebusy error: %s", e)
-        return []
+        return None if strict else []
 
     @staticmethod
     async def create_event(

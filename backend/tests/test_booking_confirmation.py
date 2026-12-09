@@ -16,6 +16,7 @@ import app.api.assistant as a
 
 DAY = "2099-01-05"
 _REAL_BOOK_PROVIDER_EVENT = a._book_provider_event  # the fixture below swaps the module attribute for a recorder
+_REAL_COLLECT_BUSY = a._collect_busy_blocks
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def cal(offline_db, monkeypatch):
     async def no_token(db, email, org_id):
         return None
 
-    async def busy_blocks(db, org_id, ref_tz, day, emails, tokens):
+    async def busy_blocks(db, org_id, ref_tz, day, emails, tokens, unchecked=None):
         blocks = []
         for h, m in busy:
             start = datetime(day.year, day.month, day.day, h, m, tzinfo=ref_tz)
@@ -537,3 +538,121 @@ def test_the_go_ahead_is_not_left_on_the_card(cal, monkeypatch):
     resp = _ask(cal, monkeypatch, _full(cal))
     assert resp.booking_params is not None
     assert "confirmed" not in resp.booking_params.model_dump()
+
+
+# ---------------------------------------------------------------- the calendars really are read, the organizer's included
+def _zoho_busy(monkeypatch, by_token):
+    """Zoho free/busy as the real service answers it: UTC times with a trailing Z. None = the lookup failed."""
+    from app.core.zoho import ZohoCalendar
+
+    async def fake(token, email, start, end, strict=False):
+        return by_token.get(token)
+
+    monkeypatch.setattr(ZohoCalendar, "check_freebusy", staticmethod(fake))
+
+
+def test_zoho_busy_times_in_utc_with_a_z_are_read(cal, monkeypatch):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    _zoho_busy(monkeypatch, {"tok-att": [{"startTime": "20990105T043000Z", "endTime": "20990105T050000Z", "fbtype": "busy"}]})
+    unchecked: list = []
+    ist = ZoneInfo("Asia/Kolkata")
+    blocks = asyncio.run(_REAL_COLLECT_BUSY(cal.db, cal.org, ist, date(2099, 1, 5), [cal.emp], {cal.emp: ("zoho", "tok-att")}, unchecked))
+    assert [(b[0].strftime("%H:%M"), b[1].strftime("%H:%M")) for b in blocks] == [("10:00", "10:30")]   # 04:30 UTC is 10:00 IST
+    assert unchecked == []
+
+
+def test_a_calendar_that_cannot_be_read_is_reported_not_taken_as_free(cal, monkeypatch):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    _zoho_busy(monkeypatch, {"tok-att": None})
+    unchecked: list = []
+    asyncio.run(_REAL_COLLECT_BUSY(cal.db, cal.org, ZoneInfo("Asia/Kolkata"), date(2099, 1, 5),
+                                   [cal.emp, "nobody@test.local"], {cal.emp: ("zoho", "tok-att")}, unchecked))
+    assert unchecked == [cal.emp, "nobody@test.local"]   # a failed lookup, and a person with no calendar connected
+
+
+def test_the_organizers_own_busy_time_blocks_the_booking(cal, monkeypatch):
+    monkeypatch.setattr(a, "_collect_busy_blocks", _REAL_COLLECT_BUSY)
+    _zoho_busy(monkeypatch, {"tok-organizer": [{"startTime": "20990105T043000Z", "endTime": "20990105T050000Z"}]})
+    result = run(cal, preferred_time="10:00", confirmed=True)
+    assert result["booked"] is False and "busy" in result["message"] and cal.calls == []
+    assert "10:00" not in [s["start"] for s in result["available_slots"]]
+
+
+def test_a_time_is_never_booked_straight_away_when_your_own_calendar_cannot_be_read(cal, monkeypatch):
+    monkeypatch.setattr(a, "_collect_busy_blocks", _REAL_COLLECT_BUSY)
+    _zoho_busy(monkeypatch, {"tok-organizer": None})   # the organizer's calendar lookup fails
+    result = run(cal, preferred_time="10:00", confirmed=True)
+    assert result["booked"] is False and result["needs_confirmation"] is True and cal.calls == []
+    assert result["unchecked"] == [cal.owner_email] and "could not read your calendar" in result["message"]
+
+
+def test_pressing_that_time_books_it_even_so(cal, monkeypatch):
+    monkeypatch.setattr(a, "_collect_busy_blocks", _REAL_COLLECT_BUSY)
+    _zoho_busy(monkeypatch, {"tok-organizer": None})
+    out = asyncio.run(a.confirm_booking(request_for(cal), current_user=owner(cal)))
+    assert out["type"] == "answer" and out["booking_result"]["booked"] is True and len(cal.calls) == 1
+
+
+def test_a_direct_chat_booking_with_an_unreadable_calendar_shows_the_card(cal, monkeypatch):
+    monkeypatch.setattr(a, "_collect_busy_blocks", _REAL_COLLECT_BUSY)
+    _zoho_busy(monkeypatch, {"tok-organizer": None})
+    resp = _ask(cal, monkeypatch, _full(cal))
+    assert resp.type == "meeting_booking" and cal.calls == []
+    assert "could not read your calendar" in resp.answer
+
+
+# ---------------------------------------------------------------- only YOUR calendar decides; the answer is smart, not "no slots"
+def test_only_the_organizers_calendar_is_read_not_the_invitees(cal, monkeypatch):
+    seen = []
+
+    async def spy(db, org_id, ref_tz, day, emails, tokens, unchecked=None):
+        seen.append(list(emails))
+        return []
+
+    monkeypatch.setattr(a, "_collect_busy_blocks", spy)
+    result = run(cal, preferred_time="10:00")
+    assert seen == [[cal.owner_email]] and result["needs_confirmation"] is True
+
+
+def test_a_free_time_that_is_not_on_the_half_hour_is_still_honoured(cal):
+    result = run(cal, preferred_time="10:15")
+    assert result["needs_confirmation"] is True and result["slot"]["start"] == "10:15" and result["slot"]["end"] == "10:45"
+
+
+def test_a_busy_time_says_why_and_offers_the_closest_free_times_in_order(cal):
+    cal.busy.append((13, 0))   # a 30-minute event at 13:00
+    result = run(cal, preferred_time="13:00")
+    assert result["booked"] is False and "busy" in result["message"] and "13:00 to 13:30" in result["message"]
+    starts = [sl["start"] for sl in result["available_slots"]]
+    assert starts == sorted(starts) and len(starts) == 5 and "13:00" not in starts
+    assert {"12:30", "13:30"} <= set(starts), "the nearest times either side of the one asked for must come first"
+
+
+def test_a_time_outside_working_hours_says_so(cal):
+    result = run(cal, preferred_time="21:00")
+    assert result["booked"] is False and "outside your working hours" in result["message"]
+    assert result["available_slots"], "free times inside working hours are still suggested"
+
+
+def test_a_time_that_has_passed_says_so(cal):
+    result = run(cal, preferred_time="10:00", date="2001-01-05")
+    assert result["booked"] is False and "already passed" in result["message"]
+
+
+def test_a_fully_booked_day_offers_the_next_days_instead_of_no_slots(cal, monkeypatch):
+    async def busy_on_the_day(db, org_id, ref_tz, day, emails, tokens, unchecked=None):
+        if day.strftime("%Y-%m-%d") != DAY:
+            return []
+        start = datetime(day.year, day.month, day.day, 9, 0, tzinfo=ref_tz)
+        return [(start, start + timedelta(hours=9))]
+
+    monkeypatch.setattr(a, "_collect_busy_blocks", busy_on_the_day)
+    result = run(cal, preferred_time="17:00")
+    assert result["booked"] is False and "nothing else fits" in result["message"]
+    days = [sl["date"] for sl in result["available_slots"]]
+    assert days and DAY not in days and days == sorted(days)
+    assert all(sl["start"] == "17:00" for sl in result["available_slots"]), "the same time on other days comes first"

@@ -32,6 +32,7 @@ import MultiRequestCard, { type MultiChoice } from "@/components/capture/MultiRe
 import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
 import RobotLoader from "@/components/RobotLoader";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { looksLikeBookingRequest } from "@/lib/bookingIntent";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
   Badge, Button,
@@ -1028,6 +1029,18 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     if (mode === "brainstorm" || mode === "need" || mode === "journal" || mode === "book") pickMode(mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the page and the person are known
   }, [organization?.id, role, workReady]);
+
+  // Saying "set up a meeting with Prince at 3pm" in plain words switches the Book meeting chip on by itself, so it is
+  // handled exactly as if the chip had been chosen first. Taking the chip off again is respected until the box is emptied.
+  const bookingChipDismissed = useRef(false);
+  useEffect(() => {
+    if (!input.trim()) {
+      bookingChipDismissed.current = false;
+      return;
+    }
+    if (composeMode || attachedFile || bookingChipDismissed.current) return;
+    if (looksLikeBookingRequest(input)) setComposeMode("book");
+  }, [input, composeMode, attachedFile]);
 
   const openPicker = (kind: "document" | "image") => {
     setMenu(null);
@@ -3124,7 +3137,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                 return (
                   <span style={{ background: colour }} className="mb-1 ml-1 inline-flex items-center gap-1.5 rounded-full border-2 border-outline py-0.5 pl-2.5 pr-1 text-xs font-extrabold text-[#111]">
                     <ChipIcon className="h-3.5 w-3.5" /> {chip}
-                    <button type="button" onClick={() => setComposeMode(null)} aria-label={`Remove ${chip}`} className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-white/60">
+                    <button type="button" onClick={() => { if (composeMode === "book") bookingChipDismissed.current = true; setComposeMode(null); }} aria-label={`Remove ${chip}`} className="grid h-4 w-4 cursor-pointer place-items-center rounded-full hover:bg-white/60">
                       <X className="h-3 w-3" />
                     </button>
                   </span>
@@ -3354,7 +3367,7 @@ function BookingCard({
         >
           Confirm and send invites
         </button>
-        <p className="text-[10px] text-text-muted">{done ? "Booked. Ask again to book another time." : "Nothing is booked or sent until you confirm. To change the time, just say so."}</p>
+        <p className="text-[10px] text-text-muted">{done ? "This meeting is booked and the invites are sent. To book another, just ask." : "Nothing is booked or sent until you confirm. To change the time, just say so."}</p>
       </div>
     );
   }
@@ -3383,7 +3396,7 @@ function BookingCard({
           </button>
         ))}
       </div>
-      <p className="text-[10px] text-text-muted">{done ? "Booked. Ask again to book another time." : confirming ? "Nothing is booked or sent until you press a time." : "Pressing a time books it and sends the invites."}</p>
+      <p className="text-[10px] text-text-muted">{done ? "This meeting is booked and the invites are sent. To book another, just ask." : confirming ? "Nothing is booked or sent until you press a time." : "Pressing a time books it and sends the invites."}</p>
     </div>
   );
 }

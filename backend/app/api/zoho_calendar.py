@@ -3,6 +3,7 @@ import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from ..api.websocket import manager as ws_manager
 from ..core.database import get_database
 from ..core.notification_service import create_and_deliver
 from ..core.zoho import ZohoCalendar, ZohoOAuth
+from ..core.zoho.calendar import parse_stamp
 from ..dependencies.auth import get_current_user_optional
 from ..dependencies.scope import email_is_org_member, primary_org_id
 
@@ -248,12 +250,12 @@ async def check_freebusy(
             fb_start = b.get("startTime", "")
             fb_end = b.get("endTime", "")
             if fb_start and fb_end:
-                try:
-                    s = datetime.strptime(fb_start.replace("T", ""), "%Y%m%d%H%M%S")
-                    e = datetime.strptime(fb_end.replace("T", ""), "%Y%m%d%H%M%S")
+                # Zoho answers in UTC with a trailing Z: read it as such, then show it in the caller's local time
+                s = parse_stamp(fb_start, ZoneInfo("Asia/Kolkata"))
+                e = parse_stamp(fb_end, ZoneInfo("Asia/Kolkata"))
+                if s is not None and e is not None:
+                    s, e = s.astimezone(ZoneInfo("Asia/Kolkata")), e.astimezone(ZoneInfo("Asia/Kolkata"))
                     all_busy.append({"start": s.strftime("%H:%M"), "end": e.strftime("%H:%M")})
-                except Exception:
-                    pass
 
     datetime.strptime(f"{date} {from_time}", "%Y-%m-%d %H:%M")
     datetime.strptime(f"{date} {to_time}", "%Y-%m-%d %H:%M")

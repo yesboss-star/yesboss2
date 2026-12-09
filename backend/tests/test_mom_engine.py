@@ -477,3 +477,13 @@ async def test_an_ai_re_read_of_a_table_row_is_not_added_twice():
 
     built = await mom.analyse(_Db(), "org1", data=None, filename="n.txt", text=text, ask_ai=ask)
     assert [i["title"] for i in built["items"]] == ["Share the test report with the customer Mira to follow up"]
+
+
+async def test_the_same_action_for_two_workstreams_stays_two_tasks_but_an_identical_row_is_one():
+    head = "| Action | Workstream | Owner | Due |" + NL + "|---|---|---|---|" + NL
+    text = ("Meeting Date: 01-12-2026" + NL + head
+            + "| Proceed with go-live | Plant A | Mira | Friday |" + NL
+            + "| Proceed with go-live | Plant B | Mira | Friday |" + NL
+            + "| Proceed with go-live | Plant B | Mira | Friday |" + NL)
+    built = await mom.analyse(_Db(), "org1", data=None, filename="n.txt", text=text, ask_ai=None)
+    assert len(built["items"]) == 2

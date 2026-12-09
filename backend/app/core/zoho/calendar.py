@@ -72,8 +72,10 @@ class ZohoCalendar:
 
     @staticmethod
     async def check_freebusy(
-        user_token: str, email: str, start: str, end: str
-    ) -> list[dict]:
+        user_token: str, email: str, start: str, end: str, strict: bool = False
+    ) -> list[dict] | None:
+        """Busy blocks of one person. A failed lookup is an empty list, which looks the same as a free day;
+        with strict=True it is None instead, so the caller can say the calendar could not be checked."""
         url = f"{settings.ZOHO_CALENDAR_API_URL}/calendars/freebusy"
         try:
             async with httpx.AsyncClient(timeout=15) as client:
@@ -87,15 +89,19 @@ class ZohoCalendar:
                     data = resp.json()
                     logger.info("freebusy: response keys=%s", list(data.keys()) if isinstance(data, dict) else type(data).__name__)
                     # Try different response formats
-                    fb = data.get("freebusy") or data.get("data") or data.get("result") or []
+                    fb = data.get("freebusy") if isinstance(data, dict) else None
+                    if fb is None and isinstance(data, dict):
+                        fb = data.get("data") or data.get("result")
                     if isinstance(fb, list):
                         return fb
+                    if fb is None and isinstance(data, dict):
+                        return []   # a day with nothing on it carries no list at all
                     logger.warning("freebusy: unexpected format: %s", str(data)[:500])
                 else:
                     logger.warning("freebusy: non-200: %s %s", resp.status_code, resp.text)
         except Exception as e:
             logger.warning("Free/busy error: %s", e)
-        return []
+        return None if strict else []
 
     @staticmethod
     async def create_event(
@@ -159,3 +165,24 @@ class ZohoCalendar:
         except Exception as e:
             logger.warning("delete_event error: %s", e)
         return False
+
+
+
+def parse_stamp(value: str, default_tz):
+    """A Zoho calendar time such as 20261209T043000Z (UTC), 20261209T100000+0530 or 20261209T100000 (the person's own
+    time zone) as an aware datetime. Zoho answers free/busy in UTC with a trailing Z; reading it as a plain local time
+    failed on that Z, so every busy block was dropped and any time looked free."""
+    import re
+    from datetime import UTC, datetime, timedelta, timezone
+
+    found = re.match(r"^(\d{8})T?(\d{6})(Z|[+-]\d{4})?$", (value or "").strip())
+    if not found:
+        return None
+    naive = datetime.strptime(found.group(1) + found.group(2), "%Y%m%d%H%M%S")
+    zone = found.group(3)
+    if zone == "Z":
+        return naive.replace(tzinfo=UTC)
+    if zone:
+        offset = timedelta(hours=int(zone[1:3]), minutes=int(zone[3:5]))
+        return naive.replace(tzinfo=timezone(offset if zone[0] == "+" else -offset))
+    return naive.replace(tzinfo=default_tz)

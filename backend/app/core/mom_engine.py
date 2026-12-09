@@ -854,7 +854,8 @@ def build_items(rows: list[ActionRow], doc: MomDoc, members: list[dict], *, org_
                 r"\b(by|before|within|this week|next week|end of (?:the )?(?:week|month))\b", row.title, re.I):
             deadline = resolve_deadline(row.title, anchor, today)      # "Send the quote by Friday"
         priority = read_priority(row.priority_text, row.due_text, row.status_text, row.title)
-        dup_key = (row.title.lower(), tuple(owner.emails), _key(row.owner_text))
+        # the same wording for another workstream/module is another task; only an identical row is a repeat
+        dup_key = (row.title.lower(), tuple(owner.emails), _key(row.owner_text), _key(row.description))
         if dup_key in seen:
             continue                                                             # the same row twice
         seen.add(dup_key)
