@@ -409,3 +409,59 @@ def test_a_parenthesised_company_after_a_name_marks_that_person_as_outside():
 def test_a_person_is_not_outside_just_because_a_title_is_in_brackets():
     pairs = mom._split_names("Mira Joshi (QA Lead), Dev Patel")
     assert pairs == [("Mira Joshi", ""), ("Dev Patel", "")]
+
+
+# ---------------------------------------------------------------- a customer who shares a name with one of ours
+def _built(text, org="Acme Test"):
+    doc = mom.read_mom(None, "", text)
+    return mom.build_items(mom.action_rows(doc), doc, TEAM, org_names=[org], today=TODAY)["items"]
+
+
+NL = chr(10)
+HEAD = "| Action | Owner | Due |" + NL + "|---|---|---|" + NL
+
+
+def test_a_name_written_with_the_customer_company_is_the_customers_and_our_point_of_contact_tracks_it():
+    text = ("Customer: Zed Corp" + NL + "Acme Test POC: Dev" + NL + HEAD + "| Send the drawings | Mira (Zed Corp) | Friday |" + NL)
+    item = _built(text)[0]
+    assert item["assignee_emails"] == ["dev@acme.test"] and item["client_side"] and item["owner_status"] == "sure"
+    assert "point of contact" in item["owner_reason"]
+
+
+def test_the_customers_full_name_is_not_our_member_with_the_same_first_name():
+    text = ("Attendees: Acme Test: Mira Joshi, Dev Patel; Zed Corp: Mira Rao" + NL + "Acme Test POC: Dev" + NL
+            + HEAD + "| Approve the quote | Mira Rao | Friday |" + NL + "| Share the plan | Mira Joshi | Friday |" + NL)
+    approve, share = _built(text)
+    assert approve["assignee_emails"] == ["dev@acme.test"] and approve["client_side"]
+    assert share["assignee_emails"] == ["mira@acme.test"] and not share["client_side"]
+
+
+def test_a_bare_shared_first_name_is_asked_not_guessed():
+    text = ("Attendees: Acme Test: Mira Joshi, Dev Patel; Zed Corp: Mira Rao" + NL + HEAD + "| Confirm the visit | Mira | Friday |" + NL)
+    item = _built(text)[0]
+    assert item["owner_status"] == "pick" and item["assignee_emails"] == []
+    assert [c["email"] for c in item["assignee_suggestions"]] == ["mira@acme.test"]
+    assert "customer" in item["owner_reason"].lower()
+
+
+def test_the_item_itself_can_name_who_follows_up_with_the_customer():
+    text = ("Attendees: Acme Test: Mira Joshi, Dev Patel; Zed Corp: Mira Rao" + NL
+            + "| Action | Owner | Due |" + NL + "|---|---|---|" + NL
+            + "| Send the test report. Dev to follow up | Mira Rao | Friday |" + NL
+            + "| Send the invoice. Mira Joshi to follow up | Mira Rao | Friday |" + NL
+            + "| Send the notes. Mira to follow up | Mira Rao | Friday |" + NL)
+    dev, mira_full, bare = _built(text)
+    assert dev["assignee_emails"] == ["dev@acme.test"] and "named in the item" in dev["owner_reason"]
+    assert mira_full["assignee_emails"] == ["mira@acme.test"]            # written in full: ours
+    assert bare["assignee_emails"] == []                                 # a bare "Mira" could be the customer's
+
+
+def test_the_customers_own_contact_line_is_not_ours():
+    text = ("Customer: Zed Corp" + NL + "Zed Corp POC: Dev" + NL + HEAD + "| Send the drawings | Zed Corp | Friday |" + NL)
+    item = _built(text)[0]
+    assert item["assignee_emails"] == [] and item["client_side"]
+
+
+def test_a_customer_item_with_nobody_to_track_it_asks():
+    item = _built("Customer: Zed Corp" + NL + HEAD + "| Send the drawings | Mira (Zed Corp) | Friday |" + NL)[0]
+    assert item["owner_status"] == "needs_owner" and item["client_side"]

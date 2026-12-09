@@ -212,7 +212,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                   </div>
                 )}
                 {!resolved && isSure(s) && s.client_side && s.owner_status === "sure" && (
-                  <p className="text-xs text-text-muted">Also involves the customer: you track it.</p>
+                  <p className="text-xs text-text-muted">{s.reason || "Also involves the customer."}</p>
                 )}
                 {!resolved && s.duplicate_of && (
                   <p className="text-xs text-amber-400">Looks like a task that is already open: “{s.duplicate_of}”. Skip it unless it is new.</p>

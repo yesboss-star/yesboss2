@@ -486,7 +486,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
                   {!t.skip && (
                     <p className={`text-xs mt-2 ${isClear(t) ? "text-emerald-400" : "text-amber-400"}`}>
                       {isClear(t)
-                        ? `Owner: ${t.assignee_names?.length ? t.assignee_names.join(" and ") : t.assignee_name || t.owner_text || t.assignee_email}${t.client_side ? " (also involves the customer, so they track it)" : ""}`
+                        ? `Owner: ${t.assignee_names?.length ? t.assignee_names.join(" and ") : t.assignee_name || t.owner_text || t.assignee_email}${t.client_side ? ` (${t.owner_reason || "customer side, so they track it"})` : ""}`
                         : `${t.owner_status === "pick" ? "Which one is meant?" : "Who should own this?"}${t.owner_text ? ` The minutes say “${t.owner_text}”.` : ""}${t.owner_reason ? ` ${t.owner_reason}.` : ""}`}
                     </p>
                   )}

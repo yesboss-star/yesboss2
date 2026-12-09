@@ -99,6 +99,8 @@ class MomDoc:
     attendee_orgs: dict[str, str] = field(default_factory=dict)   # name -> the company it was listed under ("Zed Corp: Ketan")
     paragraphs: list[str] = field(default_factory=list)      # in reading order, tables excluded
     tables: list[Table] = field(default_factory=list)
+    customers: list[str] = field(default_factory=list)       # "Customer: Zed Corp": companies on the other side
+    contacts: list[tuple[str, str]] = field(default_factory=list)   # ("Value Score POC", "Prince"): who handles the customer
 
 
 @dataclass
@@ -250,11 +252,31 @@ def _cell(value: Any) -> str:
 _NUMBERED_HEADING = re.compile(r"^\s*\d{1,2}[.)]\s+\S")
 
 
+_CUSTOMER_LABEL = re.compile(r"^(customer|client|customer name|client name|account|prospect)$")
+_CONTACT_LABEL = re.compile(r"\b(poc|spoc|point of contact|account owner|account manager|relationship owner|"
+                            r"relationship manager|coordinator|internal contact|single point)\b")
+
+
+def _note_meta(doc: MomDoc, label: str, value: str) -> None:
+    """Meeting details that say who the customer is and which of our people handles them."""
+    lab = _key(label)
+    if not lab or not _norm(value):
+        return
+    if _CUSTOMER_LABEL.match(lab):
+        doc.customers.append(re.sub(r"\([^)]*\)", "", value).strip(" .-"))
+    elif _CONTACT_LABEL.search(lab):
+        doc.contacts.append((label, _norm(value)))
+
+
+_META_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z &/()\-]{1,40}?)\s*:\s*(.{1,120})$")
+
+
 def _meta_from_pairs(doc: MomDoc, pairs: list[tuple[str, str]]) -> None:
     for label, value in pairs:
         lab = _key(label)
         if not value:
             continue
+        _note_meta(doc, label, value)
         if "date" in lab.split() and "meeting" in lab.split() or lab in ("date", "date of meeting", "meeting date"):
             doc.meeting_date = doc.meeting_date or parse_date(value, default_year=today_local().year)
         elif lab.startswith(("attendees", "attendee", "participants", "present")):
@@ -453,6 +475,10 @@ def read_mom(data: bytes | None, filename: str = "", text: str = "") -> MomDoc:
             logger.warning("MoM structure read failed for %s: %s", filename, e)
     if doc is None:
         doc = read_text(text)
+    for line in doc.paragraphs:                       # "Customer: Zed Corp", "Value Score POC: Prince" written as plain lines
+        m = _META_LINE.match(line)
+        if m:
+            _note_meta(doc, m.group(1), m.group(2))
     if doc.meeting_date is None:
         doc.meeting_date = date_from_filename(filename)
     doc.attendees = list(dict.fromkeys(a for a in doc.attendees if a))
@@ -602,10 +628,42 @@ def match_person(token: str, members: list[dict], attendee_emails: set[str]) -> 
     return first, kind
 
 
+def _mentions_org(text: str, orgs: set[str]) -> bool:
+    k = " " + _key(text) + " "
+    return any(o and (" " + o + " ") in k for o in orgs)
+
+
+def tracker_in_text(text: str, members: list[dict], blocked: set[str]) -> list[str]:
+    """A team member the item itself hands the follow-up to: "Prince to follow up", "owned by Prince".
+    Only when exactly one person is named that way. A first name the customer's people also have counts only when
+    written in full ("Krisha Suchak to follow up"), never as a bare "Krisha"."""
+    found: list[str] = []
+    for m in members:
+        words = _member_words(m)
+        if not words or (words[0] in blocked and len(words) < 2):
+            continue
+        if words[0] in blocked:
+            name = r"\s+".join(re.escape(w) for w in words)                 # the full name only
+        else:
+            name = re.escape(words[0]) + r"(?:\s+" + re.escape(words[-1]) + ")?"
+        does = rf"\b{name}(?:\s+(?:sir|madam|ji))?\s+(?:to|will|shall|should|must|can|is going to)\b"
+        handed = rf"\b(?:assigned to|owned by|handled by|followed up by|tracked by|owner[:\-]?)\s+{name}\b"
+        if re.search(does, text, re.I) or re.search(handed, text, re.I):
+            found.append(m["email"].lower())
+    return list(dict.fromkeys(found)) if len(set(found)) == 1 else []
+
+
 def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | None = None,
-                  org_names: list[str] | None = None, external: set[str] | None = None) -> Owner:
-    """Who a written owner means. See the module doc: sure only when the team has exactly that person."""
+                  org_names: list[str] | None = None, external: set[str] | None = None,
+                  external_orgs: set[str] | None = None, tracker: list[str] | None = None,
+                  tracker_note: str = "") -> Owner:
+    """Who a written owner means. See the module doc: sure only when the team has exactly that person.
+
+    `external_orgs` are the other side's companies (keys); a part of the owner cell that names one of them, or a
+    name written with one ("Krisha (Zed Corp)"), is the customer's person whatever the team's names are.
+    `tracker` is who handles the customer when the item is theirs: taken from the item or the minutes' point of contact."""
     attendees = {a.lower() for a in (attendees or set())}
+    external_orgs = external_orgs or set()
     raw = _norm(owner_text)
     if _key(raw) in _PLACEHOLDER_KEYS:
         return Owner(reason="No owner is written for this item")
@@ -621,6 +679,7 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
     pick: list[dict] = []
     unresolved: list[str] = []
     company = group = client = False
+    clash = ""
     for part in parts:
         cleaned = _clean_name(part)
         pk = _key(cleaned)
@@ -629,8 +688,17 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
         if pk in own or any(pk.startswith(o + " ") for o in own if o):
             company = True
             continue
-        if external and pk in external:               # listed in the minutes under another company: never one of ours
-            client = True
+        if _mentions_org(part, external_orgs) or re.search(r"\b(customer|client)\b", part, re.I):
+            client = True                              # "Krisha (Zed Corp)", "Zed Corp - Krisha", "Krisha (customer)"
+            continue
+        if external and pk in external:
+            theirs = [m for m in members if match_person(cleaned, [m], attendees)[0]]
+            if not theirs or len(pk.split()) > 1:      # a name only the other company has, or their full name: not ours
+                client = True
+                continue
+            # the same first name is on both sides and nothing in the cell says which: ask, never guess
+            pick.extend(_public(m) for m in theirs)
+            clash = cleaned
             continue
         matches, how = match_person(cleaned, members, attendees)
         if len(matches) == 1 and how != "similar":
@@ -655,7 +723,11 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
         return Owner("sure", sure, [], note, client_side=bool(client or unresolved))
     if pick:
         uniq = list({c["email"]: c for c in pick}.values())
-        return Owner("pick", sure, uniq, "More than one person on the team could be meant", False)
+        why = (f"“{clash}” is also the name of someone from the customer's side: which one is meant?"
+               if clash else "More than one person on the team could be meant")
+        return Owner("pick", sure, uniq, why, False)
+    if client and tracker:                             # the customer's item: our own person tracks it
+        return Owner("sure", tracker, [], tracker_note or "Customer side: this team member tracks it", True)
     if company:
         return Owner("none", [], suggestions, "Owned by the company, not a named person", False)
     if group:
@@ -733,6 +805,21 @@ def build_items(rows: list[ActionRow], doc: MomDoc, members: list[dict], *, org_
         if len(matches) == 1 and how != "similar":
             attendee_emails.add(matches[0]["email"].lower())
 
+    # The other side's companies: named as the customer, or the labels their people were listed under.
+    external_orgs = {_key(c) for c in doc.customers if c and not is_own(c)}
+    external_orgs |= {_key(doc.attendee_orgs[n]) for n in outside_names}
+    external_orgs.discard("")
+    blocked = {w for k in external for w in [k.split()[0]]}          # first names that belong to the customer's people
+    # Who handles the customer for us, when the minutes say so ("Value Score POC: Prince")
+    contact: list[str] = []
+    for label, value in doc.contacts:
+        if _mentions_org(label, external_orgs) and not _mentions_org(label, own):
+            continue                                                  # "Zed Corp POC": the customer's own contact
+        for part in re.split(r";|&|,|/|\band\b", value):
+            found, how = match_person(part, members, attendee_emails)
+            if len(found) == 1 and how != "similar" and found[0]["email"].lower() not in contact:
+                contact.append(found[0]["email"].lower())
+
     items: list[dict] = []
     skipped: list[dict] = []
     seen: set[tuple] = set()
@@ -740,7 +827,13 @@ def build_items(rows: list[ActionRow], doc: MomDoc, members: list[dict], *, org_
         if is_done(row.status_text):
             skipped.append({"title": row.title, "status": row.status_text})
             continue
-        owner = resolve_owner(row.owner_text, members, attendee_emails, org_names, external)
+        named = tracker_in_text(f"{row.title}. {row.description}", members, blocked)
+        tracker = named or contact
+        who = ", ".join(names.get(e, e) for e in tracker)
+        note = (f"Customer side: {who} is named in the item and tracks it" if named
+                else f"Customer side: {who} is the point of contact in the minutes and tracks it")
+        owner = resolve_owner(row.owner_text, members, attendee_emails, org_names, external,
+                              external_orgs, tracker, note)
         anchor = parse_date(row.meeting_text, default_year=today.year) or doc.meeting_date
         deadline = resolve_deadline(row.due_text, anchor, today)
         if deadline.kind == "none" and not row.due_text and re.search(
