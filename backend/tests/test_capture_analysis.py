@@ -138,6 +138,28 @@ def test_meeting_minutes_are_recognised_and_mined(world):
     assert all(s["status"] == "pending" for s in cap["suggestions"])
 
 
+def test_a_minutes_table_gets_owners_deadlines_and_flags_from_the_engine(world):
+    """Invented table: a named owner, a team, a completed row, a weekday deadline, a deadline that is an event."""
+    world.login(EMP)
+    table = chr(10).join([
+        "Meeting Date: 01-12-2026",
+        "| Sr No | Action Item | Owner | Timeline | Status |", "|---|---|---|---|---|",
+        "| 1 | Share the revised quotation | Emma | Friday | Open |",
+        "| 2 | Train the floor staff | Both teams | This week | Open |",
+        "| 3 | Old item | Mark | 01-11-2026 | Completed |",
+        "| 4 | Prepare the demo | Mark Sir | Before next demo | Open |",
+    ])
+    cap = world.analyze(world.create(text=table, title="Weekly review", kind="mom"))
+    by = {s["title"]: s for s in cap["suggestions"]}
+    assert set(by) == {"Share the revised quotation", "Train the floor staff", "Prepare the demo"}   # the completed row is skipped
+    quote = by["Share the revised quotation"]
+    assert quote["owner_status"] == "sure" and quote["assignee_emails"] == [EMP[1]] and quote["due_date"] == "2026-12-04T23:59:59"
+    team = by["Train the floor staff"]
+    assert team["owner_status"] == "needs_owner" and team["assignee_emails"] == []
+    demo = by["Prepare the demo"]
+    assert demo["assignee_emails"] == [MGR[1]] and demo["due_date"] is None and "demo" in demo["due_note"].lower()
+
+
 def test_the_users_own_kind_is_never_overridden(world):
     world.login(EMP)
     cap = world.analyze(world.create(text=MOM, kind="idea"))

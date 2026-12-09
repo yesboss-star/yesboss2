@@ -36,6 +36,7 @@ REVIEW_BELOW = 0.5  # classification confidence under this goes to "needs review
 AI_KINDS = ("note", "mom", "report", "idea", "question", "other")  # the model never picks "journal"
 MAX_TEXT_FOR_AI = 12_000
 MAX_SUGGESTIONS = 10
+MAX_MOM_SUGGESTIONS = 150  # minutes of a long review hold far more actions than a note does
 MAX_LINKS = 12
 STUCK_AFTER = timedelta(minutes=10)
 LLM_TIMEOUT_SECONDS = 60
@@ -418,6 +419,56 @@ def validate_analysis(raw: dict, ctx: dict) -> dict[str, Any]:
     }
 
 
+
+# ---------------------------------------------------------------- meeting minutes: the shared MoM engine
+def _file_for(db, capture: dict) -> tuple[bytes | None, str]:
+    """The uploaded file behind a capture (its bytes keep Word/Excel tables with their column headings), if it is on disk."""
+    import os
+
+    ref = capture.get("raw_ref") or {}
+    if ref.get("type") != "file" or not ref.get("id"):
+        return None, capture.get("title") or ""
+    doc = db.documents.find_one({"file_id": ref["id"], "org_id": capture.get("org_id")}) or {}
+    path = str(doc.get("file_path") or "").replace("\\", "/")
+    name = doc.get("filename") or capture.get("title") or ""
+    if path.startswith("uploads/") and ".." not in path and os.path.isfile(path):
+        try:
+            with open(path, "rb") as handle:
+                return handle.read(), name
+        except OSError:
+            pass
+    return None, name
+
+
+async def mom_suggestions(db, capture: dict) -> list[dict]:
+    """Action items of meeting minutes, owners and deadlines resolved by the same engine as the Meetings upload."""
+    from . import mom_engine
+    from .ai_client import get_ai_response
+
+    data, filename = _file_for(db, capture)
+
+    async def ask(prompt: str, system: str) -> str:
+        return await asyncio.wait_for(
+            get_ai_response(prompt, system_prompt=system, temperature=0.1, max_tokens=3000), LLM_TIMEOUT_SECONDS)
+
+    built = await mom_engine.analyse(
+        db, capture["org_id"], data=data, filename=filename, text=capture.get("text") or "",
+        title=capture.get("title") or "", ask_ai=ask if llm_available() else None)
+    out = []
+    for item in built["items"][:MAX_MOM_SUGGESTIONS]:
+        owners = item["assignee_emails"]
+        out.append({
+            "title": _clip(item["title"], 140), "description": _clip(item["description"], 400),
+            "assignee_email": owners[0] if owners else "", "assignee_emails": owners,
+            "due_date": item["due_date"], "priority": item["priority"], "goal_id": None,
+            "reason": _clip(item["owner_reason"] or item["owner_text"], 200),
+            # what the review screen needs to flag the item and offer the one-click choices
+            "owner_status": item["owner_status"], "owner_text": item["owner_text"], "client_side": item["client_side"],
+            "owner_candidates": item["assignee_suggestions"], "due_text": item["due_text"], "due_note": item["due_note"],
+            "due_kind": item["due_kind"], "duplicate_of": item.get("duplicate_of"),
+        })
+    return out
+
 # ---------------------------------------------------------------- orchestration
 def decide_kind(capture: dict, ai_kind: str, confidence: float) -> tuple[str, str, bool]:
     """(kind to store, who chose it, needs a human look). The user's own choice always wins."""
@@ -481,6 +532,13 @@ async def analyze_capture(capture_id: str) -> dict | None:
             result["provider"] = "rules"
 
         kind, kind_source, needs_review = decide_kind(capture, result["kind"], result["kind_confidence"])
+        if kind == "mom":
+            try:
+                from_engine = await mom_suggestions(db, capture)
+                if from_engine:  # nothing found (free text, no model) keeps the general reading's action lines
+                    result["suggestions"] = from_engine
+            except Exception as e:  # the general reading above is still a fair answer
+                logger.warning("Capture %s: MoM engine failed (%s); keeping the general reading", capture_id, e)
         # A re-run keeps what the author already decided and does not offer the same thing twice.
         decided = [s for s in (capture.get("suggestions") or []) if s.get("status") != "pending"]
         decided_titles = {_clip(s.get("title"), 140).lower() for s in decided}

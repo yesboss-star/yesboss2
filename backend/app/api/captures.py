@@ -283,7 +283,8 @@ def _public(capture: dict[str, Any], user, links: list[dict[str, Any]] | None = 
         # Suggestions are the author's to act on; people a capture is shared with do not see them.
         "suggestions": [
             {**{k: s.get(k) for k in ("id", "title", "description", "assignee_email", "due_date", "priority", "goal_id",
-                                      "reason", "status", "task_id")},
+                                      "reason", "status", "task_id", "owner_status", "owner_text", "client_side",
+                                      "owner_candidates", "due_text", "due_note", "due_kind", "duplicate_of")},
              "assignee_emails": _owners_of(s)}
             for s in (capture.get("suggestions") or [])
         ] if author else [],

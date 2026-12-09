@@ -40,6 +40,8 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const [pickingSame, setPickingSame] = useState(false);
   const [sameDate, setSameDate] = useState("");
   const [dates, setDates] = useState<Record<string, string>>({});
+  // an owner chosen on the card for an item the notes left open (one click on a suggested person)
+  const [owners, setOwners] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
@@ -65,12 +67,16 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const shownDate = (s: CaptureSuggestion): string =>
     dates[s.id] || (s.due_date ? s.due_date.slice(0, 10) : deadline === "same" ? sameDate : "");
 
+  const acceptBody = (s: CaptureSuggestion) => {
+    const due = chosenDate(s);
+    return { ...(due ? { due_date: due } : {}), ...(owners[s.id] ? { assignee_email: owners[s.id] } : {}) };
+  };
+
   const act = async (s: CaptureSuggestion, verb: "accept" | "dismiss") => {
     setBusy(s.id);
     setError(null);
     try {
-      const due = chosenDate(s);
-      setCapture((await call(`/${captureId}/suggestions/${s.id}/${verb}`, "POST", verb === "accept" ? (due ? { due_date: due } : {}) : undefined)).capture);
+      setCapture((await call(`/${captureId}/suggestions/${s.id}/${verb}`, "POST", verb === "accept" ? acceptBody(s) : undefined)).capture);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
@@ -82,8 +88,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     for (const s of pending) {
       setBusy(s.id);
       try {
-        const due = chosenDate(s);
-        setCapture((await call(`/${captureId}/suggestions/${s.id}/accept`, "POST", due ? { due_date: due } : {})).capture);
+        setCapture((await call(`/${captureId}/suggestions/${s.id}/accept`, "POST", acceptBody(s))).capture);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong");
         break;
@@ -108,11 +113,17 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     : [];
   const pending = capture.suggestions.filter((s) => s.status === "pending");
   const undated = pending.filter((s) => !s.due_date);
+  // "Sure" = the notes name one clear team member (or you picked one). Everything else waits for a person.
+  const isSure = (s: CaptureSuggestion) => !!owners[s.id] || !s.owner_status || s.owner_status === "sure";
+  const sure = pending.filter(isSure);
+  const open = pending.filter((s) => !isSure(s));
   // Assign waits for the answer when some items have no deadline
   const asking = deadline === "ask" && undated.length > 0;
   const ownersOf = (s: CaptureSuggestion) => {
     const all = s.assignee_emails?.length ? s.assignee_emails : s.assignee_email ? [s.assignee_email] : [];
-    return all.length ? all.map(nameFor).join(" and ") : "you";
+    if (owners[s.id]) return nameFor(owners[s.id]);
+    if (all.length) return all.map(nameFor).join(" and ");
+    return s.owner_status ? "nobody yet" : "you";
   };
 
   return (
@@ -181,6 +192,34 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                 <p className="text-xs text-text-muted">
                   For {ownersOf(s)} · due {chosenDate(s) ? day(`${chosenDate(s)}T00:00:00`) : s.due_date ? day(s.due_date) : "no date"}
                 </p>
+                {!resolved && !isSure(s) && (
+                  <div className="rounded-lg border border-amber-400/40 bg-amber-400/5 p-2 space-y-1.5" role="group" aria-label={`Who owns ${s.title}`}>
+                    <p className="text-xs text-foreground">
+                      {s.owner_status === "pick" ? "Which one is meant" : "Who should own this"}
+                      {s.owner_text ? <span className="text-text-muted"> · the notes say “{s.owner_text}”</span> : null}
+                      {s.client_side ? <span className="text-text-muted"> · customer side</span> : null}
+                      {s.reason ? <span className="block text-text-muted">{s.reason}</span> : null}
+                    </p>
+                    {(s.owner_candidates ?? []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(s.owner_candidates ?? []).map((c) => (
+                          <Button key={c.email} size="sm" variant="outline" onClick={() => setOwners((prev) => ({ ...prev, [s.id]: c.email }))} className="cursor-pointer">
+                            {c.name}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!resolved && isSure(s) && s.client_side && s.owner_status === "sure" && (
+                  <p className="text-xs text-text-muted">Also involves the customer: you track it.</p>
+                )}
+                {!resolved && s.duplicate_of && (
+                  <p className="text-xs text-amber-400">Looks like a task that is already open: “{s.duplicate_of}”. Skip it unless it is new.</p>
+                )}
+                {!resolved && !s.due_date && s.due_note && (
+                  <p className="text-xs text-text-muted">Deadline in the notes: “{s.due_note}” (no fixed date)</p>
+                )}
                 {/* every item can have its own deadline, also one the notes already gave */}
                 {!resolved && !asking && (
                   <input
@@ -200,7 +239,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                 ) : asking ? null : (
                   <div className="flex gap-2 pt-1">
                     <Button size="sm" disabled={busy !== null} onClick={() => act(s, "accept")} className="cursor-pointer">
-                      {busy === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Assign
+                      {busy === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} {isSure(s) ? "Assign" : "Assign to me"}
                     </Button>
                     <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => act(s, "dismiss")} className="cursor-pointer">
                       <X className="h-3.5 w-3.5" /> Skip
@@ -213,10 +252,13 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
         </ul>
       )}
 
-      {pending.length > 1 && !asking && (
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => assignAll(pending)} className="cursor-pointer">
-          Assign all {pending.length}
-        </Button>
+      {sure.length > 0 && pending.length > 1 && !asking && (
+        <div className="space-y-1">
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => assignAll(sure)} className="cursor-pointer">
+            {open.length ? `Assign the ${sure.length} that are clear` : `Assign all ${sure.length}`}
+          </Button>
+          {open.length > 0 && <p className="text-xs text-text-muted">{open.length} still need{open.length === 1 ? "s" : ""} a person chosen above.</p>}
+        </div>
       )}
       {error && (
         <p className="text-xs text-rose-400" role="alert">

@@ -36,7 +36,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState<{ meeting_title: string; tasks: any[]; task_count: number } | null>(null);
+  const [preview, setPreview] = useState<{ meeting_title: string; tasks: any[]; task_count: number; meeting_date?: string | null; skipped_done?: { title: string; status: string }[] } | null>(null);
   const [result, setResult] = useState<{ meeting_id: string; tasks_created: any[]; task_count: number } | null>(null);
   const [editableTasks, setEditableTasks] = useState<any[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -77,7 +77,9 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
       setEditableTasks(preview.tasks.map((t: any) => ({
         ...t,
         assignee_email: t.resolved_assignee_email || "",
-        assignee_name: t.suggested_assignee || "",
+        assignee_emails: t.assignee_emails || [],
+        assignee_name: t.assignee_emails?.length ? t.suggested_assignee || "" : "",
+        skip: !!t.duplicate_of,   // already an open task for that person: left out unless you include it
       })));
     } else {
       setEditableTasks([]);
@@ -305,13 +307,26 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
   const updateTaskAssignee = (index: number, email: string, name: string) => {
     setEditableTasks((prev: any[]) => {
       const updated = [...prev];
-      updated[index] = { ...updated[index], assignee_email: email, assignee_name: name };
+      // a person chosen (or typed) here replaces whatever the minutes said
+      updated[index] = { ...updated[index], assignee_email: email, assignee_emails: email ? [email] : [], assignee_name: name, owner_status: email ? "sure" : updated[index].owner_status };
       return updated;
     });
   };
 
-  const handleConfirm = async () => {
+  const toggleSkip = (index: number) =>
+    setEditableTasks((prev: any[]) => prev.map((t, i) => (i === index ? { ...t, skip: !t.skip } : t)));
+
+  /** One clear team member is named, or you chose one: safe to create without a second look. */
+  const isClear = (t: any) => !t.skip && (t.owner_status === "sure" || !!t.assignee_email);
+  const clearCount = editableTasks.filter(isClear).length;
+  const waitingCount = editableTasks.filter((t: any) => !t.skip && !isClear(t)).length;
+
+  const [created, setCreated] = useState(0);
+
+  const handleConfirm = async (only: "clear" | "all" = "all") => {
     if (!organization?.id) return;
+    const sending = editableTasks.filter((t: any) => !t.skip && (only === "all" || isClear(t)));
+    if (sending.length === 0) return;
     setLoading(true);
     setError("");
     try {
@@ -328,7 +343,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
       if (selectedEventId) {
         formData.append("zoho_event_id", selectedEventId);
       }
-      formData.append("tasks", JSON.stringify(editableTasks));
+      formData.append("tasks", JSON.stringify(sending));
 
       const res = await fetch(`${API_URL}/meetings/confirm`, {
         method: "POST",
@@ -341,9 +356,16 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
       }
 
       const data = await res.json();
-      setResult(data);
-      setPreview(null);
       onSuccess?.();
+      if (only === "clear" && editableTasks.some((t: any) => !t.skip && !isClear(t))) {
+        // keep the ones that still need a person on screen
+        setCreated((n) => n + data.task_count);
+        setEditableTasks((prev: any[]) => prev.filter((t) => t.skip || !isClear(t)));
+      } else {
+        setResult(created ? { ...data, task_count: data.task_count + created } : data);
+        setPreview(null);
+        setCreated(0);
+      }
     } catch (err: any) {
       setError(err.message || "Something went wrong");
     } finally {
@@ -359,6 +381,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
     setPreview(null);
     setResult(null);
     setEditableTasks([]);
+    setCreated(0);
     setSelectedEventId("");
     setSelectedGoalId("");
     setTab("file");
@@ -425,14 +448,25 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
         ) : preview ? (
           <div className="space-y-4">
             <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/20">
-              <p className="text-sm font-medium text-blue-400">Review & Confirm — {preview.task_count} tasks extracted</p>
+              <p className="text-sm font-medium text-blue-400">
+                Review & Confirm — {preview.task_count} tasks found{preview.meeting_date ? ` · meeting of ${new Date(`${preview.meeting_date}T00:00:00`).toLocaleDateString()}` : ""}
+              </p>
+              {created > 0 && <p className="text-xs text-emerald-400 mt-1">{created} created already. The rest below still need a person.</p>}
+              {(preview.skipped_done?.length ?? 0) > 0 && (
+                <p className="text-xs text-text-muted mt-1">
+                  {preview.skipped_done?.length} already marked completed in the minutes, left out.
+                </p>
+              )}
             </div>
             <div className="space-y-3 max-h-[400px] overflow-y-auto pr-1">
               {editableTasks.length === 0 ? (
                 <p className="text-sm text-text-muted text-center py-4">No tasks found — the AI may not have extracted any tasks from this meeting.</p>
               ) : (
                 editableTasks.map((t: any, i: number) => (
-                <div key={i} className="p-4 rounded-xl bg-surface border border-border/50">
+                <div key={i} className={`p-4 rounded-xl bg-surface border ${
+                  t.skip ? "border-border/30 opacity-50" :
+                  isClear(t) ? "border-emerald-500/40" : "border-amber-400/50"
+                }`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <FileText className="w-4 h-4 text-primary flex-shrink-0" />
@@ -449,6 +483,19 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
                       />
                     </div>
                   </div>
+                  {!t.skip && (
+                    <p className={`text-xs mt-2 ${isClear(t) ? "text-emerald-400" : "text-amber-400"}`}>
+                      {isClear(t)
+                        ? `Owner: ${t.assignee_names?.length ? t.assignee_names.join(" and ") : t.assignee_name || t.owner_text || t.assignee_email}${t.client_side ? " (also involves the customer, so they track it)" : ""}`
+                        : `${t.owner_status === "pick" ? "Which one is meant?" : "Who should own this?"}${t.owner_text ? ` The minutes say “${t.owner_text}”.` : ""}${t.owner_reason ? ` ${t.owner_reason}.` : ""}`}
+                    </p>
+                  )}
+                  {t.duplicate_of && <p className="text-xs text-amber-400 mt-1">Already an open task for this person: “{t.duplicate_of}”.</p>}
+                  <p className="text-xs text-text-muted mt-1">
+                    {t.due_date ? `Due ${new Date(t.due_date).toLocaleDateString()}` : t.due_note ? `Deadline in the minutes: “${t.due_note}” (no fixed date)` : "No deadline"}
+                    {t.due_date && t.due_text ? ` · written “${t.due_text}”` : ""}
+                    {t.due_passed ? " · this date has already passed" : ""}
+                  </p>
                   <div className="flex items-center justify-between gap-2 mt-2">
                     <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full capitalize ${
                       t.priority === "high" ? "bg-rose-500/10 text-rose-400" :
@@ -458,7 +505,14 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
                       {t.priority}
                     </span>
                     <div className="flex flex-wrap gap-1 justify-end">
-                      {t.assignee_suggestions?.length > 1 && t.assignee_suggestions.map((s: any, si: number) => (
+                      <button
+                        type="button"
+                        onClick={() => toggleSkip(i)}
+                        className="text-xs px-2 py-0.5 rounded-full border border-border/50 text-text-muted hover:border-rose-400/50 cursor-pointer"
+                      >
+                        {t.skip ? "Include" : "Skip"}
+                      </button>
+                      {!t.skip && t.assignee_suggestions?.length > 0 && (t.assignee_suggestions.length > 1 || !isClear(t)) && t.assignee_suggestions.map((s: any, si: number) => (
                         <button
                           key={si}
                           type="button"
@@ -607,7 +661,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".txt,.md,.pdf,.docx,.csv"
+                  accept=".txt,.md,.pdf,.docx,.xlsx,.xls,.csv"
                   onChange={handleFileSelect}
                   className="hidden"
                   disabled={loading}
@@ -621,7 +675,7 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
                 ) : (
                   <div className="text-center">
                     <p className="text-sm font-medium text-text-muted">Drop file here or click to browse</p>
-                    <p className="text-xs text-text-muted/60 mt-1">Supports: txt, md, pdf, docx, csv</p>
+                    <p className="text-xs text-text-muted/60 mt-1">Supports: txt, md, pdf, docx, xlsx, csv</p>
                   </div>
                 )}
               </div>
@@ -688,14 +742,19 @@ export default function MeetingUploadModal({ open, onOpenChange, onSuccess }: Me
             <Button variant="outline" onClick={() => { setPreview(null); setEditableTasks([]); }} className="cursor-pointer" disabled={loading}>
               Back
             </Button>
+            {waitingCount > 0 && clearCount > 0 && (
+              <Button variant="outline" onClick={() => handleConfirm("clear")} className="cursor-pointer" disabled={loading}>
+                Create the {clearCount} clear {clearCount === 1 ? "task" : "tasks"}
+              </Button>
+            )}
             <Button
               variant="primary"
-              onClick={handleConfirm}
+              onClick={() => handleConfirm("all")}
               className="cursor-pointer"
-              disabled={loading}
+              disabled={loading || clearCount + waitingCount === 0}
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-              {loading ? "Creating..." : "Confirm Tasks"}
+              {loading ? "Creating..." : waitingCount > 0 ? `Create all ${clearCount + waitingCount} (${waitingCount} unassigned)` : "Confirm Tasks"}
             </Button>
           </>
         ) : (

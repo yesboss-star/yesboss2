@@ -1,0 +1,367 @@
+"""MoM engine tests. Every name, company and number below is invented: they copy the LAYOUTS of real
+minutes (action tables, a tracker workbook, owner columns written as first names / titles / "Team" / a company),
+never their content."""
+import io
+from datetime import date
+
+import pytest
+
+from app.core import mom_engine as mom
+
+MEETING = date(2026, 12, 1)  # a Tuesday
+TODAY = date(2026, 12, 9)
+
+TEAM = [
+    {"email": "asha@acme.test", "name": "Asha Rao", "title": "QA Lead"},
+    {"email": "ravi@acme.test", "name": "Ravi Kumar", "title": "Sales Manager"},
+    {"email": "ravi.s@acme.test", "name": "Ravi Shah", "title": "Engineer"},
+    {"email": "mira@acme.test", "name": "Mira Joshi", "title": ""},
+    {"email": "dev@acme.test", "name": "Dev Patel", "title": ""},
+]
+
+
+# ---------------------------------------------------------------- owners
+def owner(text, attendees=()):
+    return mom.resolve_owner(text, TEAM, set(attendees), org_names=["Acme Test"])
+
+
+def test_a_first_name_is_sure():
+    o = owner("Mira")
+    assert o.status == "sure" and o.emails == ["mira@acme.test"]
+
+
+def test_honorifics_are_ignored():
+    assert owner("Dev Sir").emails == ["dev@acme.test"]
+    assert owner("Mira Madam").emails == ["mira@acme.test"]
+    assert owner("Mr. Dev Patel").emails == ["dev@acme.test"]
+
+
+def test_two_names_give_two_owners():
+    o = owner("Mira & Dev")
+    assert o.status == "sure" and o.emails == ["mira@acme.test", "dev@acme.test"]
+
+
+def test_a_shared_first_name_needs_a_pick_unless_attendance_settles_it():
+    o = owner("Ravi")
+    assert o.status == "pick" and {c["email"] for c in o.candidates} == {"ravi@acme.test", "ravi.s@acme.test"}
+    settled = owner("Ravi", attendees={"ravi.s@acme.test"})
+    assert settled.status == "sure" and settled.emails == ["ravi.s@acme.test"]
+
+
+def test_a_role_title_finds_the_person_who_holds_it():
+    assert owner("QA Lead").emails == ["asha@acme.test"]
+
+
+def test_a_title_with_a_slash_is_one_title():
+    team = TEAM + [{"email": "n@acme.test", "name": "Nita Rao", "title": "AI/ML Engineer"},
+                   {"email": "o@acme.test", "name": "Omar Ali", "title": "AI/ML Engineer"}]
+    o = mom.resolve_owner("AI/ML Engineer", team, set())
+    assert o.status == "pick" and {c["email"] for c in o.candidates} == {"n@acme.test", "o@acme.test"}
+
+
+def test_a_team_is_never_a_person():
+    o = owner("Both teams", attendees={"mira@acme.test", "dev@acme.test"})
+    assert o.status == "none" and o.emails == []
+    assert {c["email"] for c in o.candidates} == {"mira@acme.test", "dev@acme.test"}  # offered, not chosen
+
+
+@pytest.mark.parametrize("text", ["", "To be confirmed", "TBC", "-", "N/A", "Pending"])
+def test_placeholders_are_unowned(text):
+    assert owner(text).status == "none"
+
+
+def test_the_company_itself_is_not_an_owner():
+    o = owner("Acme Test")
+    assert o.status == "none" and "company" in o.reason.lower()
+
+
+def test_a_customer_name_is_flagged_as_client_side():
+    o = owner("Globex Industries")
+    assert o.status == "none" and o.client_side
+
+
+def test_a_team_member_with_the_customer_is_assigned_to_the_member_to_track():
+    o = owner("Mira; customer to confirm")
+    assert o.status == "sure" and o.emails == ["mira@acme.test"] and o.client_side
+
+
+def test_an_unknown_name_is_never_guessed():
+    o = owner("Zorblax")
+    assert o.status == "none" and o.emails == []
+
+
+def test_a_typo_is_offered_but_not_assigned():
+    o = owner("Mirra")
+    assert o.status == "pick" and [c["email"] for c in o.candidates] == ["mira@acme.test"]
+
+
+# ---------------------------------------------------------------- deadlines
+def dl(text, meeting=MEETING):
+    return mom.resolve_deadline(text, meeting, TODAY)
+
+
+def test_exact_dates():
+    assert dl("04th Dec 2026").when == date(2026, 12, 4)
+    assert dl("05-12-2026").when == date(2026, 12, 5)
+    assert dl("2026-12-07").when == date(2026, 12, 7)
+
+
+def test_a_weekday_is_the_next_one_after_the_meeting():
+    assert dl("Friday").when == date(2026, 12, 4)
+    assert dl("Tuesday").when == date(2026, 12, 8)  # same weekday means a week later
+
+
+def test_this_week_and_this_month_count_from_the_meeting():
+    assert dl("This week").when == date(2026, 12, 4)
+    assert dl("This month").when == date(2026, 12, 31)
+
+
+def test_a_month_name_means_the_end_of_that_month():
+    assert dl("January").when == date(2027, 1, 31)
+    assert dl("Dec 2026").when == date(2026, 12, 31)
+
+
+def test_within_n_working_days_uses_the_later_end_of_a_range():
+    assert dl("Within 3-4 working days").when == date(2026, 12, 7)  # Tue + 4 working days
+
+
+def test_event_based_deadlines_have_no_made_up_date():
+    d = dl("Before next demo")
+    assert d.when is None and d.kind == "event" and "demo" in d.note.lower()
+
+
+def test_blank_and_priority_words_are_no_deadline():
+    assert dl("").kind == "none" and dl("TBC").kind == "none" and dl("High priority").kind == "none"
+
+
+def test_asap_has_no_date_but_is_remembered():
+    d = dl("ASAP")
+    assert d.when is None and "soon as possible" in d.note
+
+
+def test_priority_is_found_even_in_the_timeline_column():
+    assert mom.read_priority("", "High priority") == "high"
+    assert mom.read_priority("Low") == "low"
+    assert mom.read_priority("", "Friday") == "medium"
+
+
+# ---------------------------------------------------------------- headings
+@pytest.mark.parametrize("heading,role", [
+    ("Action Item", "action"), ("Actions", "action"), ("Next Steps", "action"), ("Task", "action"),
+    ("Owner", "owner"), ("Assigned Owner", "owner"), ("Responsible", "owner"), ("Lead", "owner"),
+    ("Timeline", "due"), ("Due Date", "due"), ("Target Date", "due"), ("Deadline", "due"),
+    ("Status", "status"), ("Priority", "priority"), ("Opportunity / Client", "context"),
+    ("Sr. No.", "id"), ("#", "id"), ("Meeting Date", "meeting"),
+])
+def test_headings_are_understood(heading, role):
+    assert mom.header_role(heading) == role
+
+
+# ---------------------------------------------------------------- documents
+def _docx(build):
+    from docx import Document
+
+    document = Document()
+    build(document)
+    stream = io.BytesIO()
+    document.save(stream)
+    return stream.getvalue()
+
+
+def _table(document, rows):
+    table = document.add_table(rows=len(rows), cols=len(rows[0]))
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            table.cell(r, c).text = value
+    return table
+
+
+def _word_mom():
+    def build(d):
+        d.add_paragraph("Weekly Review Meeting – Acme Test")
+        _table(d, [["Meeting Date", "01-Dec-2026"], ["Attendees", "Acme Test: Mira Joshi, Dev Patel; Globex: Hank Smith"]])
+        d.add_paragraph("1. Discussion")
+        d.add_paragraph("Long talk about the plant that is not an action.")
+        d.add_paragraph("2. Action Plan")
+        _table(d, [
+            ["Sr. No.", "Action Item", "Owner", "Timeline", "Status"],
+            ["1", "Share the revised quotation", "Mira", "Friday", "Open"],
+            ["2", "Prepare the training plan", "Both teams", "This week", "Open"],
+            ["3", "Collect sample data from the line", "Globex Industries", "Within 3 working days", "Open"],
+            ["4", "Old item already shipped", "Dev", "01-Nov-2026", "Completed"],
+            ["5", "Demo environment ready", "Dev Sir", "Before next demo", "In progress"],
+        ])
+    return _docx(build)
+
+
+def test_a_word_action_table_is_read_by_its_headings():
+    doc = mom.read_mom(_word_mom(), "mom.docx")
+    assert doc.meeting_date == date(2026, 12, 1)
+    assert "Mira Joshi" in doc.attendees and "Dev Patel" in doc.attendees
+    rows = mom.action_rows(doc)
+    assert [r.title for r in rows] == [
+        "Share the revised quotation", "Prepare the training plan", "Collect sample data from the line",
+        "Old item already shipped", "Demo environment ready"]
+    assert rows[0].owner_text == "Mira" and rows[0].due_text == "Friday"
+
+
+def test_the_whole_pipeline_on_a_word_mom():
+    doc = mom.read_mom(_word_mom(), "mom.docx")
+    built = mom.build_items(mom.action_rows(doc), doc, TEAM, org_names=["Acme Test"], today=TODAY)
+    by_title = {i["title"]: i for i in built["items"]}
+    assert "Old item already shipped" not in by_title            # completed rows are skipped
+    assert built["skipped_done"][0]["title"] == "Old item already shipped"
+
+    quote = by_title["Share the revised quotation"]
+    assert quote["owner_status"] == "sure" and quote["assignee_emails"] == ["mira@acme.test"]
+    assert quote["due_date"].startswith("2026-12-04")
+
+    team = by_title["Prepare the training plan"]
+    assert team["owner_status"] == "needs_owner" and team["assignee_emails"] == []
+    assert {s["email"] for s in team["assignee_suggestions"]} == {"mira@acme.test", "dev@acme.test"}
+
+    client = by_title["Collect sample data from the line"]
+    assert client["owner_status"] == "needs_owner" and client["client_side"]
+    assert client["due_date"].startswith("2026-12-04")           # 3 working days after Tue 1 Dec
+
+    demo = by_title["Demo environment ready"]
+    assert demo["owner_status"] == "sure" and demo["assignee_emails"] == ["dev@acme.test"]
+    assert demo["due_date"] is None and "demo" in demo["due_note"].lower()
+
+
+def test_the_date_can_come_from_the_file_name():
+    doc = mom.read_mom(b"", "MOM_Globex_30_11_2026.docx", text="Notes\nsomething")
+    assert doc.meeting_date == date(2026, 11, 30)
+
+
+def test_a_workbook_tracker_with_other_headings_and_sections():
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "MoM"
+    ws.append(["Weekly Sales Review"])
+    ws.append(["Meeting Date:", "07-12-2026"])
+    ws.append([])
+    ws.append(["2. NEXT ACTIONS"])
+    ws.append(["#", "Opportunity", "Action", "Lead", "Target", "Priority"])
+    ws.append([1, "Initech", "Send the proposal", "Ravi", "Friday", "High"])
+    ws.append([2, "Hooli", "Book a site visit", "Mira / Dev", "This month", "Medium"])
+    ws.append([3, "Hooli", "Review pricing", "To be confirmed", "", "Low"])
+    stream = io.BytesIO()
+    wb.save(stream)
+
+    doc = mom.read_mom(stream.getvalue(), "tracker.xlsx")
+    assert doc.meeting_date == date(2026, 12, 7)
+    built = mom.build_items(mom.action_rows(doc), doc, TEAM, today=TODAY)
+    items = {i["title"]: i for i in built["items"]}
+    assert items["Initech – Send the proposal"]["priority"] == "high"
+    assert items["Initech – Send the proposal"]["owner_status"] == "pick"       # two Ravis, nobody says which
+    assert items["Hooli – Book a site visit"]["assignee_emails"] == ["mira@acme.test", "dev@acme.test"]
+    assert items["Hooli – Book a site visit"]["due_date"].startswith("2026-12-31")
+    assert items["Hooli – Review pricing"]["owner_status"] == "needs_owner"
+    assert items["Hooli – Review pricing"]["priority"] == "low"
+
+
+def test_pasted_text_with_a_pipe_table():
+    text = ("Meeting Date: 02-12-2026\n| Action | Owner | Due |\n|---|---|---|\n"
+            "| Send invoice | Dev | 05-12-2026 |\n")
+    doc = mom.read_mom(None, "", text)
+    built = mom.build_items(mom.action_rows(doc), doc, TEAM, today=TODAY)
+    assert built["items"][0]["assignee_emails"] == ["dev@acme.test"]
+    assert built["items"][0]["due_date"].startswith("2026-12-05")
+
+
+def test_a_table_with_no_action_column_gives_no_tasks():
+    text = "| Topic | Decision |\n|---|---|\n| Budget | Approved |\n"
+    assert mom.action_rows(mom.read_mom(None, "", text)) == []
+
+
+def test_ai_rows_keep_the_owner_as_written_and_are_resolved_by_the_engine():
+    rows = mom.merge_ai_rows([{"title": "Call the vendor", "owner_text": "Mira", "due_text": "Friday"},
+                              {"title": "", "owner_text": "x"}, "junk"])
+    doc = mom.MomDoc(meeting_date=MEETING)
+    built = mom.build_items(rows, doc, TEAM, today=TODAY)
+    assert len(built["items"]) == 1
+    assert built["items"][0]["assignee_emails"] == ["mira@acme.test"] and built["items"][0]["due_date"].startswith("2026-12-04")
+
+
+def test_a_long_document_is_not_cut_off():
+    rows = "".join(f"| Task number {i} | Dev | 10-12-2026 |\n" for i in range(120))
+    doc = mom.read_mom(None, "", "| Action | Owner | Due |\n|---|---|---|\n" + rows)
+    assert len(mom.action_rows(doc)) == 120
+
+
+# ---------------------------------------------------------------- the entry point (fake database, fake AI)
+class _Coll:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def find(self, *_a, **_k):
+        return iter(self.rows)
+
+    def find_one(self, *_a, **_k):
+        return None
+
+
+class _Db:
+    def __init__(self):
+        self.org_chart_members = _Coll([{"email": m["email"], "full_name": m["name"], "title": m["title"]} for m in TEAM])
+        self.employees = _Coll([])
+        self.organizations = _Coll([])
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
+async def test_a_table_mom_never_needs_the_ai():
+    calls = []
+
+    async def ask(prompt, system):
+        calls.append(prompt)
+        return "[]"
+
+    built = await mom.analyse(_Db(), "org1", data=_word_mom(), filename="mom.docx", text="", title="Weekly", ask_ai=ask)
+    assert calls == [] and built["structured"] and not built["ai_used"]
+    assert len(built["items"]) == 4
+
+
+async def test_free_text_notes_go_to_the_ai_and_owners_are_still_resolved_by_the_engine():
+    async def ask(prompt, system):
+        assert "do not choose" in system.lower()
+        return '[{"title": "Call the vendor", "owner_text": "Mira Madam", "due_text": "Friday"}, {"title": "Fix the gate", "owner_text": "Both teams"}]'
+
+    built = await mom.analyse(_Db(), "org1", data=None, filename="notes.txt",
+                              text="Meeting Date: 01-12-2026\nWe talked. Mira will call the vendor.", ask_ai=ask)
+    first, second = built["items"]
+    assert first["assignee_emails"] == ["mira@acme.test"] and first["due_date"].startswith("2026-12-04")
+    assert second["owner_status"] == "needs_owner"
+
+
+async def test_a_long_note_is_read_in_pieces_not_cut_off():
+    seen = []
+
+    async def ask(prompt, system):
+        seen.append(len(prompt))
+        return "[]"
+
+    text = "\n".join(f"Line {i} " + "word " * 30 for i in range(400))      # far more than 8000 characters
+    await mom.analyse(_Db(), "org1", data=None, filename="n.txt", text=text, ask_ai=ask)
+    assert len(seen) > 1
+
+
+async def test_an_item_that_is_already_an_open_task_for_the_same_owner_is_flagged():
+    db = _Db()
+
+    class Tasks(_Coll):
+        def find(self, *_a, **_k):
+            class Cur(list):
+                def limit(self, _n):
+                    return self
+            return Cur(self.rows)
+
+    db.tasks = Tasks([{"title": "Share the revised quotation", "assignee_email": "mira@acme.test", "assignee_id": ["mira@acme.test"]}])
+    built = await mom.analyse(db, "org1", data=_word_mom(), filename="mom.docx", text="", title="Weekly")
+    flagged = {i["title"]: i.get("duplicate_of") for i in built["items"]}
+    assert flagged["Share the revised quotation"] == "Share the revised quotation"
+    assert flagged["Demo environment ready"] is None

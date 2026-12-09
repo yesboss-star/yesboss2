@@ -42,6 +42,19 @@ export interface CaptureSuggestion {
   reason?: string | null;
   status: "pending" | "accepting" | "accepted" | "dismissed";
   task_id?: string | null;
+  /** Meeting minutes only: how sure the owner is. "sure" = one clear team member, "pick" = several could be meant,
+   *  "needs_owner" = a team, a company, a customer or nobody is written. */
+  owner_status?: "sure" | "pick" | "needs_owner" | null;
+  /** The owner exactly as the minutes wrote it */
+  owner_text?: string | null;
+  /** A customer or outside party is involved: the team member only tracks it */
+  client_side?: boolean | null;
+  /** People it could be, as one-click choices */
+  owner_candidates?: { name: string; email: string }[] | null;
+  /** The deadline as written when it could not be turned into a date ("Before next demo") */
+  due_note?: string | null;
+  /** Title of an open task that already covers this item for the same person */
+  duplicate_of?: string | null;
 }
 
 export interface Capture {

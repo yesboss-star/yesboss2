@@ -494,6 +494,8 @@ async def process_meeting(
 
     raw_text = ""
     participant_list = []
+    file_bytes: bytes | None = None
+    filename = ""
 
     if zoho_event_id:
         # only an event of the caller's own company: an event id alone must not open another company's calendar
@@ -535,98 +537,47 @@ async def process_meeting(
         participant_list = [p.strip() for p in (participants or "").split(",") if p.strip()] if participants else []
 
     extracted_names = _extract_names_from_text(raw_text)
-    logger.info("Extracted names from text: %s", extracted_names)
     for name in extracted_names:
         emp = _resolve_assignee(db, org_id, name)
         if emp:
             email = emp.get("email", "").lower()
             if email and email not in participant_list:
                 participant_list.append(email)
-                logger.info("Added %s to participant list from extracted name '%s'", email, name)
 
-    ai_prompt = (
-        f"Meeting Title: {meeting_title}\n"
-        f"Participants: {', '.join(participant_list) if participant_list else 'N/A'}\n\n"
-        f"Meeting Notes:\n{raw_text[:8000]}"
-    )
-
+    from ..core import mom_engine
     from ..core.ai_client import get_ai_response
-    ai_result = ""
+
+    async def ask_ai(prompt: str, system: str) -> str:
+        return await get_ai_response(prompt=prompt, system_prompt=system, temperature=0.2, max_tokens=3000)
+
+    section_map = _build_section_map(raw_text)
+
+    def section_owner(task_title: str) -> str:
+        matched = _match_task_to_section(task_title, section_map)
+        return " & ".join(matched) if matched else ""
+
     try:
-        ai_result = await get_ai_response(
-            prompt=ai_prompt,
-            system_prompt=TASK_SYSTEM_PROMPT,
-            temperature=0.3,
-            max_tokens=3000,
+        built = await mom_engine.analyse(
+            db, org_id, data=file_bytes, filename=filename, text=raw_text, title=meeting_title, ask_ai=ask_ai,
+            extra_attendees=[p for p in participant_list if "@" in p], section_owner=section_owner,
         )
     except Exception as e:
-        logger.error(f"AI analysis failed: {e}")
+        logger.error("MoM analysis failed: %s", e)
         raise HTTPException(status_code=502, detail=f"AI analysis failed: {e}")
 
-    tasks_data = []
-    cleaned = ai_result.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
-        cleaned = re.sub(r'\s*```$', '', cleaned)
-    try:
-        tasks_data = json.loads(cleaned)
-        if isinstance(tasks_data, dict):
-            tasks_data = tasks_data.get("tasks", tasks_data.get("task", [tasks_data]))
-        if not isinstance(tasks_data, list):
-            tasks_data = [tasks_data]
-    except json.JSONDecodeError:
-        logger.warning(f"AI returned non-JSON, attempting extraction: {ai_result[:200]}")
-        match = re.search(r'\[.*?\]', cleaned, re.DOTALL)
-        if match:
-            try:
-                tasks_data = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                tasks_data = []
-        else:
-            tasks_data = []
-
-    logger.info("AI returned %d tasks: %s", len(tasks_data), json.dumps([{
-        "title": t.get("title", ""),
-        "suggested_assignee": t.get("suggested_assignee", ""),
-        "priority": t.get("suggested_priority", ""),
-    } for t in tasks_data if isinstance(t, dict) and t.get("title")], indent=2))
-
-    preview_tasks = []
-    section_map = _build_section_map(raw_text)
-    logger.info("Section map: %s", json.dumps({k: v for k, v in section_map.items()}, indent=2))
-    for td in tasks_data:
-        if isinstance(td, dict) and td.get("title"):
-            suggested = (td.get("suggested_assignee") or "").strip()
-            if not suggested:
-                matched = _match_task_to_section(td.get("title", ""), section_map)
-                if matched:
-                    suggested = " & ".join(matched)
-                    logger.info("Section fallback: task '%s' matched to '%s'", td.get("title"), suggested)
-
-            suggestions = []
-            if suggested:
-                parts = re.split(r'\s*[&,]\s*|\s+and\s+', suggested)
-                for part in parts:
-                    part = part.strip()
-                    if part:
-                        suggestions.extend(_find_matching_assignees(db, org_id, part))
-
-            resolved_email = suggestions[0]["email"] if len(suggestions) == 1 else ""
-
-            preview_tasks.append({
-                "title": td.get("title", "Untitled Task"),
-                "description": td.get("description", ""),
-                "priority": td.get("suggested_priority", "medium"),
-                "due_date": normalize_due_date(td.get("suggested_deadline")),
-                "suggested_assignee": suggested,
-                "resolved_assignee_email": resolved_email,
-                "assignee_suggestions": suggestions,
-            })
+    preview_tasks = [{
+        **item,
+        "suggested_assignee": item["owner_text"],      # kept for older screens
+        "task_source": item["source"],
+    } for item in built["items"]]
 
     return {
         "meeting_title": meeting_title,
+        "meeting_date": built["meeting_date"],
         "tasks": preview_tasks,
         "task_count": len(preview_tasks),
+        "skipped_done": built["skipped_done"],
+        "attendees": built["attendees"],
         "raw_text": raw_text[:2000],
     }
 
@@ -674,11 +625,21 @@ async def confirm_meeting_tasks(
         assignee_email = (td.get("assignee_email") or "").strip()
         assignee_name = (td.get("assignee_name") or "").strip()
 
-        assignee_emails = [assignee_email] if assignee_email else []
+        listed = td.get("assignee_emails") if isinstance(td.get("assignee_emails"), list) else []
+        assignee_emails = list(dict.fromkeys(
+            e for e in (str(x).strip().lower() for x in [assignee_email, *listed]) if e))   # one or several owners
+        assignee_email = assignee_emails[0] if assignee_emails else ""
+        if assignee_emails:
+            from ..core.identity import names_for_emails
+            assignee_name = ", ".join(names_for_emails(db, org_id, assignee_emails)) or assignee_name   # real names, not "Dev Sir"
+        description = (td.get("description") or "").strip()
+        if td.get("due_note") and not td.get("due_date"):
+            note = f"Deadline in the minutes: {td['due_note']}"   # kept, not turned into a made-up date
+            description = f"{description}\n{note}".strip()
 
         task_doc = {
             "title": td.get("title", "Untitled Task"),
-            "description": td.get("description", ""),
+            "description": description,
             "priority": td.get("priority", "medium"),
             "status": "pending",
             "assignee_id": assignee_emails,
