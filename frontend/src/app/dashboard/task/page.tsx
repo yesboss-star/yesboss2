@@ -14,7 +14,7 @@ import GoalModal from "@/components/GoalModal";
 import TaskPanel from "@/components/TaskPanel";
 import TaskBoard from "@/components/tasks/TaskBoard";
 import ProgressSection from "@/components/tasks/ProgressSection";
-import { ColumnPicker, DeptPicker, pill } from "@/components/tasks/Pickers";
+import { ColumnPicker, DeptPicker, chip, pill } from "@/components/tasks/Pickers";
 import { DeptGoalCards, DeptGoalsHeader, GoalCard, GoalHeader, NoGoals, goalDept, goalKindOf, type GoalKind } from "@/components/tasks/GoalViews";
 import { Button, Input } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -40,9 +40,25 @@ const GOAL_KINDS: { id: GoalKind; label: string }[] = [
 ];
 
 /** A row of connected choices (Tasks | Goals, Everyone | Mine | Shared, ...). */
-function Segment<T extends string>({ label, items, value, onChange }: { label: string; items: { id: T; label: string; count?: number; icon?: typeof User }[]; value: T; onChange: (id: T) => void }) {
+function Segment<T extends string>({
+  label,
+  items,
+  value,
+  onChange,
+  compact = false,
+  fill = false,
+}: {
+  label: string;
+  items: { id: T; label: string; count?: number; icon?: typeof User }[];
+  value: T;
+  onChange: (id: T) => void;
+  /** Phone size: small chips in one row that scrolls sideways. */
+  compact?: boolean;
+  /** Share the row equally between the choices. */
+  fill?: boolean;
+}) {
   return (
-    <div className="inline-flex flex-wrap gap-2" role="tablist" aria-label={label}>
+    <div className={compact ? cn("flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1 pr-1 no-scrollbar", fill && "w-full") : "inline-flex flex-wrap gap-2"} role="tablist" aria-label={label}>
       {items.map(({ id, label: text, count, icon: Icon }) => (
         <button
           key={id}
@@ -50,11 +66,62 @@ function Segment<T extends string>({ label, items, value, onChange }: { label: s
           role="tab"
           aria-selected={value === id}
           onClick={() => onChange(id)}
-          className={cn(pill, "transition-colors", value === id ? "bg-highlight text-on-highlight" : "bg-surface text-foreground")}
+          className={cn(compact ? chip : pill, fill && "flex-1 justify-center", "transition-colors", value === id ? "bg-highlight text-on-highlight" : "bg-surface text-foreground")}
         >
-          {Icon && <Icon className="h-4 w-4" />}
+          {Icon && <Icon className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />}
           {text}
-          {count !== undefined && <span className="rounded-full border-2 border-outline bg-background/60 px-2 text-xs font-extrabold text-foreground">{count}</span>}
+          {count !== undefined && <span className={cn("rounded-full border-2 border-outline bg-background/60 font-extrabold text-foreground", compact ? "px-1.5 text-[11px]" : "px-2 text-xs")}>{count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Phone: two choices in one slim bar, with a highlight that slides to the chosen one. */
+function PhoneSwitch<T extends string>({ label, items, value, onChange }: { label: string; items: { id: T; label: string; count?: number }[]; value: T; onChange: (id: T) => void }) {
+  const index = Math.max(0, items.findIndex((i) => i.id === value));
+  return (
+    <div role="tablist" aria-label={label} className="relative flex rounded-full border-2 border-outline bg-surface p-0.5">
+      <span
+        aria-hidden
+        className="absolute inset-y-0.5 left-0.5 rounded-full bg-highlight transition-transform duration-300 ease-out"
+        style={{ width: `calc((100% - 4px) / ${items.length})`, transform: `translateX(${index * 100}%)` }}
+      />
+      {items.map(({ id, label: text, count }) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={value === id}
+          onClick={() => onChange(id)}
+          className={cn("relative z-10 flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-sm font-bold transition-colors", value === id ? "text-on-highlight" : "text-foreground")}
+        >
+          {text}
+          {count !== undefined && <span className="text-xs font-extrabold opacity-70">{count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Phone: light text tabs with an underline under the chosen one (Everyone / Mine / Shared). */
+function UnderTabs<T extends string>({ label, items, value, onChange }: { label: string; items: { id: T; label: string; count?: number }[]; value: T; onChange: (id: T) => void }) {
+  return (
+    <div role="tablist" aria-label={label} className="flex gap-5 overflow-x-auto border-b-2 border-border no-scrollbar">
+      {items.map(({ id, label: text, count }) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={value === id}
+          onClick={() => onChange(id)}
+          className={cn(
+            "-mb-0.5 shrink-0 cursor-pointer whitespace-nowrap border-b-[3px] pb-1.5 text-sm font-bold transition-colors",
+            value === id ? "border-foreground text-foreground" : "border-transparent text-text-muted"
+          )}
+        >
+          {text}
+          {count !== undefined && <span className="ml-1.5 text-xs font-extrabold opacity-70">{count}</span>}
         </button>
       ))}
     </div>
@@ -72,10 +139,11 @@ export default function TaskPage() {
 
 function TaskPageContent() {
   const { user, role, loading } = useAuth();
-  // an employee on a phone gets the Android-style page: filters pinned under the top bar, To do / Doing / Done as tabs, a floating New task button
-  const isPhone = useIsPhone();
-  const phoneEmployee = isPhone && role === "employee";
-  const scrollingDown = useScrollDown(phoneEmployee);
+  // a phone (owner or employee) gets the app-style page: small chips, To do / Doing / Done as tabs pinned under the top bar, a floating New button
+  const phone = useIsPhone();
+  const scrollingDown = useScrollDown(phone);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filterSheet, setFilterSheet] = useState(false);
   const [statusTab, setStatusTab] = useState<ColumnKey>("todo");
   const router = useRouter();
   const { organization } = useOrganizationStore();
@@ -265,7 +333,7 @@ function TaskPageContent() {
   const goalsShown = goalPool.filter((g) => (!activeDept || goalDept(g) === activeDept) && (!searchQuery || g.title.toLowerCase().includes(searchQuery.toLowerCase())));
 
   const columns = buildColumns(openGoal ? goalTasks : filteredTasks);
-  const shownColumns = phoneEmployee ? columns.filter((c) => c.key === statusTab) : openGoal ? columns : columns.filter((c) => colsOn[c.key]);
+  const shownColumns = phone ? columns.filter((c) => c.key === statusTab) : openGoal ? columns : columns.filter((c) => colsOn[c.key]);
 
   const filterChips: { id: FilterId; text: string; icon: typeof Zap; on: string; show: boolean }[] = [
     { id: "all", text: "All", icon: ListFilter, on: "bg-highlight text-on-highlight", show: true },
@@ -289,7 +357,7 @@ function TaskPageContent() {
   }
 
   const filtering = !!searchQuery || filter !== "all" || !!activeDept;
-  const showReview = isOwner && !phoneEmployee && counts.approve > 0;
+  const showReview = isOwner && !phone && counts.approve > 0;
 
   const newTask = (goalId = "") => {
     setTaskGoalId(goalId);
@@ -303,7 +371,7 @@ function TaskPageContent() {
   };
 
   const chipsRow = (
-    <div className={cn("flex items-center gap-3", phoneEmployee ? "-mx-4 flex-nowrap overflow-x-auto px-4 pb-1 [scrollbar-width:none]" : "flex-wrap")} role="group" aria-label="Show">
+    <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Show">
       {filterChips
         .filter((c) => c.show)
         .map(({ id, text, icon: Icon, on }, i) => (
@@ -319,7 +387,7 @@ function TaskPageContent() {
             {text} · {counts[id]}
           </button>
         ))}
-      {attentionCount > 0 && filter === "all" && !phoneEmployee && (
+      {attentionCount > 0 && filter === "all" && (
         <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-text-muted">
           <Zap className="h-4 w-4" />
           {attentionCount} due today or late
@@ -330,13 +398,27 @@ function TaskPageContent() {
 
   return (
     <>
-      <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-        <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
+      <div className={cn("animate-in fade-in slide-in-from-bottom-2 duration-300", phone ? "space-y-3 pb-24" : "space-y-6")}>
+        <div className={cn("flex justify-between gap-4", phone ? "items-center" : "flex-col items-start sm:flex-row sm:items-center")}>
           <div>
-            <h1 className="text-2xl font-bold md:text-3xl">{openGoal ? "Goal" : goalsMode ? "Goals" : "Tasks"}</h1>
-            <p className="mt-1 text-text-muted">{caption}</p>
+            <h1 className="text-xl font-bold md:text-3xl">{openGoal ? "Goal" : goalsMode ? "Goals" : "Tasks"}</h1>
+            {!phone && <p className="mt-1 text-text-muted">{caption}</p>}
           </div>
-          <div className={cn("flex flex-wrap gap-3", phoneEmployee && "hidden")}>
+          {phone && !openGoal && (
+            <button
+              type="button"
+              aria-label={searchOpen || searchQuery ? "Hide search" : "Search"}
+              aria-expanded={searchOpen || !!searchQuery}
+              onClick={() => {
+                if (searchOpen || searchQuery) setSearchQuery("");
+                setSearchOpen((v) => !v);
+              }}
+              className={cn(chip, "h-9 w-9 justify-center !px-0", searchOpen || searchQuery ? "bg-highlight text-on-highlight" : "bg-surface text-foreground")}
+            >
+              <Search className="h-4 w-4" />
+            </button>
+          )}
+          <div className={cn("flex flex-wrap gap-3", phone && "hidden")}>
             {isOwner && (
               <button type="button" onClick={() => setShowGoalModal(true)} className={cn(pill, "bg-surface text-foreground")}>
                 <Target className="h-4 w-4" />
@@ -359,6 +441,79 @@ function TaskPageContent() {
             onDetails={() => setShowGoalDetails(true)}
           />
         ) : (
+          phone ? (
+            // phone: a slim switch, light tabs, and one row for department and filters
+            <div className="space-y-3">
+              {(searchOpen || !!searchQuery) && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-text-muted" />
+                  <Input
+                    type="text"
+                    autoFocus
+                    placeholder={goalsMode ? "Search goals..." : "Search tasks..."}
+                    aria-label={goalsMode ? "Search goals" : "Search tasks"}
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="h-10 pl-10 text-sm"
+                  />
+                </div>
+              )}
+              {isOwner && (
+                <PhoneSwitch
+                  label="Show"
+                  value={mode}
+                  onChange={chooseMode}
+                  items={[
+                    { id: "tasks", label: "Tasks", count: tasks.length },
+                    { id: "goals", label: "Goals", count: goals.length },
+                  ]}
+                />
+              )}
+              {goalsMode ? (
+                <UnderTabs label="Goal type" value={goalKind} onChange={setGoalKind} items={GOAL_KINDS.map((k) => ({ id: k.id, label: k.label, count: goalKindCounts[k.id] }))} />
+              ) : (
+                <UnderTabs
+                  label="Whose tasks"
+                  value={tab}
+                  onChange={(id) => {
+                    setTabChoice(id);
+                    setDept("");
+                  }}
+                  items={tabs.map((key) => ({ id: key, label: TAB_META[key].label, count: tabCounts[key] }))}
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <DeptPicker
+                  compact
+                  options={deptOptions}
+                  active={activeDept}
+                  heading={goalsMode ? "Departments of these goals" : "Departments in this tab"}
+                  onPick={setDept}
+                  onClear={() => setDept("")}
+                />
+                {!goalsMode && (
+                  <>
+                    <button
+                      type="button"
+                      aria-haspopup="dialog"
+                      onClick={() => setFilterSheet(true)}
+                      className={cn(chip, filter !== "all" ? "bg-highlight text-on-highlight" : "bg-surface text-foreground")}
+                    >
+                      <Filter className="h-3.5 w-3.5" />
+                      Filters
+                      {filter !== "all" && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-[#111] px-1 text-[10px] font-extrabold leading-none text-white">1</span>}
+                    </button>
+                    {activeChip && (
+                      <button type="button" onClick={() => setFilter("all")} aria-label={`Clear the ${activeChip.text} filter`} className={cn(chip, "task-pop", activeChip.on)}>
+                        {activeChip.text}
+                        <span aria-hidden className="text-sm leading-none">×</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          ) : (
           <>
             <div className="flex flex-wrap items-center gap-3">
               {isOwner && (
@@ -405,10 +560,7 @@ function TaskPageContent() {
               </div>
             </div>
 
-            <div
-              className={cn("space-y-3", phoneEmployee && "sticky z-20 -mx-4 bg-background px-4 pb-3 pt-2 transition-[top] duration-200")}
-              style={phoneEmployee ? { top: "var(--hdr, 0px)" } : undefined}
-            >
+            <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
                 <DeptPicker
                   options={deptOptions}
@@ -417,7 +569,7 @@ function TaskPageContent() {
                   onPick={setDept}
                   onClear={() => setDept("")}
                 />
-                {!goalsMode && !phoneEmployee && (
+                {!goalsMode && (
                   <>
                     <button
                       type="button"
@@ -460,27 +612,35 @@ function TaskPageContent() {
                   </>
                 )}
               </div>
-              {!goalsMode && (phoneEmployee || filtersOpen) && (
-                <div className={cn(!phoneEmployee && "task-rise rounded-2xl border-2 border-dashed border-outline px-3 py-2.5")}>{chipsRow}</div>
-              )}
-              {phoneEmployee && (
-                <div role="tablist" aria-label="Task status" className="flex gap-1 rounded-full border-[2.5px] border-outline bg-surface p-1 shadow-[3px_3px_0_var(--shadow-hard)]">
-                  {columns.map((c) => (
-                    <button
-                      key={c.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={statusTab === c.key}
-                      onClick={() => setStatusTab(c.key)}
-                      className={cn("flex-1 cursor-pointer rounded-full px-2 py-2 text-sm font-bold", statusTab === c.key ? "bg-highlight text-on-highlight" : "text-foreground")}
-                    >
-                      {c.title} <span className="opacity-70">{c.tasks.length}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {!goalsMode && filtersOpen && <div className="task-rise rounded-2xl border-2 border-dashed border-outline px-3 py-2.5">{chipsRow}</div>}
             </div>
           </>
+          )
+        )}
+
+        {/* phone: To do / Doing / Done as tabs, pinned under the top bar while the cards scroll */}
+        {phone && !goalsMode && (
+          <div className="sticky z-20 -mx-4 bg-background px-4 py-1.5 transition-[top] duration-200" style={{ top: "var(--hdr, 0px)" }}>
+            <div role="tablist" aria-label="Task status" className="flex gap-1 rounded-full border-[2.5px] border-outline bg-surface p-1 shadow-[2px_2px_0_var(--shadow-hard)]">
+              {columns.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={statusTab === c.key}
+                  onClick={() => setStatusTab(c.key)}
+                  className={cn(
+                    "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-[13px] font-bold transition-colors",
+                    statusTab === c.key ? "bg-highlight text-on-highlight" : "text-foreground"
+                  )}
+                >
+                  <i className="h-2 w-2 rounded-full border border-outline" style={{ background: COLUMN_DOTS[c.key] }} />
+                  {c.title}
+                  <span className="opacity-70">{c.tasks.length}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
 
         {error && (
@@ -510,7 +670,7 @@ function TaskPageContent() {
         ) : (
           <TaskBoard
             columns={shownColumns}
-            phone={phoneEmployee}
+            phone={phone}
             isOwner={isOwner}
             members={members}
             filtering={!openGoal && filtering}
@@ -524,20 +684,67 @@ function TaskPageContent() {
         )}
 
         {/* task counts, goal progress and task completion: moved here from the Dashboard */}
-        {isOwner && !goalsMode && <ProgressSection tasks={tasks} goals={goals} />}
+        {isOwner && !goalsMode && <ProgressSection tasks={tasks} goals={goals} defaultExpanded={!phone} />}
       </div>
 
-      {phoneEmployee && (
+      {phone && !openGoal && (
         <button
           type="button"
-          aria-label="New task"
-          onClick={() => newTask()}
-          className="fixed right-4 z-30 flex h-14 cursor-pointer items-center gap-2 rounded-[20px] border-[2.5px] border-[#111] bg-[#FFD93D] px-4 font-extrabold text-[#111] shadow-[4px_4px_0_#111] transition-all active:translate-x-0.5 active:translate-y-0.5 active:shadow-[2px_2px_0_#111]"
+          aria-label={goalsMode ? "New goal" : "New task"}
+          onClick={() => (goalsMode ? setShowGoalModal(true) : newTask())}
+          className="fixed right-4 z-30 flex h-12 cursor-pointer items-center gap-2 rounded-[18px] border-[2.5px] border-[#111] bg-[#FFD93D] px-3.5 font-extrabold text-[#111] shadow-[4px_4px_0_#111] transition-all active:translate-x-0.5 active:translate-y-0.5 active:shadow-[2px_2px_0_#111]"
           style={{ bottom: "calc(6.25rem + env(safe-area-inset-bottom, 0px))" }}
         >
-          <Plus className="h-6 w-6 flex-shrink-0" />
-          <span className={cn("overflow-hidden whitespace-nowrap transition-all duration-200", scrollingDown ? "max-w-0 opacity-0" : "max-w-28")}>New task</span>
+          <Plus className="h-5 w-5 flex-shrink-0" />
+          <span className={cn("overflow-hidden whitespace-nowrap transition-all duration-200", scrollingDown ? "max-w-0 opacity-0" : "max-w-28")}>{goalsMode ? "New goal" : "New task"}</span>
         </button>
+      )}
+
+      {phone && filterSheet && !goalsMode && (
+        <div className="fixed inset-0 z-[60] flex items-end" role="dialog" aria-modal="true" aria-label="Filter tasks">
+          <button type="button" aria-label="Close" onClick={() => setFilterSheet(false)} className="absolute inset-0 cursor-default bg-black/50" />
+          <div
+            className="task-sheet relative w-full rounded-t-3xl border-[2.5px] border-b-0 border-outline bg-surface px-4 pt-3"
+            style={{ paddingBottom: "calc(1.25rem + env(safe-area-inset-bottom, 0px))" }}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-border" />
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-bold">Show tasks</h2>
+              {filter !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter("all");
+                    setFilterSheet(false);
+                  }}
+                  className="cursor-pointer text-sm font-bold text-text-muted"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid gap-2">
+              {filterChips
+                .filter((c) => c.show)
+                .map(({ id, text, icon: Icon, on }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={filter === id}
+                    onClick={() => {
+                      setFilter(id);
+                      setFilterSheet(false);
+                    }}
+                    className={cn("flex w-full cursor-pointer items-center gap-3 rounded-2xl border-2 border-outline px-4 py-3 text-left text-base font-bold", filter === id ? on : "bg-surface-light text-foreground")}
+                  >
+                    <Icon className="h-4 w-4 flex-shrink-0" />
+                    <span className="flex-1">{text}</span>
+                    <span className="rounded-full border-2 border-outline bg-background/60 px-2 text-sm font-extrabold text-foreground">{counts[id]}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {showTaskModal && <TaskModal isOpen onClose={() => setShowTaskModal(false)} goalId={taskGoalId || undefined} />}

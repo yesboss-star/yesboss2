@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganizationStore } from "@/stores/organizationStore";
@@ -9,7 +8,6 @@ import { useGoalStore, type Strategy } from "@/stores/goalStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { useOrgChartStore } from "@/stores/orgChartStore";
 import { useMarketTrendsStore } from "@/stores/marketTrendsStore";
-import { useReportStore } from "@/stores/reportStore";
 import { useAIDashboardAdaptation } from "@/hooks/useAIDashboardAdaptation";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import GoalModal from "@/components/GoalModal";
@@ -20,11 +18,11 @@ import TaskModal from "@/components/TaskModal";
 import {
   Sparkles, Flag, Calendar, Clock, CheckCircle, AlertCircle, ChevronDown,
   TrendingUp, Shield, MessageSquare, DollarSign,
-  FileText, Download, Loader2, Newspaper, ExternalLink,
+  FileText, Loader2, Newspaper, ExternalLink,
   BarChart3, Target, Zap, Activity, ChevronRight,
-  AlertTriangle, Info, Users, User, FileSpreadsheet,
+  AlertTriangle, Info, Users, User,
   PieChart as PieChartIcon, Link2, X, Network,
-  Briefcase, Search, RefreshCw, Upload, Trash2, GitBranch, Plus, List, ArrowLeft,
+  Briefcase, Search, RefreshCw, Trash2, GitBranch, Plus, List, ArrowLeft,
 } from "lucide-react";
 import {
   Card, CardHeader, CardTitle, CardDescription, CardContent,
@@ -2828,330 +2826,6 @@ function HierarchyGoalCard({
 
 
 
-function WeeklyReportGenerator() {
-  const { currentReport, generating, downloading, generateReport, downloadReport,
-          template, templateLoading, templateUploading, placeholders,
-          fetchTemplate, uploadTemplate, deleteTemplate, fetchPlaceholders } =
-    useReportStore();
-  const { organization } = useOrganizationStore();
-  const orgId = organization?.id;
-  const [alertOpen, setAlertOpen] = useState(false);
-  const [alertTitle, setAlertTitle] = useState("");
-  const [alertMessage, setAlertMessage] = useState("");
-  const [alertType, setAlertType] = useState<"error" | "success" | "info">("error");
-  const [useTemplate, setUseTemplate] = useState(false);
-  const [showPlaceholders, setShowPlaceholders] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-
-  useEffect(() => {
-    if (orgId) {
-      fetchTemplate(orgId);
-      fetchPlaceholders();
-    }
-  }, [orgId, fetchTemplate, fetchPlaceholders]);
-
-  const showAlert = (title: string, message: string, type: "error" | "success" | "info" = "error") => {
-    setAlertTitle(title);
-    setAlertMessage(message);
-    setAlertType(type);
-    setAlertOpen(true);
-  };
-
-  const handleGenerate = async () => {
-    if (!orgId) {
-      showAlert("Organization not loaded", "Please wait a moment and try again.");
-      return;
-    }
-    if (useTemplate && template) {
-      setConfirmOpen(true);
-      return;
-    }
-    await doGenerate();
-  };
-
-  const doGenerate = async (useTpl = false) => {
-    if (!orgId) {
-      showAlert("Organization not loaded", "Please wait a moment and try again.");
-      return;
-    }
-    try {
-      await generateReport("weekly", orgId, useTpl);
-    } catch (err: any) {
-      if (err?.message?.includes("Insufficient data") || err?.status === 400) {
-        showAlert("Insufficient Data", "You need at least one goal or task before generating a report. Create a goal first to get started.");
-      } else if (err?.message?.toLowerCase().includes("access denied") || err?.status === 403) {
-        showAlert("Access denied", "Your session expired or you are not a member of this organization. Please refresh the page and log in again.");
-      } else {
-        showAlert("Generation Failed", err?.message || "Could not generate the report. Please try again.");
-      }
-    }
-  };
-
-  const handleDownload = async (format: string = "pdf") => {
-    if (!currentReport) return;
-    try {
-      await downloadReport(currentReport.id, format);
-    } catch (err: any) {
-      showAlert("Download Failed", err?.message || "Could not download the report. Please try again.");
-    }
-  };
-
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !orgId) return;
-    if (!file.name.toLowerCase().endsWith(".docx")) {
-      showAlert("Invalid Format", "Only .docx files are accepted.");
-      return;
-    }
-    try {
-      await uploadTemplate(orgId, file);
-      showAlert("Template Uploaded", `"${file.name}" is ready. You can now use it to generate reports.`, "success");
-    } catch (err: any) {
-      showAlert("Upload Failed", err?.message || "Could not upload template.");
-    }
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
-  const handleRemoveTemplate = async () => {
-    if (!orgId) return;
-    try {
-      await deleteTemplate(orgId);
-      setUseTemplate(false);
-    } catch {
-      // silent
-    }
-  };
-
-  return (
-    <>
-      <Modal open={alertOpen} onOpenChange={setAlertOpen} size="md">
-        <ModalHeader>
-          <ModalTitle>{alertTitle}</ModalTitle>
-          <ModalClose />
-        </ModalHeader>
-        <ModalContent>
-          <div className="flex flex-col items-center text-center py-4">
-            <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-4 ${
-              alertType === "success" ? "bg-emerald-500/10" :
-              alertType === "info" ? "bg-primary/10" :
-              "bg-amber-500/10"
-            }`}>
-              {alertType === "success" ? (
-                <CheckCircle className="w-8 h-8 text-emerald-400" />
-              ) : alertType === "info" ? (
-                <Info className="w-8 h-8 text-primary" />
-              ) : (
-                <AlertTriangle className="w-8 h-8 text-amber-400" />
-              )}
-            </div>
-            <p className="text-sm text-text-muted">{alertMessage}</p>
-          </div>
-        </ModalContent>
-        <ModalFooter>
-          <Button variant="outline" onClick={() => setAlertOpen(false)}>
-            Got it
-          </Button>
-        </ModalFooter>
-      </Modal>
-
-      <Modal open={confirmOpen} onOpenChange={setConfirmOpen} size="sm">
-        <ModalHeader>
-          <ModalTitle>Use Custom Template?</ModalTitle>
-          <ModalClose />
-        </ModalHeader>
-        <ModalContent>
-          <p className="text-sm text-text-muted py-2">
-            Generate this report using <strong>{template?.filename}</strong>?
-          </p>
-        </ModalContent>
-        <ModalFooter className="flex gap-2">
-          <Button variant="outline" onClick={() => { setConfirmOpen(false); doGenerate(false); }} className="cursor-pointer">
-            No, use default
-          </Button>
-          <Button onClick={() => { setConfirmOpen(false); doGenerate(true); }} className="cursor-pointer">
-            Yes, use template
-          </Button>
-        </ModalFooter>
-      </Modal>
-
-      <div className="space-y-4 p-6">
-          {/* Template section */}
-          <div className="space-y-3 rounded-2xl border border-border bg-surface-light p-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-primary" />
-                <span className="text-sm font-medium">Custom Template</span>
-              </div>
-              {template ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleRemoveTemplate}
-                  disabled={templateUploading}
-                  className="h-6 px-2 text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  Remove
-                </Button>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={templateUploading}
-                    className="h-8 cursor-pointer px-4 shadow-[3px_3px_0_var(--shadow-hard)]"
-                  >
-                    {templateUploading ? (
-                      <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                    ) : (
-                      <Upload className="w-3 h-3 mr-1" />
-                    )}
-                    {templateUploading ? "Uploading..." : "Upload Template"}
-                  </Button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".docx"
-                    onChange={handleFileSelect}
-                    className="hidden"
-                  />
-                </>
-              )}
-            </div>
-
-            {templateLoading ? (
-              <div className="flex items-center gap-2 text-xs text-text-muted">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Loading template...
-              </div>
-            ) : template ? (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs text-text-muted">
-                  <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                  {template.filename}
-                  <span className="text-text-muted/60">
-                    (uploaded {new Date(template.upload_date).toLocaleDateString()})
-                  </span>
-                </div>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={useTemplate}
-                    onChange={(e) => setUseTemplate(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded border-border bg-surface text-primary focus:ring-primary cursor-pointer"
-                  />
-                  <span className="text-xs text-text-muted">Use custom template for next report</span>
-                </label>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-xs text-text-muted">
-                  No custom template. Upload a .docx file to customize your report format.
-                </p>
-                {/* Placeholder help */}
-                <div>
-                  <button
-                    onClick={() => setShowPlaceholders(!showPlaceholders)}
-                    className="text-[10px] text-primary hover:text-primary-light cursor-pointer"
-                  >
-                    {showPlaceholders ? "Hide" : "View"} available placeholders
-                  </button>
-                  {showPlaceholders && (
-                    <div className="mt-2 space-y-1 max-h-40 overflow-y-auto">
-                      {placeholders.map((p) => (
-                        <div key={p.key} className="flex items-center gap-2 text-[10px] text-text-muted">
-                          <code className="px-1.5 py-0.5 rounded bg-surface-light text-primary font-mono text-[9px]">
-                            {`{{${p.key}}}`}
-                          </code>
-                          <span>{p.description}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Generate section */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium">Weekly Business Report</p>
-              <p className="text-xs text-text-muted">
-                Goals, tasks, department breakdown, and completion rates
-              </p>
-            </div>
-            <Button
-              onClick={handleGenerate}
-              disabled={generating || !orgId}
-              className="h-9 cursor-pointer px-4 text-foreground shadow-[3px_3px_0_var(--shadow-hard)]"
-              size="sm"
-            >
-              {generating ? (
-                <Loader2 className="w-4 h-4 animate-spin mr-1" />
-              ) : (
-                <Zap className="w-4 h-4 mr-1" />
-              )}
-              {generating ? "Generating..." : "Generate"}
-            </Button>
-          </div>
-
-          {/* Report summary */}
-          {currentReport && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-4 gap-3">
-                {[
-                  { label: "Active Goals", value: currentReport.summary.active_goals, icon: Target, color: "text-primary" },
-                  { label: "Tasks Done", value: currentReport.summary.completed_tasks, icon: CheckCircle, color: "text-emerald-400" },
-                  { label: "Team Size", value: currentReport.summary.team_size, icon: Activity, color: "text-purple-400" },
-                  { label: "Completion Rate", value: `${currentReport.summary.completion_rate}%`, icon: TrendingUp, color: "text-amber-400" },
-                ].map((stat, i) => {
-                  const Icon = stat.icon;
-                  return (
-                    <div key={i} className="rounded-2xl border border-border bg-surface-light p-3">
-                      <Icon className={`w-4 h-4 ${stat.color} mb-1`} />
-                      <p className="text-lg font-bold">{stat.value}</p>
-                      <p className="text-[10px] text-text-muted">{stat.label}</p>
-                    </div>
-                  );
-                })}
-              </div>
-              {currentReport.template_used && (
-                <p className="text-[10px] text-primary flex items-center gap-1">
-                  <CheckCircle className="w-3 h-3" />
-                  Generated with custom template
-                </p>
-              )}
-              <div className="flex gap-2">
-                <Button
-                  onClick={() => handleDownload("pdf")}
-                  disabled={downloading}
-                  variant="outline"
-                  size="sm"
-                  className="cursor-pointer flex-1"
-                >
-                  <Download className="w-4 h-4 mr-1" />
-                  {downloading ? "Downloading..." : "Download PDF"}
-                </Button>
-                <Button
-                  onClick={() => handleDownload("docx")}
-                  disabled={downloading}
-                  variant="outline"
-                  size="sm"
-                  className="cursor-pointer flex-1"
-                >
-                  <FileSpreadsheet className="w-4 h-4 mr-1" />
-                  {downloading ? "Downloading..." : "Download Word"}
-                </Button>
-          </div>
-          </div>
-          )}
-        </div>
-    </>
-  );
-}
-
 function MarketTrendsSection() {
   const { articles, loading, fetchTrends } = useMarketTrendsStore();
   const { organization } = useOrganizationStore();
@@ -3559,22 +3233,6 @@ export default function DashboardView({ onCreateGoal }: { onCreateGoal?: () => v
       <DailyBrief />
 
       <AcceptedKPIBanner />
-
-      <CollapsibleSection
-        title="Weekly Report"
-        icon={FileText}
-        defaultExpanded={false}
-        actions={
-          <Link
-            href="/dashboard/review"
-            className="inline-flex items-center gap-1 rounded-full border-2 border-outline bg-surface px-3 py-1 text-xs font-bold text-foreground shadow-[2px_2px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px hover:bg-surface-light"
-          >
-            Open weekly review
-          </Link>
-        }
-      >
-        <WeeklyReportGenerator />
-      </CollapsibleSection>
 
       {/* the company's money: always open, it is the point of the page */}
       <CollapsibleSection title="Financial Metrics" icon={DollarSign} alwaysOpen>

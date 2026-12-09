@@ -112,6 +112,35 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
 
   const options = current && !members.some((m) => m.email.toLowerCase() === current.toLowerCase()) ? [{ email: current, full_name: current }, ...members] : members;
 
+  // Start (a task nobody has begun) or Approve (finished work waiting for the owner)
+  const actionClass = "inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline px-3 py-0.5 text-sm font-bold transition-all hover:-translate-x-px hover:-translate-y-px disabled:opacity-60 lg:px-3.5 lg:py-1";
+  const action =
+    !approved && !awaiting && !started ? (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={(e) => {
+          stop(e);
+          void run(() => updateTask(task.id, { status: "in_progress" }));
+        }}
+        className={cn(actionClass, "bg-surface text-foreground")}
+      >
+        Start <ArrowRight className="h-3.5 w-3.5" />
+      </button>
+    ) : awaiting && isOwner ? (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={(e) => {
+          stop(e);
+          void run(() => approveTask(task.id));
+        }}
+        className={cn(actionClass, "bg-foreground text-background")}
+      >
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Approve <ArrowRight className="h-3.5 w-3.5" />
+      </button>
+    ) : null;
+
   return (
     <article
       role="button"
@@ -126,7 +155,7 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
       }}
       style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
       className={cn(
-        "task-rise relative cursor-pointer rounded-2xl border-[2.5px] border-l-[9px] border-outline bg-surface p-4",
+        "task-rise relative cursor-pointer rounded-2xl border-[2.5px] border-l-[7px] border-outline bg-surface p-3.5 lg:border-l-[9px] lg:p-4",
         menuOpen && "z-30",
         "shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[5px_5px_0_var(--shadow-hard)]",
         STRIPE[task.priority] || "border-l-border-light"
@@ -143,7 +172,7 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
           aria-label={approved ? "Approved" : "Mark as done"}
           title={approved ? "Approved" : "Mark as done"}
           className={cn(
-            "absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-full border-[2.5px] border-outline transition-colors",
+            "absolute right-2.5 top-2.5 grid h-7 w-7 place-items-center lg:right-3 lg:top-3 lg:h-8 lg:w-8 rounded-full border-[2.5px] border-outline transition-colors",
             approved ? "bg-[#B6F36B] text-[#111] cursor-default" : "cursor-pointer text-transparent hover:bg-[#B6F36B] hover:text-[#111]"
           )}
         >
@@ -157,7 +186,7 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
         </p>
       )}
 
-      <h3 className={cn("text-base font-bold leading-snug", showTick && "pr-10", approved && "line-through opacity-60")}>{task.title}</h3>
+      <h3 className={cn("text-base font-bold leading-snug", showTick && "pr-9 lg:pr-10", approved && "line-through opacity-60")}>{task.title}</h3>
 
       {(departments.length > 0 || goalTitle || sharedLabel) && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -189,7 +218,7 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2.5">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 lg:mt-3 lg:gap-2.5">
         {isOwner && !approved ? (
           // The owner can hand the task to anyone, or take it back to "Nobody yet"
           <div ref={menuRef} className="relative mr-auto" onClick={stop} onKeyDown={stop}>
@@ -268,38 +297,11 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
             {chip.label}
           </span>
         )}
+        {/* on a phone the action shares this row, so the card is one row shorter */}
+        {action && <span className="lg:hidden">{action}</span>}
       </div>
 
-      {!approved && !awaiting && !started && (
-        <div className="mt-3 flex justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={(e) => {
-              stop(e);
-              void run(() => updateTask(task.id, { status: "in_progress" }));
-            }}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline bg-surface px-3.5 py-1 text-sm font-bold text-foreground transition-all hover:-translate-x-px hover:-translate-y-px disabled:opacity-60"
-          >
-            Start <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-      {awaiting && isOwner && (
-        <div className="mt-3 flex justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={(e) => {
-              stop(e);
-              void run(() => approveTask(task.id));
-            }}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline bg-foreground px-3.5 py-1 text-sm font-bold text-background transition-all hover:-translate-x-px hover:-translate-y-px disabled:opacity-60"
-          >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Approve <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      {action && <div className="mt-3 hidden justify-end lg:flex">{action}</div>}
     </article>
   );
 }

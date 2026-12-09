@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { Card, CardContent } from "@/components/ui";
-import { CheckCircle, Clock, AlertCircle, Target, TrendingUp, Loader2 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 interface EmployeeReport {
   employee_email: string;
@@ -22,71 +24,67 @@ interface EmployeeReport {
   ai_feedback: string;
 }
 
+const rateTone = (rate: number) => (rate >= 80 ? "text-emerald-400" : rate >= 50 ? "text-amber-400" : "text-rose-400");
+const rateBar = (rate: number) => (rate >= 80 ? "bg-emerald-400" : rate >= 50 ? "bg-amber-400" : "bg-rose-400");
+
+/** One person's weekly report: name, completion, four counts, and the AI note folded away until asked for. */
 export default function EmployeeReportCard({ report }: { report: EmployeeReport }) {
   const { metrics } = report;
-  const getRateColor = (rate: number) => {
-    if (rate >= 80) return "text-emerald-400";
-    if (rate >= 50) return "text-amber-400";
-    return "text-rose-400";
-  };
+  const [showFeedback, setShowFeedback] = useState(false);
+  const name = report.employee_name || report.employee_email;
+  const rate = Math.max(0, Math.min(100, metrics.completion_rate));
+
+  const counts = [
+    { label: "Done", value: metrics.completed_tasks, tone: "text-emerald-400" },
+    { label: "Doing", value: metrics.in_progress_tasks, tone: "text-primary" },
+    { label: "Pending", value: metrics.pending_tasks, tone: "text-yellow-400" },
+    { label: "Overdue", value: metrics.overdue_tasks, tone: metrics.overdue_tasks > 0 ? "text-rose-400" : "text-text-muted" },
+  ];
 
   return (
     <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0">
-            <span className="text-sm font-bold text-primary">
-              {report.employee_name.charAt(0).toUpperCase()}
-            </span>
+      <CardContent className="p-3.5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-primary/10">
+            <span className="text-sm font-bold text-primary">{name.charAt(0).toUpperCase()}</span>
           </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold truncate">{report.employee_name}</p>
-            <p className="text-[10px] text-text-muted">
-              {report.department || "No department"} &middot; {report.period}
-            </p>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold">{name}</p>
+            <p className="truncate text-xs text-text-muted">{report.department || "No department"}</p>
           </div>
-          <div className="text-right flex-shrink-0">
-            <p className={`text-lg font-bold ${getRateColor(metrics.completion_rate)}`}>
-              {metrics.completion_rate}%
-            </p>
-            <p className="text-[10px] text-text-muted">completion</p>
-          </div>
+          <p className={cn("text-lg font-bold", rateTone(metrics.completion_rate))}>{metrics.completion_rate}%</p>
         </div>
 
-        <div className="grid grid-cols-4 gap-2 mb-3">
-          {[
-            { label: "Done", value: metrics.completed_tasks, icon: CheckCircle, color: "text-emerald-400" },
-            { label: "In Progress", value: metrics.in_progress_tasks, icon: Clock, color: "text-primary" },
-            { label: "Pending", value: metrics.pending_tasks, icon: Target, color: "text-yellow-400" },
-            { label: "Overdue", value: metrics.overdue_tasks, icon: AlertCircle, color: metrics.overdue_tasks > 0 ? "text-rose-400" : "text-text-muted" },
-          ].map((s, i) => {
-            const Icon = s.icon;
-            return (
-              <div key={i} className="p-2 rounded-lg bg-surface border border-border/50 text-center">
-                <Icon className={`w-3.5 h-3.5 ${s.color} mx-auto mb-0.5`} />
-                <p className="text-sm font-bold">{s.value}</p>
-                <p className="text-[9px] text-text-muted">{s.label}</p>
-              </div>
-            );
-          })}
+        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-border" aria-hidden>
+          <div className={cn("h-full rounded-full transition-all", rateBar(metrics.completion_rate))} style={{ width: `${rate}%` }} />
         </div>
 
-        <div className="flex items-center gap-4 text-[10px] text-text-muted mb-2">
-          <span className="flex items-center gap-1">
-            <TrendingUp className="w-3 h-3" /> {metrics.avg_completion_hours}h avg
-          </span>
-          <span className="flex items-center gap-1">
-            <Target className="w-3 h-3" /> {metrics.goals_touched} goals
-          </span>
-          <span className="flex items-center gap-1">
-            <span>{metrics.total_tasks} total tasks</span>
-          </span>
+        <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-center">
+          {counts.map((c) => (
+            <div key={c.label}>
+              <p className={cn("text-base font-bold leading-tight", c.tone)}>{c.value}</p>
+              <p className="text-[10px] text-text-muted">{c.label}</p>
+            </div>
+          ))}
         </div>
+
+        <p className="mt-2 text-[11px] text-text-muted">
+          {metrics.total_tasks} task{metrics.total_tasks === 1 ? "" : "s"} · {metrics.goals_touched} goal{metrics.goals_touched === 1 ? "" : "s"} · {metrics.avg_completion_hours}h average
+        </p>
 
         {report.ai_feedback && (
-          <p className="text-[10px] text-text-muted leading-relaxed italic border-t border-border/50 pt-2 mt-2">
-            {report.ai_feedback}
-          </p>
+          <div className="mt-2 border-t border-border/50 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowFeedback((v) => !v)}
+              aria-expanded={showFeedback}
+              className="flex w-full cursor-pointer items-center justify-between text-xs font-semibold text-primary"
+            >
+              {showFeedback ? "Hide feedback" : "Show feedback"}
+              <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", showFeedback && "rotate-180")} />
+            </button>
+            {showFeedback && <p className="mt-1.5 text-xs leading-relaxed text-text-muted">{report.ai_feedback}</p>}
+          </div>
         )}
       </CardContent>
     </Card>

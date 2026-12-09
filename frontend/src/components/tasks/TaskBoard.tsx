@@ -17,7 +17,7 @@ const GRID: Record<number, string> = {
 interface Props {
   /** The columns to show (already filtered to the ones the person turned on). */
   columns: BoardColumn[];
-  /** Phone employees see one column at a time, without its coloured heading. */
+  /** On a phone one column is shown at a time (the page has tabs for it), without its coloured heading or frame. */
   phone?: boolean;
   isOwner: boolean;
   members: BoardMember[];
@@ -42,12 +42,12 @@ export default function TaskBoard({ columns, phone, isOwner, members, filtering,
         const open = expanded.includes(col.key);
         const shown = open ? col.tasks : col.tasks.slice(0, COLUMN_PREVIEW);
         return (
-          <section key={col.key} aria-label={col.title} style={{ animationDelay: `${colIndex * 80}ms` }} className="task-rise glass min-w-0 rounded-3xl p-3.5">
+          <section key={col.key} aria-label={col.title} style={{ animationDelay: `${colIndex * 80}ms` }} className={cn("task-rise min-w-0", !phone && "glass rounded-3xl p-3.5")}>
             <header className={cn("mb-3.5 flex items-center gap-2.5 rounded-2xl border-[2.5px] border-[#111] px-4 py-2.5 text-[#111]", col.head, phone && "hidden")}>
               <h2 className="text-lg font-bold">{col.title}</h2>
               <span className="ml-auto rounded-full border-2 border-[#111] bg-white px-2.5 text-sm font-extrabold">{col.tasks.length}</span>
             </header>
-            <div className="space-y-3">
+            <div className={cn("space-y-3", phone && "space-y-2.5")}>
               {shown.map((task, idx) => (
                 <TaskBoardCard
                   key={task.id || task._id || `task-${idx}`}

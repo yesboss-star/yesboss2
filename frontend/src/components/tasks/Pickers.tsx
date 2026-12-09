@@ -9,6 +9,10 @@ import type { ColumnKey } from "@/lib/taskBoard";
 export const pill =
   "inline-flex items-center gap-2 rounded-full border-[2.5px] border-outline px-4 py-2 text-sm font-bold shadow-[3px_3px_0_var(--shadow-hard)] transition-all cursor-pointer hover:-translate-x-px hover:-translate-y-px";
 
+/** The small version of `pill`, for phones. */
+export const chip =
+  "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border-2 border-outline px-3 py-1 text-[13px] font-bold shadow-[2px_2px_0_var(--shadow-hard)] transition-all cursor-pointer active:translate-x-px active:translate-y-px";
+
 const DOT_COLOURS = ["#FFD93D", "#B6F36B", "#7CC8FF", "#FF9FD2", "#C9A7FF", "#FFB36B"];
 
 /** The same colour for the same department name every time. */
@@ -24,13 +28,16 @@ export function DeptPicker({
   heading,
   onPick,
   onClear,
+  compact = false,
 }: {
   options: { name: string; count: number }[];
   active: string;
   heading: string;
   onPick: (name: string) => void;
   onClear: () => void;
+  compact?: boolean;
 }) {
+  const base = compact ? chip : pill;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const close = () => {
@@ -46,10 +53,10 @@ export function DeptPicker({
         onClick={onClear}
         aria-label={`Clear the ${active} department filter`}
         style={{ background: deptColour(active) }}
-        className={cn(pill, "task-pop text-[#111]")}
+        className={cn(base, "task-pop text-[#111]", compact && "max-w-[11rem]")}
       >
-        {active}
-        <X className="h-3.5 w-3.5" strokeWidth={3.4} />
+        <span className="truncate">{active}</span>
+        <X className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={3.4} />
       </button>
     );
   }
@@ -63,8 +70,8 @@ export function DeptPicker({
 
   return (
     <div ref={ref} className="relative">
-      <button type="button" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} className={cn(pill, "bg-surface text-foreground")}>
-        <Building2 className="h-4 w-4" />
+      <button type="button" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} className={cn(base, "bg-surface text-foreground")}>
+        <Building2 className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
         All departments
         <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} strokeWidth={3} />
       </button>

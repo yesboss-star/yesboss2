@@ -568,3 +568,7 @@ html[data-skin="paper"] [class*="hover:-translate"]:hover { transform: none; }
 .brand-on-light { display: none; }
 [data-theme="light"] .brand-on-light { display: block; }
 [data-theme="light"] .brand-on-dark { display: none; }
+
+/* a row that scrolls sideways without showing a scrollbar (the page-wide thin scrollbar rule is not layered, so it needs !important to lose) */
+.no-scrollbar { scrollbar-width: none !important; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
