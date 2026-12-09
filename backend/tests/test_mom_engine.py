@@ -365,3 +365,47 @@ async def test_an_item_that_is_already_an_open_task_for_the_same_owner_is_flagge
     flagged = {i["title"]: i.get("duplicate_of") for i in built["items"]}
     assert flagged["Share the revised quotation"] == "Share the revised quotation"
     assert flagged["Demo environment ready"] is None
+
+
+# ---------------------------------------------------------------- another company's people are not our team
+CUSTOMER_TEAM = TEAM + [{"email": "ketan@acme.test", "name": "Ketan", "title": ""}]
+
+
+def _customer_doc():
+    text = ("Meeting Date: 01-12-2026" + chr(10) + "Attendees: Acme Test: Mira Joshi, Dev Patel; Zed Corp: Ketan Rao, Lina Shah" + chr(10)
+            + "| Action | Owner | Due |" + chr(10) + "|---|---|---|" + chr(10)
+            + "| Send drawings | Ketan Rao | Friday |" + chr(10)
+            + "| Share quote | Mira | Friday |" + chr(10) + "| Pick a vendor | Zed Corp | Friday |" + chr(10))
+    return mom.read_mom(None, "", text)
+
+
+def test_attendees_listed_under_another_company_are_never_matched_to_the_team():
+    doc = _customer_doc()
+    built = mom.build_items(mom.action_rows(doc), doc, CUSTOMER_TEAM, org_names=["Acme Test"], today=TODAY)
+    assert "ketan@acme.test" not in built["attendees"]
+    by = {i["title"]: i for i in built["items"]}
+    drawings = by["Send drawings"]
+    assert drawings["assignee_emails"] == [] and drawings["client_side"]          # the customer's Ketan is not our Ketan
+    assert "ketan@acme.test" not in {s["email"] for s in by["Pick a vendor"]["assignee_suggestions"]}
+    assert by["Share quote"]["assignee_emails"] == ["mira@acme.test"]
+
+
+def test_a_company_word_marks_the_other_side_even_when_our_company_is_not_listed():
+    text = "Attendees: Zed Corp: Ketan Rao" + chr(10) + "| Action | Owner |" + chr(10) + "|---|---|" + chr(10) + "| Send drawings | Ketan |" + chr(10)
+    doc = mom.read_mom(None, "", text)
+    built = mom.build_items(mom.action_rows(doc), doc, CUSTOMER_TEAM, org_names=["Acme Test"], today=TODAY)
+    assert built["items"][0]["assignee_emails"] == []
+
+
+def test_a_parenthesised_company_after_a_name_marks_that_person_as_outside():
+    text = ("Attendees: Mira Joshi, Ketan Rao (Zed Corp)" + chr(10) + "| Action | Owner |" + chr(10) + "|---|---|" + chr(10)
+            + "| Send drawings | Ketan |" + chr(10))
+    doc = mom.read_mom(None, "", text)
+    assert doc.attendee_orgs == {"Ketan Rao": "Zed Corp"}
+    built = mom.build_items(mom.action_rows(doc), doc, CUSTOMER_TEAM, org_names=["Acme Test"], today=TODAY)
+    assert built["items"][0]["assignee_emails"] == []
+
+
+def test_a_person_is_not_outside_just_because_a_title_is_in_brackets():
+    pairs = mom._split_names("Mira Joshi (QA Lead), Dev Patel")
+    assert pairs == [("Mira Joshi", ""), ("Dev Patel", "")]

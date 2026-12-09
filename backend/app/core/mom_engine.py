@@ -96,6 +96,7 @@ class MomDoc:
     title: str = ""
     meeting_date: date | None = None
     attendees: list[str] = field(default_factory=list)
+    attendee_orgs: dict[str, str] = field(default_factory=dict)   # name -> the company it was listed under ("Zed Corp: Ketan")
     paragraphs: list[str] = field(default_factory=list)      # in reading order, tables excluded
     tables: list[Table] = field(default_factory=list)
 
@@ -257,20 +258,38 @@ def _meta_from_pairs(doc: MomDoc, pairs: list[tuple[str, str]]) -> None:
         if "date" in lab.split() and "meeting" in lab.split() or lab in ("date", "date of meeting", "meeting date"):
             doc.meeting_date = doc.meeting_date or parse_date(value, default_year=today_local().year)
         elif lab.startswith(("attendees", "attendee", "participants", "present")):
-            doc.attendees.extend(_split_names(value))
+            _add_attendees(doc, _split_names(value))
 
 
-def _split_names(value: str) -> list[str]:
-    """'CG Semi : Ram S, Gopi B' or 'A; B; C' -> person-like names (organisation labels dropped)."""
-    names: list[str] = []
+_COMPANY_WORD = re.compile(r"\b(corp|corporation|ltd|limited|inc|llc|llp|pvt|private|industries|works|solutions|technologies|"
+                           r"systems|group|services|enterprises|co|company|semi|motors|labs|partners)\b", re.I)
+_OWN_LABEL = {"internal", "team", "our team", "our side", "present", "attendees", "attendee", "participants", "members", "staff"}
+
+
+def _split_names(value: str) -> list[tuple[str, str]]:
+    """'Zed Corp : Ketan R, Lina S' or 'A; B (Zed Corp)' -> [(name, the company it was listed under or "")]."""
+    pairs: list[tuple[str, str]] = []
     for chunk in re.split(r"[;\n]", value):
+        label = ""
         if ":" in chunk:
-            chunk = chunk.split(":", 1)[1]
+            label, chunk = (x.strip() for x in chunk.split(":", 1))
         for part in re.split(r",|&|\band\b", chunk):
-            p = _norm(part).strip(" .-•*")
-            if p and len(p) <= 60 and p.lower() not in _PLACEHOLDER:
-                names.append(p)
-    return names
+            name, org = _norm(part).strip(" .-•*"), label
+            m = re.search(r"\(([^)]*)\)\s*$", name)
+            if m:
+                if _COMPANY_WORD.search(m.group(1)):
+                    org = org or m.group(1).strip()
+                name = _norm(name[: m.start()])
+            if name and len(name) <= 60 and name.lower() not in _PLACEHOLDER:
+                pairs.append((name, org))
+    return pairs
+
+
+def _add_attendees(doc: MomDoc, pairs: list[tuple[str, str]]) -> None:
+    for name, org in pairs:
+        doc.attendees.append(name)
+        if org and _key(org) not in _OWN_LABEL:
+            doc.attendee_orgs.setdefault(name, org)
 
 
 def read_docx(data: bytes) -> MomDoc:
@@ -301,7 +320,7 @@ def read_docx(data: bytes) -> MomDoc:
                 continue
             m = re.match(r"^\s*(attendees|participants|present)\s*:\s*(.+)$", text, re.I)
             if m:
-                doc.attendees.extend(_split_names(m.group(2)))
+                _add_attendees(doc, _split_names(m.group(2)))
                 continue
             if collecting_attendees:
                 if len(text) <= 50 and not _NUMBERED_HEADING.match(text) and not text.endswith(":"):
@@ -411,7 +430,7 @@ def read_text(text: str) -> MomDoc:
             doc.meeting_date = doc.meeting_date or parse_date(m.group(1), default_year=today_local().year)
         m = re.match(r"^\s*(attendees|participants|present)\s*:\s*(.+)$", line, re.I)
         if m:
-            doc.attendees.extend(_split_names(m.group(2)))
+            _add_attendees(doc, _split_names(m.group(2)))
         if len(line) <= 100:
             caption = line
     flush()
@@ -584,7 +603,7 @@ def match_person(token: str, members: list[dict], attendee_emails: set[str]) -> 
 
 
 def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | None = None,
-                  org_names: list[str] | None = None) -> Owner:
+                  org_names: list[str] | None = None, external: set[str] | None = None) -> Owner:
     """Who a written owner means. See the module doc: sure only when the team has exactly that person."""
     attendees = {a.lower() for a in (attendees or set())}
     raw = _norm(owner_text)
@@ -610,6 +629,9 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
         if pk in own or any(pk.startswith(o + " ") for o in own if o):
             company = True
             continue
+        if external and pk in external:               # listed in the minutes under another company: never one of ours
+            client = True
+            continue
         matches, how = match_person(cleaned, members, attendees)
         if len(matches) == 1 and how != "similar":
             if matches[0]["email"].lower() not in sure:
@@ -620,7 +642,7 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
             continue
         if _GROUP.search(cleaned) and len(cleaned.split()) <= 3 and not _CLIENT.search(cleaned):
             group = True
-        elif _CLIENT.search(cleaned):
+        elif _CLIENT.search(cleaned) or _COMPANY_WORD.search(cleaned):
             client = True
         else:
             unresolved.append(cleaned)
@@ -688,7 +710,25 @@ def build_items(rows: list[ActionRow], doc: MomDoc, members: list[dict], *, org_
     today = today or today_local()
     names = {m["email"].lower(): m.get("name") or m["email"] for m in members}
     attendee_emails: set[str] = {e.lower() for e in (extra_attendees or []) if "@" in e}
+    own = {_key(n) for n in (org_names or []) if n}
+    external: set[str] = set()          # people listed under another company ("Zed Corp: Ketan Rao"): not our team
+    outside_names: set[str] = set()
+    def is_own(label: str) -> bool:
+        k = _key(label)
+        return bool(k) and any(k == o or k.startswith(o + " ") or o.startswith(k + " ") for o in own if o)
+
+    # Another company's people are told apart only when that is clear: a label with a company word in it
+    # ("Zed Corp"), or any label once the minutes also list our own company's people under theirs.
+    own_listed = any(is_own(o) for o in doc.attendee_orgs.values())
+    for name, org in doc.attendee_orgs.items():
+        if is_own(org) or not (own_listed or _COMPANY_WORD.search(org)):
+            continue
+        outside_names.add(name)
+        external.add(_key(name))
+        external.add(_key(name).split()[0])
     for name in doc.attendees:
+        if name in outside_names:
+            continue
         matches, how = match_person(name, members, attendee_emails)
         if len(matches) == 1 and how != "similar":
             attendee_emails.add(matches[0]["email"].lower())
@@ -700,7 +740,7 @@ def build_items(rows: list[ActionRow], doc: MomDoc, members: list[dict], *, org_
         if is_done(row.status_text):
             skipped.append({"title": row.title, "status": row.status_text})
             continue
-        owner = resolve_owner(row.owner_text, members, attendee_emails, org_names)
+        owner = resolve_owner(row.owner_text, members, attendee_emails, org_names, external)
         anchor = parse_date(row.meeting_text, default_year=today.year) or doc.meeting_date
         deadline = resolve_deadline(row.due_text, anchor, today)
         if deadline.kind == "none" and not row.due_text and re.search(
