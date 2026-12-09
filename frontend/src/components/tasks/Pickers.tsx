@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, ChevronDown, MoreHorizontal, X } from "lucide-react";
+import { Building2, ChevronDown, MoreHorizontal, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import type { ColumnKey } from "@/lib/taskBoard";
@@ -32,7 +32,12 @@ export function DeptPicker({
   onClear: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useClickOutside<HTMLDivElement>(() => setOpen(false), open);
+  const [query, setQuery] = useState("");
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+  };
+  const ref = useClickOutside<HTMLDivElement>(close, open);
 
   if (active) {
     return (
@@ -51,33 +56,55 @@ export function DeptPicker({
 
   if (options.length === 0) return null;
 
+  // busiest departments first, then A to Z
+  const sorted = [...options].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const q = query.trim().toLowerCase();
+  const shown = q ? sorted.filter((d) => d.name.toLowerCase().includes(q)) : sorted;
+
   return (
     <div ref={ref} className="relative">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={cn(pill, "bg-surface text-foreground")}>
+      <button type="button" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} className={cn(pill, "bg-surface text-foreground")}>
         <Building2 className="h-4 w-4" />
         All departments
         <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} strokeWidth={3} />
       </button>
       {open && (
-        <div className={cn(menuBox, "left-0 min-w-[18rem] max-w-[min(26rem,calc(100vw-2rem))]")}>
-          <p className={menuHeading}>{heading}</p>
-          <div className="flex flex-wrap gap-2">
-            {options.map((d, i) => (
+        <div className={cn(menuBox, "left-0 w-[min(22rem,calc(100vw-2rem))]")}>
+          <p className={menuHeading}>
+            {heading} · {options.length}
+          </p>
+          {options.length > 6 && (
+            <label className="mb-2.5 flex items-center gap-2 rounded-full border-2 border-outline bg-surface-light px-3 py-1.5">
+              <Search className="h-3.5 w-3.5 flex-shrink-0 text-text-muted" />
+              <input
+                autoFocus
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search departments"
+                aria-label="Search departments"
+                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-text-muted"
+              />
+            </label>
+          )}
+          <div className="flex max-h-48 flex-wrap content-start gap-1.5 overflow-y-auto pr-1">
+            {shown.map((d, i) => (
               <button
                 key={d.name}
                 type="button"
                 onClick={() => {
                   onPick(d.name);
-                  setOpen(false);
+                  close();
                 }}
-                style={{ animationDelay: `${i * 40}ms` }}
-                className="task-rise inline-flex cursor-pointer items-center gap-2 rounded-full border-2 border-outline bg-surface px-3.5 py-1.5 text-sm font-bold transition-transform hover:-translate-y-0.5"
+                style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}
+                className="task-rise inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline bg-surface px-2.5 py-1 text-[13px] font-bold transition-transform hover:-translate-y-0.5"
               >
-                <span className="h-2.5 w-2.5 rounded-full border-2 border-outline" style={{ background: deptColour(d.name) }} />
+                <span className="h-2 w-2 rounded-full border border-outline" style={{ background: deptColour(d.name) }} />
                 {d.name}
                 <span className="font-extrabold opacity-60">{d.count}</span>
               </button>
             ))}
+            {shown.length === 0 && <p className="px-1 py-3 text-sm text-text-muted">No department matches that.</p>}
           </div>
         </div>
       )}

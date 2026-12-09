@@ -15,7 +15,7 @@ import TaskPanel from "@/components/TaskPanel";
 import TaskBoard from "@/components/tasks/TaskBoard";
 import ProgressSection from "@/components/tasks/ProgressSection";
 import { ColumnPicker, DeptPicker, pill } from "@/components/tasks/Pickers";
-import { GoalCard, GoalHeader, NoGoals, goalKindOf, type GoalKind } from "@/components/tasks/GoalViews";
+import { DeptGoalCards, DeptGoalsHeader, GoalCard, GoalHeader, NoGoals, goalDept, goalKindOf, type GoalKind } from "@/components/tasks/GoalViews";
 import { Button, Input } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useIsPhone } from "@/hooks/useIsPhone";
@@ -230,8 +230,8 @@ function TaskPageContent() {
     const counts = new Map<string, number>();
     if (goalsMode) {
       goalPool.forEach((g) => {
-        const d = (g.department || "").trim();
-        if (d) counts.set(d, (counts.get(d) || 0) + 1);
+        const d = goalDept(g);
+        counts.set(d, (counts.get(d) || 0) + 1);
       });
     } else {
       tabTasks.forEach((t) => taskDepartments(t, departmentOf).forEach((d) => counts.set(d, (counts.get(d) || 0) + 1)));
@@ -262,7 +262,7 @@ function TaskPageContent() {
   });
 
   const goalTasks = useMemo(() => (openGoal ? tasks.filter((t) => t.goal_id === openGoal.id) : []), [tasks, openGoal]);
-  const goalsShown = goalPool.filter((g) => (!activeDept || g.department === activeDept) && (!searchQuery || g.title.toLowerCase().includes(searchQuery.toLowerCase())));
+  const goalsShown = goalPool.filter((g) => (!activeDept || goalDept(g) === activeDept) && (!searchQuery || g.title.toLowerCase().includes(searchQuery.toLowerCase())));
 
   const columns = buildColumns(openGoal ? goalTasks : filteredTasks);
   const shownColumns = phoneEmployee ? columns.filter((c) => c.key === statusTab) : openGoal ? columns : columns.filter((c) => colsOn[c.key]);
@@ -492,12 +492,18 @@ function TaskPageContent() {
         {goalsMode && !openGoal ? (
           goalsShown.length === 0 ? (
             <NoGoals onNew={() => setShowGoalModal(true)} />
+          ) : goalKind === "all" && !activeDept && !searchQuery ? (
+            // All goals: one card per department; pressing a card shows that department's goals
+            <DeptGoalCards goals={goalsShown} onOpen={setDept} />
           ) : (
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {goalsShown.map((g, i) => (
-                <GoalCard key={g.id} goal={g} index={i} onOpen={setOpenGoalId} />
-              ))}
-            </div>
+            <>
+              {goalKind === "all" && activeDept && <DeptGoalsHeader name={activeDept} count={goalsShown.length} onBack={() => setDept("")} />}
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+                {goalsShown.map((g, i) => (
+                  <GoalCard key={g.id} goal={g} index={i} onOpen={setOpenGoalId} />
+                ))}
+              </div>
+            </>
           )
         ) : tasksLoading && tasks.length === 0 ? (
           <div className="py-12 text-center text-text-muted">Loading tasks...</div>

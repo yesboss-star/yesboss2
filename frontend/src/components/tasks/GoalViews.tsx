@@ -1,9 +1,10 @@
 "use client";
 
-import { ArrowLeft, Flag, Plus, Settings2 } from "lucide-react";
+import { ArrowLeft, Building2, Flag, Plus, Settings2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isFinished } from "@/components/TaskBoardCard";
 import { goalProgress } from "@/components/tasks/ProgressSection";
+import { deptColour } from "@/components/tasks/Pickers";
 import type { Goal } from "@/stores/goalStore";
 import type { Task } from "@/stores/taskStore";
 
@@ -14,6 +15,11 @@ export function goalKindOf(goal: Goal): Exclude<GoalKind, "all"> {
   if (goal.duration === "continuous") return "cont";
   return goal.goal_type === "long_term" ? "long" : "short";
 }
+
+export const NO_DEPARTMENT = "No department";
+
+/** The department a goal is filed under (goals without one go to "No department"). */
+export const goalDept = (goal: Goal) => (goal.department || "").trim() || NO_DEPARTMENT;
 
 const STRIPE: Record<string, string> = {
   urgent: "border-l-[#FF7A6B]",
@@ -170,6 +176,70 @@ export function NoGoals({ onNew }: { onNew: () => void }) {
       >
         <Plus className="h-4 w-4" /> New goal
       </button>
+    </div>
+  );
+}
+
+/** One card per department, showing how many goals it holds and how far along they are. Pressing a card opens that department's goals. */
+export function DeptGoalCards({ goals, onOpen }: { goals: Goal[]; onOpen: (department: string) => void }) {
+  const groups = new Map<string, Goal[]>();
+  goals.forEach((g) => {
+    const key = goalDept(g);
+    groups.set(key, [...(groups.get(key) || []), g]);
+  });
+  const list = Array.from(groups, ([name, items]) => ({ name, items })).sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+
+  return (
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
+      {list.map(({ name, items }, i) => {
+        const avg = Math.round(items.reduce((sum, g) => sum + Math.min(100, Math.max(0, goalProgress(g))), 0) / items.length);
+        return (
+          <button
+            key={name}
+            type="button"
+            onClick={() => onOpen(name)}
+            aria-label={`Open ${name} goals`}
+            style={{ animationDelay: `${Math.min(i, 12) * 45}ms` }}
+            className="task-rise block w-full cursor-pointer rounded-2xl border-[2.5px] border-outline bg-surface p-4 text-left shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[5px_5px_0_var(--shadow-hard)]"
+          >
+            <div className="flex items-center gap-3">
+              <span className="grid h-10 w-10 flex-shrink-0 place-items-center rounded-xl border-2 border-outline text-[#111]" style={{ background: deptColour(name) }}>
+                <Building2 className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate text-lg font-bold leading-tight">{name}</h3>
+                <p className="text-sm text-text-muted">
+                  {items.length} goal{items.length === 1 ? "" : "s"}
+                </p>
+              </div>
+              <span className="rounded-full border-2 border-outline bg-background/60 px-2.5 text-sm font-extrabold">{items.length}</span>
+            </div>
+            <ul className="mt-3 space-y-1 text-sm text-text-muted">
+              {items.slice(0, 2).map((g) => (
+                <li key={g.id} className="truncate">• {g.title}</li>
+              ))}
+              {items.length > 2 && <li className="font-bold">+{items.length - 2} more</li>}
+            </ul>
+            <div className="mt-3 h-2.5 overflow-hidden rounded-full border-2 border-outline bg-background">
+              <div className="h-full rounded-full bg-[#B6F36B] transition-[width] duration-1000" style={{ width: `${avg}%` }} />
+            </div>
+            <p className="mt-1.5 text-xs font-bold text-text-muted">{avg}% average progress</p>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Heading over one department's goals, with the way back to the department cards. */
+export function DeptGoalsHeader({ name, count, onBack }: { name: string; count: number; onBack: () => void }) {
+  return (
+    <div className="task-rise flex flex-wrap items-center gap-3">
+      <button type="button" onClick={onBack} className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-[2.5px] border-outline bg-surface px-3.5 py-1.5 text-sm font-bold shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px">
+        <ArrowLeft className="h-4 w-4" /> All departments
+      </button>
+      <h2 className="text-xl font-bold">{name}</h2>
+      <span className="text-sm text-text-muted">{count} goal{count === 1 ? "" : "s"}</span>
     </div>
   );
 }
