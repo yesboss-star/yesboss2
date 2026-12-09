@@ -465,3 +465,15 @@ def test_the_customers_own_contact_line_is_not_ours():
 def test_a_customer_item_with_nobody_to_track_it_asks():
     item = _built("Customer: Zed Corp" + NL + HEAD + "| Send the drawings | Mira (Zed Corp) | Friday |" + NL)[0]
     assert item["owner_status"] == "needs_owner" and item["client_side"]
+
+
+async def test_an_ai_re_read_of_a_table_row_is_not_added_twice():
+    text = ("Meeting Date: 01-12-2026" + NL + "| Action | Owner | Due |" + NL + "|---|---|---|" + NL
+            + "| Share the test report with the customer Mira to follow up | Mira | Friday |" + NL + NL
+            + "Next Action Plan" + NL + "- Share the test report with the customer. Mira to follow up" + NL)
+
+    async def ask(prompt, system):
+        return '[{"title": "Share the test report with the customer", "owner_text": "Mira to follow up"}]'
+
+    built = await mom.analyse(_Db(), "org1", data=None, filename="n.txt", text=text, ask_ai=ask)
+    assert [i["title"] for i in built["items"]] == ["Share the test report with the customer Mira to follow up"]

@@ -415,10 +415,18 @@ def read_pdf(data: bytes, text: str = "") -> MomDoc:
         import pdfplumber
     except ImportError:
         return doc
+    cells: set[str] = set()
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for page in pdf.pages[:60]:
             for grid in page.extract_tables() or []:
-                _add_grid(doc, [[_norm(c) for c in row] for row in grid], "")
+                cleaned = [[_norm(c) for c in row] for row in grid]
+                _add_grid(doc, cleaned, "")
+                for row in cleaned:
+                    for cell in row:
+                        cells.update(part.strip() for part in re.split(r"\n", cell) if part.strip())
+                        cells.add(cell)
+    if cells:   # the text of a PDF repeats each table cell as a line: those are the table, not narrative
+        doc.paragraphs = [p for p in doc.paragraphs if p not in cells]
     return doc
 
 
@@ -768,6 +776,12 @@ def read_priority(*texts: str) -> str:
 
 
 # ---------------------------------------------------------------- putting it together
+def _same_task(a: str, b: str) -> bool:
+    """The same action worded a little differently (an AI re-read of a table row already in the list)."""
+    ta, tb = set(_key(a).split()), set(_key(b).split())
+    return bool(ta and tb) and len(ta & tb) / min(len(ta), len(tb)) >= 0.75
+
+
 def _similar(a: str, b: str) -> bool:
     ta, tb = set(_key(a).split()), set(_key(b).split())
     return bool(ta and tb) and len(ta & tb) / len(ta | tb) >= 0.85
@@ -985,7 +999,7 @@ async def analyse(db, org_id: str, *, data: bytes | None, filename: str, text: s
                     raise
                 break
             for row in merge_ai_rows(parse_rows_json(reply)):
-                if row.title.lower() not in seen:
+                if row.title.lower() not in seen and not any(_same_task(row.title, r.title) for r in rows):
                     seen.add(row.title.lower())
                     if not row.owner_text and section_owner:
                         row.owner_text = section_owner(row.title) or ""
