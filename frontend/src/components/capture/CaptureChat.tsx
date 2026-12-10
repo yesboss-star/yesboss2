@@ -288,6 +288,11 @@ const refersToFile = (text: string) =>
   /\b(this|that|it|these|those|them|the (?:notes|mom|minutes|file|document|meeting))\b/i.test(text) ||
   /^\s*(?:please\s+)?(?:create|convert|make|build|add)\s+(?:the\s+)?(?:tasks?|action items?)\s*[.!]?\s*$/i.test(text); // the "Create tasks" button
 
+/** A short bare instruction that can only be about the notes already in the chat ("action items", "summarise and list the action items", "both"). */
+const bareNotesInstruction = (text: string) =>
+  text.trim().length <= 80 &&
+  /^(?:\W*(?:please|pls|summari[sz]e|summary|gist|recap|and|then|also|both|list|show|give|get|me|the|a|an|of|my|extract|convert|create|make|assign|action|actions|items?|tasks?|to-?dos?|points?|key|notes?)\b)+\W*$/i.test(text);
+
 const wantsTasks = (text: string) => /\b(tasks?|action items?|actions|to-?dos?|assign(?:ed|ing)?|delegate)\b/i.test(text);
 /** Chat messages carry extra tags that are stored with them: a notes capture, and (on a reply that suggests the
  *  Journal) the personal message it is about. `route` marks older replies that were written to the journal. */
@@ -1292,9 +1297,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
 
     // A notes file was answered about earlier in this chat, and this message asks for tasks from it: read that file now
     // The file is remembered by THIS chat (saved with it), so it survives a reload and never leaks into another chat.
-    // The words must point at the file ("this", "it", "the notes"), so "assign Prince to fix the login" stays a normal request.
+    // The words must point at the file ("this", "it", "the notes", or just "action items"), so "assign Prince to fix the login" stays a normal request.
     const rememberedId = s.context?.notes_file_id || "";
-    if (!attachedFile && rememberedId && wantsTasks(userMsg) && refersToFile(userMsg) && userMsg.length <= 200) {
+    if (!attachedFile && rememberedId && wantsTasks(userMsg) && (refersToFile(userMsg) || bareNotesInstruction(userMsg)) && userMsg.length <= 200) {
       const fileId = rememberedId;
       const name = s.context?.notes_file_name || "Meeting notes";
       updateSessionContext(s.id, { notes_file_id: "", notes_file_name: "" });

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { BookmarkPlus, Check, CheckSquare, Loader2 } from "lucide-react";
 import { journalApi } from "@/lib/journalApi";
 import { useAuth } from "@/contexts/AuthContext";
-import { useTaskStore } from "@/stores/taskStore";
+import TaskModal from "@/components/TaskModal";
 
 export interface BrainstormIdea {
   title: string;
@@ -16,34 +16,26 @@ export interface BrainstormIdea {
 type Done = "task" | "vault";
 
 /** Five ways to start thinking about a topic. Nothing is saved until you press a button on an idea:
- *  "Add as task" puts it on your own list, "Save to Idea vault" keeps it in your private vault. */
+ *  "Add as task" opens the task form with the idea filled in (so you pick who it is for, the priority and the
+ *  due date), "Save to Idea vault" keeps it in your private vault. */
 export default function BrainstormCard({ orgId, ideas }: { orgId: string; ideas: BrainstormIdea[] }) {
   const { user } = useAuth();
   const email = (user as { email?: string } | null)?.email || "";
-  const { createTask } = useTaskStore();
+  const name = (user as { name?: string; displayName?: string } | null)?.name || (user as { displayName?: string } | null)?.displayName || "";
+  const [taskFor, setTaskFor] = useState<BrainstormIdea | null>(null);
   const [done, setDone] = useState<Record<string, Done>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const note = (i: BrainstormIdea) => [i.why, i.first_step && `First step: ${i.first_step}`].filter(Boolean).join("\n");
 
-  const act = async (idea: BrainstormIdea, kind: Done) => {
-    const key = `${kind}:${idea.title}`;
+  const saveToVault = async (idea: BrainstormIdea) => {
+    const key = `vault:${idea.title}`;
     setBusy(key);
     setError(null);
     try {
-      if (kind === "task") {
-        await createTask({
-          title: idea.title,
-          description: note(idea),
-          assignee_id: email ? [email] : undefined,
-          assignee_email: email || undefined,
-          organization_id: orgId,
-        });
-      } else {
-        await journalApi("/ideas", orgId, { method: "POST", body: { title: idea.title, note: note(idea) } });
-      }
-      setDone((prev) => ({ ...prev, [key]: kind }));
+      await journalApi("/ideas", orgId, { method: "POST", body: { title: idea.title, note: note(idea) } });
+      setDone((prev) => ({ ...prev, [key]: "vault" }));
     } catch (err) {
       setError((err as Error).message || "Something went wrong. Please try again.");
     } finally {
@@ -75,16 +67,16 @@ export default function BrainstormCard({ orgId, ideas }: { orgId: string; ideas:
                 <button
                   type="button"
                   disabled={!!busy || !!done[taskKey]}
-                  onClick={() => void act(idea, "task")}
+                  onClick={() => setTaskFor(idea)}
                   className={`${button} ${done[taskKey] ? "bg-surface-light" : "bg-highlight text-on-highlight"}`}
                 >
-                  {busy === taskKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : done[taskKey] ? <Check className="h-3.5 w-3.5" /> : <CheckSquare className="h-3.5 w-3.5" />}
-                  {done[taskKey] ? "Added to your tasks" : "Add as task"}
+                  {done[taskKey] ? <Check className="h-3.5 w-3.5" /> : <CheckSquare className="h-3.5 w-3.5" />}
+                  {done[taskKey] ? "Task created" : "Add as task"}
                 </button>
                 <button
                   type="button"
                   disabled={!!busy || !!done[vaultKey]}
-                  onClick={() => void act(idea, "vault")}
+                  onClick={() => void saveToVault(idea)}
                   className={`${button} bg-surface`}
                 >
                   {busy === vaultKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : done[vaultKey] ? <Check className="h-3.5 w-3.5" /> : <BookmarkPlus className="h-3.5 w-3.5" />}
@@ -96,6 +88,15 @@ export default function BrainstormCard({ orgId, ideas }: { orgId: string; ideas:
         })}
       </ol>
       {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
+      {taskFor && (
+        <TaskModal
+          key={taskFor.title}
+          isOpen
+          onClose={() => setTaskFor(null)}
+          onCreated={() => setDone((prev) => ({ ...prev, [`task:${taskFor.title}`]: "task" }))}
+          initial={{ title: taskFor.title, description: note(taskFor), assigneeEmail: email || undefined, assigneeName: name || undefined }}
+        />
+      )}
       <p className="text-xs text-text-muted">
         Nothing is saved until you press a button. Saved ideas stay private to you in your{" "}
         <Link href="/dashboard/journal?view=ideas" className="font-bold underline">Idea vault</Link>.

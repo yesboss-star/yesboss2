@@ -175,6 +175,7 @@ export const useSessionStore = create<SessionState>()(
         set({ isLoading: true });
         try {
           const kindParam = kind ? `&kind=${kind}` : "";
+          const requestedAt = Date.now();
           const res = await fetch(`${API_URL}/assistant/sessions?organization_id=${orgId}${kindParam}`, { headers: getAuthHeaders() });
           if (res.ok) {
             const data = await res.json();
@@ -188,11 +189,28 @@ export const useSessionStore = create<SessionState>()(
               created_at: s.created_at,
               updated_at: s.updated_at,
             }));
+            // This answer can arrive after the person has already started chatting. It must not replace what they just did:
+            // a chat made since the request went out, the chat that is open, and what it remembers (like the file just read).
             set((s) => {
-              const currentStillValid = s.activeSessionId && mapped.some((m) => m.id === s.activeSessionId);
+              const here = new Map(s.sessions.map((x) => [x.id, x]));
+              const onServer = new Set(mapped.map((m) => m.id));
+              const merged = mapped.map((m) => {
+                const mine = here.get(m.id);
+                if (!mine) return m;
+                return {
+                  ...m,
+                  context: { ...m.context, ...mine.context },
+                  messages: mine.messages.length > m.messages.length ? mine.messages : m.messages,
+                };
+              });
+              const newerHere = s.sessions.filter(
+                (x) => !onServer.has(x.id) && (x.id.startsWith("local_") || Date.parse(x.created_at) >= requestedAt - 1000),
+              );
+              const sessions = [...newerHere, ...merged];
+              const currentStillValid = !!s.activeSessionId && sessions.some((x) => x.id === s.activeSessionId);
               return {
-                sessions: mapped,
-                activeSessionId: currentStillValid ? s.activeSessionId : (mapped[0]?.id ?? null),
+                sessions,
+                activeSessionId: currentStillValid ? s.activeSessionId : (sessions[0]?.id ?? null),
               };
             });
           }

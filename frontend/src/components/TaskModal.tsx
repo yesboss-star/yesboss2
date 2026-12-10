@@ -122,23 +122,27 @@ interface TaskModalProps {
   onClose: () => void;
   goalId?: string;
   onBack?: () => void;
+  /** Fills the form when it opens (for example an idea from Brainstorming). Everything can still be changed before the task is created. */
+  initial?: { title?: string; description?: string; assigneeEmail?: string; assigneeName?: string };
+  /** Called once the task has been created (before the form closes). */
+  onCreated?: () => void;
 }
 
-export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModalProps) {
+export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, onCreated }: TaskModalProps) {
   const { createTask, loading, fetchSuggestions, fetchDeadlineSuggestion, fetchWorkloadCheck } = useTaskStore();
   const { goals } = useGoalStore();
   const { organization } = useOrganizationStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
   const { user } = useAuth();
   const [formData, setFormData] = useState({
-    title: "",
-    description: "",
+    title: initial?.title || "",
+    description: initial?.description || "",
     priority: "medium",
     due_date: "",
     department: "",
     goal_id: goalId || "",
-    assignee_id: [] as string[],
-    assignee_name: [] as string[],
+    assignee_id: (initial?.assigneeEmail ? [initial.assigneeEmail] : []) as string[],
+    assignee_name: (initial?.assigneeEmail ? [initial.assigneeName || initial.assigneeEmail] : []) as string[],
   });
 
   useEffect(() => {
@@ -228,6 +232,16 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
     }
   }, [formData.assignee_id, organization?.id, fetchWorkloadCheck, workloadWarnings]);
 
+  // A form opened with a title already in it gets the same suggested deadline as one where the title was just typed
+  useEffect(() => {
+    if (isOpen && initial?.title && initial.title.length >= 3) {
+      setDeadlineLoading(true);
+      fetchDeadlineDebounced(initial.title, initial.description || "");
+    }
+    // only when the form opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -264,6 +278,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack }: TaskModal
       setSuggestions(null);
       setDeadlineSuggestion(null);
       setWorkloadWarnings({});
+      onCreated?.();
       onClose();
     } catch (err: any) {
       setError(err.message || "Failed to create task");
