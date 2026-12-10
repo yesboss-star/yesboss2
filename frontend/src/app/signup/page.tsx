@@ -9,6 +9,7 @@ import { auth } from "@/lib/firebase";
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
 import { isSafeRedirect } from "@/lib/safeRedirect";
 import { LANDING_PATH } from "@/lib/landing";
+import { useAuth } from "@/contexts/AuthContext";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -18,6 +19,7 @@ const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
 export default function SignupPage() {
   const router = useRouter();
+  const { refreshRole } = useAuth();
   const [role, setRole] = useState<UserRole>("owner");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -191,6 +193,9 @@ export default function SignupPage() {
 
       localStorage.setItem("yesboss_user", JSON.stringify(userData));
       localStorage.setItem("yesboss_role", finalRole);
+      // The account and its role are saved now. The app asked for the role the moment the account was created, before
+      // this, and got a guess; ask again so the dashboard shows the role that was picked here.
+      await refreshRole();
       const userCookie = encodeURIComponent(JSON.stringify(userData));
       document.cookie = `yesboss_token=true; path=/; max-age=86400; SameSite=Lax`;
       document.cookie = `yesboss_user=${userCookie}; path=/; max-age=86400; SameSite=Lax`;

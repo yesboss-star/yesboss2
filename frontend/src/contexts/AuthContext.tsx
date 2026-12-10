@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { createContext, useContext, useEffect, useState, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useRef } from "react";
 import { auth } from "@/lib/firebase";
 import { installAuthFetch } from "@/lib/authFetch";
 import { User, onAuthStateChanged, onIdTokenChanged, signOut as firebaseSignOut, getIdToken, getIdTokenResult } from "firebase/auth";
@@ -14,6 +14,8 @@ interface AuthContextType {
   role: UserRole;
   loading: boolean;
   signOut: () => Promise<void>;
+  /** Asks the backend for the role again. Sign-up calls this once the new account is saved, because the first answer is given before that. */
+  refreshRole: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -21,6 +23,7 @@ const AuthContext = createContext<AuthContextType>({
   role: null,
   loading: true,
   signOut: async () => {},
+  refreshRole: async () => {},
 });
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
@@ -164,6 +167,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const { setLastLoginAt } = useUserStore();
   const lastUidRef = useRef<string | null>(null);
+  // true once the backend has given a role for the signed-in account that it really knows (see refreshRole)
+  const roleSettledRef = useRef(false);
+  const refreshRoleRef = useRef<() => Promise<boolean>>(async () => false);
+
+  // A brand-new account is looked up the moment it exists, before sign-up has saved the chosen role, so the first answer
+  // is only a guess ("employee"). Ask again once the account is saved; the dashboard then shows the role that was picked.
+  const refreshRole = useCallback(async (): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) return false;
+    try {
+      const token = await getIdToken(current, true);
+      localStorage.setItem("yesboss_id_token", token);
+      const result = await establishSession(token);
+      if (!result?.success || auth.currentUser?.uid !== current.uid) return false;
+      const known = result.user?.role_known !== false;
+      if (known) {
+        roleSettledRef.current = true;
+        setRole(result.user?.role === "owner" ? "owner" : "employee");
+        try {
+          // only the role changes: the name typed at sign-up is not in the backend's answer yet
+          const saved = JSON.parse(localStorage.getItem("yesboss_user") || "{}");
+          localStorage.setItem("yesboss_user", JSON.stringify({ ...saved, role: result.user.role }));
+        } catch { /* storage unavailable */ }
+      }
+      return known;
+    } catch {
+      return false;
+    }
+  }, []);
+  useEffect(() => { refreshRoleRef.current = refreshRole; }, [refreshRole]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -177,6 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         lastUidRef.current = firebaseUser.uid;
+        roleSettledRef.current = false;
 
         // A DIFFERENT user signed in — wipe the previous user's persisted org/goals/tasks/journal so their
         // data can never leak into this session. The same user reloading the page is not wiped: that used to
@@ -203,7 +237,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (result.user) {
             localStorage.setItem("yesboss_user", JSON.stringify(result.user));
           }
-          setRole(result.user?.role === "owner" ? "owner" : "employee");
+          if (!roleSettledRef.current) setRole(result.user?.role === "owner" ? "owner" : "employee");
+          if (result.user?.role_known === false) {
+            // brand-new account: sign-up is still saving it. Ask again until the saved role is there (sign-up also asks
+            // directly when it is done, so this only covers a slow or closed sign-up page).
+            const uid = firebaseUser.uid;
+            void (async () => {
+              for (let attempt = 0; attempt < 8 && !roleSettledRef.current; attempt++) {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+                if (auth.currentUser?.uid !== uid) return;
+                if (await refreshRoleRef.current()) return;
+              }
+            })();
+          }
           setLastLoginAt(new Date().toISOString());
           await resolveOrganization(token);
         } else {
@@ -221,6 +267,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         lastUidRef.current = null;
+        roleSettledRef.current = false;
         clearUserScopedStorage();
         await clearSession();
         setRole(null);
@@ -268,7 +315,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, role, loading, signOut }}>
+    <AuthContext.Provider value={{ user, role, loading, signOut, refreshRole: async () => { await refreshRole(); } }}>
       {children}
     </AuthContext.Provider>
   );

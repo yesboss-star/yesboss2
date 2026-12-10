@@ -40,6 +40,20 @@ class OrganizationUpdate(BaseModel):
     persona_answers: list | None = None
     check_in_frequency_days: int | None = None
 
+def _make_owner(db, uid: str) -> None:
+    """Saves the owner role for someone who has just created a company (profile and sign-in claim). Never blocks creating the company."""
+    log = __import__("logging").getLogger("yesboss.orgs")
+    try:
+        db.users.update_one({"uid": uid, "role": {"$ne": "owner"}}, {"$set": {"role": "owner", "updated_at": datetime.utcnow().isoformat()}})
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not save the owner role for %s: %s", uid, e)
+    try:
+        from ..core.firebase_admin import set_custom_user_claims
+        set_custom_user_claims(uid, {"role": "owner"})
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not set the owner claim for %s: %s", uid, e)
+
+
 @router.post("")
 async def create_organization(request: OrganizationCreate, current_user=Depends(get_current_user)):
     db = get_database()
@@ -86,6 +100,10 @@ async def create_organization(request: OrganizationCreate, current_user=Depends(
 
     result = db.organizations.insert_one(org_doc)
     org_doc["_id"] = str(result.inserted_id)
+
+    # Whoever creates a company is its owner. Someone who signed up as a team member and then chose "I'm the owner" kept the
+    # employee role (the role claim wins over company ownership), so the dashboard showed the employee view for their own company.
+    _make_owner(db, caller_uid)
 
     # Fire-and-forget: generate default goals for the new org
     async def _gen_defaults():

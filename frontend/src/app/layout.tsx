@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { NotificationWatcher } from "@/components/NotificationWatcher";
 import { NotificationToast } from "@/components/NotificationToast";
+import { StaleBuildReload } from "@/components/StaleBuildReload";
 import { PwaSetup } from "@/components/PwaSetup";
 import { AppSplash } from "@/components/AppSplash";
 
@@ -50,6 +51,10 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: "try{if(sessionStorage.getItem('yb_splash_done'))document.documentElement.classList.add('no-splash')}catch(e){}" }} />
         {/* Apply the saved light or dark theme before the first paint (the theme chosen on the landing page carries over to login and sign up) */}
         <script dangerouslySetInnerHTML={{ __html: "try{var u=JSON.parse(localStorage.getItem('yesboss-ui')||'null'),th=u&&u.state&&u.state.theme;if(th==='system')th=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';if(th==='light'||th==='dark')document.documentElement.setAttribute('data-theme',th)}catch(e){}" }} />
+        {/* After a deploy, drop the browser's saved copies of server data (company, goals, tasks, chats), which can have an older shape
+            or belong to a previous session, so nobody has to clear their cache. Sign-in, theme and drafts stay; the app fetches the data again. */}
+        <script dangerouslySetInnerHTML={{ __html: `try{var b=${JSON.stringify(process.env.NEXT_PUBLIC_BUILD_ID || "dev")};if(localStorage.getItem('yesboss_build')!==b){['yesboss-organization','yesboss-goals','yesboss-tasks','yesboss-assistant-sessions'].forEach(function(k){localStorage.removeItem(k)});localStorage.setItem('yesboss_build',b)}}catch(e){}` }} />
+        <StaleBuildReload />
         <PwaSetup />
         <AppSplash />
         <ThemeProvider>

@@ -203,42 +203,58 @@ def _user_to_response(user, db_user: dict | None = None) -> UserResponse:
     )
 
 
+def _owns_a_company(db, user) -> bool:
+    """True when the account is the owner or a co-owner of any company (matched by user id or e-mail)."""
+    uid = getattr(user, "id", None) or getattr(user, "uid", None)
+    email = (getattr(user, "email", "") or "").strip().lower()
+    q: dict = {"$or": []}
+    if uid:
+        q["$or"].append({"owner_id": uid})
+        q["$or"].append({"co_owners": uid})
+    if email:
+        q["$or"].append({"owner_id": email})
+        q["$or"].append({"co_owners": email})
+    return bool(q["$or"] and db.organizations.find_one(q, {"_id": 1}))
+
+
 async def _resolve_user_role(db, user) -> str:
     """Authoritative role resolution for a Firebase user.
 
     Order: Firebase custom claims -> db.users.role -> org ownership (owner /
     co-owner of any org) -> "employee". Never defaults to "owner" (least privilege).
     """
+    return (await _resolve_role_with_source(db, user))[0]
+
+
+async def _resolve_role_with_source(db, user) -> tuple[str, bool]:
+    """Same as _resolve_user_role, plus whether the role is really known.
+
+    The second value is False only for the last-resort "employee" guess (no claim, no saved profile, owns no
+    company). That guess is fine to show, but it must never be saved: a brand-new sign-up is looked up here a moment
+    before its profile is written, and saving the guess made a new owner an employee for good (claims win over the
+    saved profile).
+    """
     claims = getattr(user, "custom_claims", {}) or {}
     role = claims.get("role")
     if role in ("owner", "employee"):
-        return role
+        return role, True
 
     if db is not None:
         try:
             db_user = db.users.find_one({"uid": user.uid})
             stored = db_user.get("role") if db_user else None
             if stored in ("owner", "employee"):
-                return stored
+                return stored, True
         except Exception as e:
             logger.warning("Role resolution (db.users) failed: %s", e)
 
         try:
-            uid = getattr(user, "id", None) or getattr(user, "uid", None)
-            email = (getattr(user, "email", "") or "").strip().lower()
-            q: dict = {"$or": []}
-            if uid:
-                q["$or"].append({"owner_id": uid})
-                q["$or"].append({"co_owners": uid})
-            if email:
-                q["$or"].append({"owner_id": email})
-                q["$or"].append({"co_owners": email})
-            if q["$or"] and db.organizations.find_one(q, {"_id": 1}):
-                return "owner"
+            if _owns_a_company(db, user):
+                return "owner", True
         except Exception as e:
             logger.warning("Role resolution (org ownership) failed: %s", e)
 
-    return "employee"
+    return "employee", False
 
 
 @router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
@@ -573,11 +589,26 @@ async def set_session(request: SetSessionRequest):
         db_user = db.users.find_one({"uid": user.uid})
 
     # Authoritative role: custom claims -> db.users.role -> org ownership -> employee.
-    role = await _resolve_user_role(db, user)
+    role, role_known = await _resolve_role_with_source(db, user)
+
+    # Owns a company but is marked employee (for example someone who signed up as a team member, chose "I'm the owner" and
+    # set up their company): ownership wins. Fix the saved role and the claim so every later request agrees.
+    if db is not None and role == "employee" and role_known:
+        try:
+            if _owns_a_company(db, user):
+                role = "owner"
+                db.users.update_one({"uid": user.uid}, {"$set": {"role": "owner", "updated_at": datetime.utcnow().isoformat()}})
+                set_custom_user_claims(user.uid, {"role": "owner"})
+                claims = {}
+                logger.info("Corrected %s to owner: they own a company", user.uid)
+        except Exception as e:
+            logger.warning("Could not correct the role of %s: %s", user.uid, e)
 
     # Self-heal: persist the resolved role as custom claims so future ID tokens
-    # (and frontend role checks) resolve it directly.
-    if not claims.get("role"):
+    # (and frontend role checks) resolve it directly. Only a role that is really known: right after a sign-up this
+    # runs before /sync-user has saved the profile, and writing the "employee" guess here could land after sync-user
+    # wrote "owner" and silently turn the new owner into an employee.
+    if not claims.get("role") and role_known:
         try:
             set_custom_user_claims(user.uid, {"role": role})
             logger.info("Self-healed custom claims for %s: role=%s", user.uid, role)
@@ -598,6 +629,7 @@ async def set_session(request: SetSessionRequest):
         "phone": phone,
         "phone_verified": phone_verified,
         "role": role,
+        "role_known": role_known,  # False = a brand-new account whose profile is not saved yet: the caller should ask again shortly
         "organization_id": org_id,
         "organization_completed": org_completed,
         "account_exists": db_user is not None,
@@ -837,6 +869,41 @@ async def become_employee(current_user=Depends(get_current_user)):
 
     logger.info("Invited user %s switched to employee (org %s)", email, org_id)
     return AuthResponse(success=True, message="Switched to team member", uid=uid)
+
+
+@router.post("/become-owner", response_model=AuthResponse)
+async def become_owner(current_user=Depends(get_current_user)):
+    """Someone signed up as a team member, was told no company is registered for their email, and chose "I'm the owner".
+    Their account becomes an owner account straight away (profile and sign-in claim), so the dashboard they land on is the owner's.
+    Anyone listed on a company's org chart is a team member of that company and is refused: this is not a way to take a higher role."""
+    uid = getattr(current_user, "id", None) or getattr(current_user, "uid", None)
+    email = (getattr(current_user, "email", "") or "").strip().lower()
+    if not uid or not email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    profile = db.users.find_one({"uid": uid})
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if profile.get("role") != "owner":
+        if db.org_chart_members.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 1}):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are on a company's team. Ask the company owner for changes.")
+        before = {"role": profile.get("role"), "updated_at": profile.get("updated_at")}
+        db.users.update_one({"uid": uid}, {"$set": {"role": "owner", "updated_at": datetime.utcnow().isoformat()}})
+        try:
+            set_custom_user_claims(uid, {"role": "owner"})
+        except Exception as e:
+            logger.warning("Failed to set owner claims for %s: %s", uid, e)
+            # a role in the database that the sign-in token does not carry would split the two, so put it back
+            db.users.update_one({"uid": uid}, {"$set": before})
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not switch your account")
+        logger.info("User %s switched to owner", email)
+
+    return AuthResponse(success=True, message="Owner account", uid=uid)
 
 
 @router.post("/reset-password", response_model=AuthResponse)

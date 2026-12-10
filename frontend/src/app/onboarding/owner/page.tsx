@@ -172,7 +172,7 @@ export default function OwnerOnboarding() {
 }
 
 function OwnerOnboardingContent() {
-  const { user, signOut } = useAuth();
+  const { user, signOut, refreshRole } = useAuth();
   const { setOrganization, createOrganization } = useOrganizationStore();
   const {
     suggestions: docSuggestions,
@@ -776,6 +776,7 @@ function OwnerOnboardingContent() {
         document.cookie = `yesboss_user=${JSON.stringify(updatedUser)}; path=/; max-age=86400; SameSite=Lax`;
       }
 
+      await refreshRole();
       router.push(LANDING_PATH);
     } catch (err) {
       console.error("Failed to join existing org:", err);
@@ -2011,7 +2012,9 @@ function OwnerOnboardingContent() {
                 Back
               </button>
               <button
-                onClick={() => {
+                onClick={async () => {
+                  // Creating the company made this person its owner (it may have started as a team member sign-up): ask for the role again so the dashboard shows the owner view
+                  await refreshRole();
                   const redirect = searchParams.get("redirect") || (typeof window !== "undefined" ? localStorage.getItem("yesboss_pending_redirect") : null);
                   if (isSafeRedirect(redirect)) {
                     try { localStorage.removeItem("yesboss_pending_redirect"); } catch {}

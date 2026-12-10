@@ -43,9 +43,37 @@ interface Employee {
 }
 
 export default function EmployeeOnboarding() {
-  const { user, signOut } = useAuth();
+  const { user, signOut, refreshRole } = useAuth();
+  const [switchingToOwner, setSwitchingToOwner] = useState(false);
+  const [ownerSwitchError, setOwnerSwitchError] = useState("");
   const { setOrganization } = useOrganizationStore();
   const router = useRouter();
+
+  // "I'm the owner": the account becomes an owner account right now (not only once the company exists), then company setup starts.
+  const handleImTheOwner = async () => {
+    if (switchingToOwner) return;
+    setSwitchingToOwner(true);
+    setOwnerSwitchError("");
+    try {
+      const res = await fetch(`${API_URL}/auth/become-owner`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.detail || "switch failed");
+      }
+      await refreshRole(); // fresh role from the backend into the app and the saved sign-in details
+      try {
+        const saved = JSON.parse(localStorage.getItem("yesboss_user") || "{}");
+        const updated = { ...saved, role: "owner" };
+        localStorage.setItem("yesboss_user", JSON.stringify(updated));
+        localStorage.setItem("yesboss_role", "owner");
+        document.cookie = `yesboss_user=${encodeURIComponent(JSON.stringify(updated))}; path=/; max-age=86400; SameSite=Lax`;
+      } catch { /* storage unavailable */ }
+      router.push(`/onboarding/owner?email=${encodeURIComponent(user?.email || "")}&name=${encodeURIComponent(user?.displayName || "")}`);
+    } catch (err) {
+      setOwnerSwitchError(err instanceof Error && err.message !== "switch failed" ? err.message : "We could not switch your account just now. Please try again.");
+      setSwitchingToOwner(false);
+    }
+  };
   const [step, setStep] = useState<EmployeeStep>("org-detect");
   const [loading, setLoading] = useState(false);
 
@@ -237,10 +265,11 @@ export default function EmployeeOnboarding() {
     }
   };
 
-  const goToDashboard = async () => {
+  // `subordinates` is passed in because the value just chosen is not in `empData` yet when this runs straight after setEmpData.
+  const goToDashboard = async (subordinates?: string[]) => {
     if (isRedirecting) return;
     setIsRedirecting(true);
-    const refusal = await saveEmployeePersona();
+    const refusal = await saveEmployeePersona(subordinates);
     if (refusal) {
       setSaveError(refusal);
       setIsRedirecting(false);
@@ -350,7 +379,7 @@ export default function EmployeeOnboarding() {
   };
 
   // Returns the server's refusal message (e.g. not on this company's team), or "" when saved / on a network error.
-  const saveEmployeePersona = async (): Promise<string> => {
+  const saveEmployeePersona = async (subordinates?: string[]): Promise<string> => {
     try {
       const userMessages = personaAnswers.map((a) => a.answer);
 
@@ -363,7 +392,7 @@ export default function EmployeeOnboarding() {
           department: empData.department,
           role: empData.role,
           manager_id: empData.managerId || undefined,
-          subordinate_ids: empData.subordinates,
+          subordinate_ids: subordinates ?? empData.subordinates,
           preferences: userMessages,
           communication_style: userMessages[0] || "default",
           workflow_challenges: userMessages[1] || "",
@@ -525,15 +554,13 @@ export default function EmployeeOnboarding() {
                   Use a different email
                 </button>
                 <button
-                  onClick={() =>
-                    router.push(
-                      `/onboarding/owner?email=${encodeURIComponent(user?.email || "")}&name=${encodeURIComponent(user?.displayName || "")}`
-                    )
-                  }
-                  className="w-full py-3.5 rounded-xl border border-border hover:bg-surface-light font-medium transition-colors cursor-pointer"
+                  onClick={handleImTheOwner}
+                  disabled={switchingToOwner}
+                  className="w-full py-3.5 rounded-xl border border-border hover:bg-surface-light font-medium transition-colors cursor-pointer disabled:opacity-60"
                 >
-                  I&apos;m the owner, set up my company
+                  {switchingToOwner ? "Switching your account…" : "I\u2019m the owner, set up my company"}
                 </button>
+                {ownerSwitchError && <p role="alert" className="text-sm text-red-400">{ownerSwitchError}</p>}
               </div>
             </div>
           </div>
@@ -836,19 +863,13 @@ export default function EmployeeOnboarding() {
               </button>
               <button
                 onClick={() => {
-                  setEmpData({ ...empData, subordinates: selectedSubordinates.map((s) => s._id) });
-                  let redirect: string | null = null;
-                  try {
-                    const params = new URLSearchParams(window.location.search);
-                    redirect = params.get("redirect") || localStorage.getItem("yesboss_pending_redirect");
-                  } catch {}
-                  if (isSafeRedirect(redirect)) {
-                    try { localStorage.removeItem("yesboss_pending_redirect"); } catch {}
-                    router.push(redirect);
-                  } else {
-                    router.push(LANDING_PATH);
-                  }
+                  // Saving here is what joins this person to the company (and adds them to its org chart). This button used to go
+                  // straight to the dashboard without saving, so nobody who joined by email domain was ever attached to the company.
+                  const subordinates = selectedSubordinates.map((s) => s._id);
+                  setEmpData({ ...empData, subordinates });
+                  void goToDashboard(subordinates);
                 }}
+                disabled={isRedirecting}
                 className="flex-1 py-4 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer hover:shadow-lg hover:shadow-accent/25 flex items-center justify-center gap-2"
               >
                 Continue

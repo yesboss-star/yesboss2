@@ -152,9 +152,9 @@
     },
     {
       "value": "Electronics & Semiconductors",
-      "uses": 3,
+      "uses": 4,
       "created_at": 1796275007,
-      "last_used": 1796276098
+      "last_used": 1796895782
     },
     {
       "value": "Pharmaceuticals & Biotech",
@@ -167,6 +167,12 @@
       "uses": 1,
       "created_at": 1796275149,
       "last_used": 1796275149
+    },
+    {
+      "value": "Software",
+      "uses": 1,
+      "created_at": 1796897506,
+      "last_used": 1796897506
     }
   ],
   "micro_verticals": [

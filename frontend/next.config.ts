@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // A new value for every build. The browser compares it with the one it saw last and drops its saved copies of server
+  // data when it changed (see layout.tsx), so nobody has to clear their cache after a deploy.
+  env: { NEXT_PUBLIC_BUILD_ID: process.env.BUILD_ID || new Date().toISOString() },
   typescript: { ignoreBuildErrors: true } as any,
   // The public home page is the static landing site in public/landing (its own HTML, CSS and JS). The old React home page
   // (src/app/page.tsx) is no longer shown; "beforeFiles" makes this win over it.

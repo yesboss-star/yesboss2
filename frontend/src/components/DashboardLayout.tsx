@@ -27,7 +27,7 @@ import { Avatar, Badge, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, 
 import { ThemeToggleInline } from "@/components/ThemeToggleInline";
 import { NotificationDropdown } from "@/components/NotificationDropdown";
 import { LANDING_PATH } from "@/lib/landing";
-import { cn } from "@/lib/utils";
+import { cn, getAuthHeaders } from "@/lib/utils";
 import { BrandLogo } from "@/components/BrandLogo";
 import { useScrollDown } from "@/hooks/useScrollDown";
 import { useInstallPrompt } from "@/hooks/useInstallPrompt";
@@ -156,6 +156,25 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   useEffect(() => {
     if (isEmployee && pathname === "/dashboard") router.replace(LANDING_PATH);
   }, [isEmployee, pathname, router]);
+
+  // Someone who signed up before their company was set up on YesBoss (or never finished joining it) logs in later and used to land on an
+  // empty dashboard with no company. Send them back to finish: an owner to company setup, a team member to "join your company",
+  // which finds the company by their email domain. Only when the backend has no company for them (404), so a slow network never bounces anyone.
+  useEffect(() => {
+    if (!user?.email || !role) return;
+    try {
+      if (JSON.parse(localStorage.getItem("yesboss_user") || "{}").organization_completed) return;
+    } catch { /* no saved details: ask the backend */ }
+    let cancelled = false;
+    fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1"}/organizations/me`, { headers: getAuthHeaders() })
+      .then((res) => {
+        if (cancelled || res.status !== 404) return;
+        const name = user.displayName || "";
+        router.replace(`/onboarding/${role}?email=${encodeURIComponent(user.email || "")}&name=${encodeURIComponent(name)}`);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [user, role, router]);
 
   // Load avatar from DB on mount — always source from API, not stale local state
   useEffect(() => {

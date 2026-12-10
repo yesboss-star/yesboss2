@@ -99,6 +99,26 @@ function LoginContent() {
       }
     } catch {}
 
+    // Only someone who finished signing up may log in. The account can exist in Firebase without a profile here (a sign-up that
+    // stopped halfway, or an account made some other way). Logging in used to quietly create the profile for them; now they are
+    // turned away and asked to sign up (signing up again with the same email and password carries on where they stopped).
+    const freshToken = await auth.currentUser?.getIdToken();
+    const sessionRes = await fetch(`${API_URL}/auth/set-session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ id_token: freshToken }),
+    });
+    const session = await sessionRes.json().catch(() => null);
+    if (!session?.success || session.user?.account_exists === false) {
+      try { await firebaseSignOut(auth); } catch {}
+      try { await fetch(`${API_URL}/auth/clear-session`, { method: "POST", credentials: "include" }); } catch {}
+      throw Object.assign(
+        new Error(session?.success ? "You haven't signed up yet. Please sign up first, then log in." : "Could not log you in just now. Please try again."),
+        { code: "app/not-signed-up" }
+      );
+    }
+
     const userData: {
       uid: string;
       email: string;
