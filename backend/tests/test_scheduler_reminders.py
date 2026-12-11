@@ -120,9 +120,9 @@ async def test_imported_dd_mm_yyyy_task_becomes_overdue(offline_db):
     assert notifs(o.db, title="Task Overdue")
 
 
-async def test_escalation_to_owner_after_3_days(offline_db):
+async def test_escalation_to_owner_for_high_priority_overdue(offline_db):
     o = offline_db
-    add_task(o, "3d late", iso(datetime.utcnow() - timedelta(days=4)))
+    add_task(o, "4d late", iso(datetime.utcnow() - timedelta(days=4)), priority="high")
     await sched.check_deadline_reminders()
     await settle()
     esc = notifs(o.db, type="escalation_owner")
@@ -132,7 +132,8 @@ async def test_escalation_to_owner_after_3_days(offline_db):
 
 async def test_old_overdue_task_escalated_once(offline_db):
     o = offline_db
-    add_task(o, "10d late", iso(datetime.utcnow() - timedelta(days=10)))
+    add_task(o, "10d late", iso(datetime.utcnow() - timedelta(days=10)), priority="critical")
+    await sched.check_deadline_reminders()
     await sched.check_deadline_reminders()
     await settle()
     assert len(notifs(o.db, type="escalation_owner")) == 1
@@ -140,7 +141,7 @@ async def test_old_overdue_task_escalated_once(offline_db):
 
 async def test_escalation_for_task_without_escalation_level(offline_db):
     o = offline_db
-    tid = add_task(o, "legacy", iso(datetime.utcnow() - timedelta(days=5)))
+    tid = add_task(o, "legacy", iso(datetime.utcnow() - timedelta(days=5)), priority="high")
     o.db.tasks.update_one({"_id": tid}, {"$unset": {"escalation_level": ""}})
     await sched.check_deadline_reminders()
     await settle()
@@ -150,7 +151,7 @@ async def test_escalation_for_task_without_escalation_level(offline_db):
 async def test_escalation_for_due_date_with_offset(offline_db):
     o = offline_db
     due = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=5)).replace(microsecond=0).isoformat()
-    add_task(o, "IST offset", due)
+    add_task(o, "IST offset", due, priority="urgent")
     await sched.check_deadline_reminders()
     await settle()
     assert notifs(o.db, type="escalation_owner")
@@ -250,3 +251,94 @@ async def test_old_ended_meeting_gets_no_mom_reminder_and_is_retired(offline_db)
     await settle()
     assert not notifs(o.db, type="mom_reminder")
     assert o.db.meetings.find_one({"_id": mid})["mom_reminder_sent"] is True  # no endless re-scan
+
+
+# ------------------------------------------------------------------ what reaches the owner
+async def test_normal_priority_overdue_does_not_interrupt_owner(offline_db):
+    o = offline_db
+    for pr in ("medium", "low"):
+        add_task(o, f"{pr} late", iso(datetime.utcnow() - timedelta(days=9)), priority=pr)
+    add_task(o, "no priority set", iso(datetime.utcnow() - timedelta(days=9)))
+    await sched.check_deadline_reminders()
+    await settle()
+    assert not notifs(o.db, type="escalation_owner")
+    assert not any(o.owner_email in m["to"] for m in o.mail)
+    # the people doing the work were still told
+    assert len(notifs(o.db, title="Task Overdue")) >= 1
+
+
+async def test_high_priority_one_day_overdue_interrupts_owner(offline_db):
+    o = offline_db
+    add_task(o, "just late", iso(datetime.utcnow() - timedelta(days=1, hours=2)), priority="high")
+    await sched.check_deadline_reminders()
+    await settle()
+    assert len(notifs(o.db, type="escalation_owner")) == 1
+    assert sum(o.owner_email in m["to"] for m in o.mail) == 1  # one email, not two
+
+
+async def test_owner_interrupts_are_capped_per_day(offline_db):
+    from app.core.owner_alerts import DAILY_INTERRUPT_CAP
+
+    o = offline_db
+    for i in range(DAILY_INTERRUPT_CAP + 2):
+        add_task(o, f"urgent {i}", iso(datetime.utcnow() - timedelta(days=2)), priority="critical")
+    await sched.check_deadline_reminders()
+    await settle()
+    assert len(notifs(o.db, type="escalation_owner")) == DAILY_INTERRUPT_CAP
+    left = o.db.tasks.count_documents({"owner_escalated": {"$ne": True}})
+    assert left == 2  # not lost: they try again with the next day's slots, and are in the digest meanwhile
+
+
+async def test_blocked_high_priority_task_interrupts_after_a_day(offline_db):
+    o = offline_db
+    old = datetime.utcnow() - timedelta(days=2)
+    add_task(o, "stuck", iso(datetime.utcnow() + timedelta(days=5)), priority="high", status="blocked", updated_at=old)
+    add_task(o, "stuck just now", iso(datetime.utcnow() + timedelta(days=5)), priority="high", status="blocked", updated_at=datetime.utcnow())
+    add_task(o, "stuck but minor", iso(datetime.utcnow() + timedelta(days=5)), priority="low", status="blocked", updated_at=old)
+    await sched.check_deadline_reminders()
+    await sched.check_deadline_reminders()
+    await settle()
+    esc = notifs(o.db, type="escalation_owner")
+    assert len(esc) == 1 and "stuck" in esc[0]["message"] and "just now" not in esc[0]["message"]
+
+
+async def test_morning_digest_groups_everything_in_one_message(offline_db):
+    from app.core.owner_alerts import send_owner_digests
+
+    o = offline_db
+    add_task(o, "late urgent", iso(datetime.utcnow() - timedelta(days=3)), priority="critical")
+    add_task(o, "late minor", iso(datetime.utcnow() - timedelta(days=5)), priority="low")
+    add_task(o, "due tomorrow", iso(datetime.utcnow() + timedelta(hours=20)))
+    add_task(o, "stuck", iso(datetime.utcnow() + timedelta(days=4)), status="blocked")
+    add_task(o, "finished", iso(datetime.utcnow() - timedelta(days=3)), status="completed")
+    assert await send_owner_digests(o.db) == 1
+    await settle()
+    digs = notifs(o.db, type="owner_digest")
+    assert len(digs) == 1
+    msg = digs[0]["message"]
+    assert "Overdue (2)" in msg and "Blocked (1)" in msg and "Due in the next 48 hours (1)" in msg
+    assert msg.index("late urgent") < msg.index("late minor")  # most pressing first
+    assert "finished" not in msg
+    assert digs[0]["title"].startswith("Your daily digest: 2 overdue")
+
+
+async def test_digest_sent_once_a_day_and_never_empty(offline_db):
+    from app.core.owner_alerts import send_owner_digests
+
+    o = offline_db
+    assert await send_owner_digests(o.db) == 0  # nothing to report: no message
+    add_task(o, "late", iso(datetime.utcnow() - timedelta(days=2)))
+    assert await send_owner_digests(o.db) == 1
+    assert await send_owner_digests(o.db) == 0  # same day: not again
+    await settle()
+    assert len(notifs(o.db, type="owner_digest")) == 1
+
+
+async def test_digest_lists_the_owners_own_tasks_as_waiting_on_them(offline_db):
+    from app.core.owner_alerts import send_owner_digests
+
+    o = offline_db
+    add_task(o, "mine", iso(datetime.utcnow() + timedelta(hours=10)), assignee_email=o.owner_email, assignee_id=[o.owner_email])
+    assert await send_owner_digests(o.db) == 1
+    await settle()
+    assert "Waiting on you (1)" in notifs(o.db, type="owner_digest")[0]["message"]

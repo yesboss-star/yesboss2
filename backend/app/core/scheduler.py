@@ -254,11 +254,54 @@ async def check_meeting_reminders():
         logger.warning(f"Meeting reminder check failed: {e}")
 
 
+async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str = "tasks") -> bool:
+    """Tell the owner now about one task or goal. False when there is no owner or today's interrupts are used up
+    (the item is in the morning digest and tries again tomorrow)."""
+    from ..core.email_service import send_notification_email
+    from ..core.notification_service import create_and_deliver
+    from ..core.owner_alerts import take_interrupt_slot
+
+    org_id = item.get("organization_id", "")
+    owner_id, owner_email = await get_org_owner_info(db, org_id)
+    if not owner_id or not take_interrupt_slot(db, org_id, owner_id, now_dt):
+        return False
+    title = item.get("title", "Unknown")
+    assignee = _first_assignee(item) or "Unassigned"
+    if not item.get("assignee_email") and not item.get("assignee_id"):
+        assignee = "Unassigned"
+    link = f"/{kind}/{item.get('_id')}"
+    text = f"{lead} '{title}' ({assignee}) needs your attention."
+    await create_and_deliver(
+        user_id=owner_id,
+        org_id=org_id,
+        type="escalation_owner",
+        title=subject,
+        message=text,
+        link=link,
+        email=owner_email,
+        skip_channels=("email",),  # the one email below carries the detail
+    )
+    if owner_email:
+        asyncio.create_task(asyncio.to_thread(
+            send_notification_email,
+            owner_email,
+            subject,
+            text,
+            link=link,
+            template_name="escalation_owner",
+            template_data={
+                "task_name": title,
+                "assignee": str(assignee),
+                "days_overdue": _days_overdue(item.get("due_date")) or 0,
+            },
+        ))
+    return True
+
+
 async def check_deadline_reminders():
     try:
         from ..agents.task_interaction_agent import personal_reminders_cover
         from ..core.database import get_database
-        from ..core.email_service import send_notification_email
         from ..core.notification_service import create_and_deliver
 
         db = get_database()
@@ -273,8 +316,6 @@ async def check_deadline_reminders():
         now = now_dt.replace(microsecond=0).isoformat()
         tomorrow = (now_dt + timedelta(days=1)).replace(microsecond=0).isoformat()
         in_3_days = (now_dt + timedelta(days=3)).replace(microsecond=0).isoformat()
-        days_3_ago = (now_dt - timedelta(days=3)).replace(microsecond=0).isoformat()
-        days_7_ago = (now_dt - timedelta(days=7)).replace(microsecond=0).isoformat()
 
         tasks_due_soon = list(db.tasks.find({
             "due_date": {"$gte": now, "$lte": tomorrow},
@@ -301,17 +342,6 @@ async def check_deadline_reminders():
                 task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
                 assignee_email=assignee_id, task_id=str(task.get("_id", "")), reminder_type="upcoming",
             ))
-            mgr = await find_manager_email(db, assignee_id)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=task.get("organization_id", ""),
-                    type="task_deadline",
-                    title="Team member's task due tomorrow",
-                    message=f"'{task.get('title')}' assigned to {assignee_id} is due tomorrow",
-                    link=f"/tasks/{task.get('_id')}",
-                    metadata={"task_id": str(task.get("_id", "")), "assignee": assignee_id},
-                )
 
             db.tasks.update_one(
                 {"_id": task["_id"]},
@@ -347,17 +377,6 @@ async def check_deadline_reminders():
                 {"_id": task["_id"]},
                 {"$set": {"deadline_reminded_3day": True}},
             )
-            mgr = await find_manager_email(db, assignee_id)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=task.get("organization_id", ""),
-                    type="task_deadline",
-                    title="Team member's task due in 3 days",
-                    message=f"'{task.get('title')}' assigned to {assignee_id} is due in 3 days",
-                    link=f"/tasks/{task.get('_id')}",
-                    metadata={"task_id": str(task.get("_id", "")), "assignee": assignee_id},
-                )
 
         tasks_overdue = list(db.tasks.find({
             "due_date": {"$gt": "", "$lt": now},
@@ -386,158 +405,56 @@ async def check_deadline_reminders():
             ))
             db.tasks.update_one(
                 {"_id": task["_id"]},
-                {"$set": {"overdue_notified": True}},
+                {"$set": {"overdue_notified": True, "overdue_notified_at": now_dt}},
             )
-            mgr = await find_manager_email(db, assignee_id)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=task.get("organization_id", ""),
-                    type="task_deadline",
-                    title="Task Overdue — team member",
-                    message=f"'{task.get('title')}' assigned to {assignee_id} is overdue!",
-                    link=f"/tasks/{task.get('_id')}",
-                    metadata={"task_id": str(task.get("_id", "")), "assignee": assignee_id},
-                )
 
-        # 3-7 days overdue only: older tasks get the 7-day alert below, so the owner isn't
-        # escalated twice for one task in one run. `$not $gte` also matches tasks that have
-        # no escalation_level yet (legacy/imported).
-        tasks_3d_overdue = list(db.tasks.find({
-            "due_date": {"$gte": days_7_ago, "$lt": days_3_ago},
+        # The owner is interrupted only for what needs them (core/owner_alerts.py): a high or critical task a day or more
+        # overdue, or one blocked for a day, and at most a few a day. Everything else waits in the morning digest.
+        # The assignee still gets the repeat overdue nudges below, and the owner is not copied on them.
+        from ..core.owner_alerts import as_naive_utc, is_high_priority
+
+        days_1_ago = (now_dt - timedelta(days=1)).replace(microsecond=0).isoformat()
+
+        high_overdue = list(db.tasks.find({
+            "due_date": {"$gt": "", "$lt": days_1_ago},
             "status": {"$nin": ["completed", "approved"]},
-            "escalation_level": {"$not": {"$gte": 2}},
+            "owner_escalated": {"$ne": True},
         }))
-
-        for task in tasks_3d_overdue:
-            assignee_id = _first_assignee(task)
-            org_id = task.get("organization_id", "")
-            if not assignee_id or not org_id:
+        for task in high_overdue:
+            if not is_high_priority(task) or not task.get("organization_id"):
                 continue
-            owner_id, owner_email = await get_org_owner_info(db, org_id)
-            if owner_id:
-                task_title = task.get("title", "Unknown")
-                days_overdue = _days_overdue(task.get("due_date"))
-                if days_overdue is not None:
-                    await create_and_deliver(
-                        user_id=owner_id,
-                        org_id=org_id,
-                        type="escalation_owner",
-                        title="Task Escalated - Overdue",
-                        message=f"Task '{task_title}' assigned to {assignee_id} is {days_overdue} days overdue and requires your attention.",
-                        link=f"/tasks/{task.get('_id')}",
-                        email=owner_email,
-                    )
-                    if owner_email:
-                        asyncio.create_task(asyncio.to_thread(
-                            send_notification_email,
-                            owner_email,
-                            f"Escalation - Task Overdue ({days_overdue}d)",
-                            f"Task '{task_title}' assigned to {assignee_id} is {days_overdue} days overdue.",
-                            link=f"/tasks/{task.get('_id')}",
-                            template_name="escalation_owner",
-                            template_data={
-                                "task_name": task_title,
-                                "assignee": str(assignee_id),
-                                "days_overdue": days_overdue,
-                            },
-                        ))
-            from ..core.zoho.taz import send_task_reminder as taz_remind
-            asyncio.create_task(taz_remind(
-                task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
-                assignee_email=assignee_id, task_id=str(task.get("_id", "")), reminder_type="overdue",
-            ))
-            db.tasks.update_one(
-                {"_id": task["_id"]},
-                {"$set": {"escalation_level": 2, "owner_escalated": True, "owner_escalated_at": now_dt}},
-            )
-
-        tasks_7d_overdue = list(db.tasks.find({
-            "due_date": {"$gt": "", "$lt": days_7_ago},
-            "status": {"$nin": ["completed", "approved"]},
-            "escalation_level": {"$not": {"$gte": 3}},
-        }))
-
-        org_groups = {}
-        for task in tasks_7d_overdue:
-            oid = task.get("organization_id", "")
-            if oid:
-                org_groups.setdefault(oid, []).append(task)
-
-        for org_id, org_tasks in org_groups.items():
-            owner_id, owner_email = await get_org_owner_info(db, org_id)
-            if not owner_id or not owner_email:
+            days_overdue = _days_overdue(task.get("due_date"))
+            if days_overdue is None or days_overdue < 1:
                 continue
-            all_overdue = list(db.tasks.find({
-                "organization_id": org_id,
-                "due_date": {"$gt": "", "$lt": now},
-                "status": {"$nin": ["completed", "approved"]},
-            }).sort("due_date", 1))
-            summary_lines = []
-            for t in all_overdue:
-                t_title = t.get("title", "Unknown")
-                t_assignee = t.get("assignee_email") or (t.get("assignee_id") or [""])[0] or "Unassigned"
-                t_due = str(t.get("due_date", ""))[:10]
-                t_days = _days_overdue(t.get("due_date"))
-                if t_days is None:
-                    continue
-                summary_lines.append(f"• {t_title} — {t_assignee} (due {t_due}, {t_days}d overdue)")
-            summary_text = "\n".join(summary_lines[:20])
-            if len(summary_lines) > 20:
-                summary_text += f"\n... and {len(summary_lines) - 20} more"
-            await create_and_deliver(
-                user_id=owner_id,
-                org_id=org_id,
-                type="escalation_owner",
-                title="7-Day Overdue Alert - Action Required",
-                message=f"{len(org_tasks)} tasks have been overdue for 7+ days. {len(all_overdue)} total overdue tasks in your organization.",
-                link="/dashboard",
-                email=owner_email,
-            )
-            if owner_email:
-                from ..core.email_service import send_email
-                html_body = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family:-apple-system,sans-serif;background:#f5f5f5;padding:32px">
-  <table style="max-width:600px;margin:0 auto;background:white;border-radius:12px;overflow:hidden">
-    <tr><td style="padding:24px 32px;background:linear-gradient(135deg,#dc2626,#ef4444)">
-      <h1 style="color:white;margin:0;font-size:20px">YESBOSS — Overdue Summary</h1>
-    </td></tr>
-    <tr><td style="padding:32px">
-      <h2 style="margin:0 0 8px;font-size:18px;color:#1e293b">Overdue Task Summary</h2>
-      <p style="color:#555;line-height:1.5">{len(all_overdue)} task(s) are currently overdue in your organization.</p>
-      <pre style="background:#f8fafc;padding:16px;border-radius:8px;font-size:13px;line-height:1.6;white-space:pre-wrap">{summary_text}</pre>
-      <p style="margin-top:16px;font-size:12px;color:#999">This is an automated alert from YESBOSS. Please review and take action.</p>
-    </td></tr>
-  </table>
-</body>
-</html>"""
-                asyncio.create_task(asyncio.to_thread(
-                    send_email, owner_email,
-                    f"Urgent: {len(all_overdue)} Overdue Tasks Need Attention",
-                    html_body, summary_text
-                ))
-            for task in org_tasks:
-                from ..core.zoho.taz import send_task_reminder as taz_remind
-                asyncio.create_task(taz_remind(
-                    task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
-                    assignee_email=_first_assignee(task),
-                    task_id=str(task.get("_id", "")), reminder_type="overdue",
-                ))
+            if await interrupt_owner(db, task, "High-priority task overdue", f"Overdue by {days_overdue}d:", now_dt):
                 db.tasks.update_one(
                     {"_id": task["_id"]},
-                    {"$set": {"escalation_level": 3, "owner_escalated_at": now_dt}},
+                    {"$set": {"owner_escalated": True, "owner_escalated_at": now_dt}},
                 )
 
+        blocked_high = list(db.tasks.find({
+            "status": {"$in": ["blocked", "at_risk"]},
+            "owner_blocked_alerted": {"$ne": True},
+        }))
+        for task in blocked_high:
+            if not is_high_priority(task) or not task.get("organization_id"):
+                continue
+            since = as_naive_utc(task.get("updated_at")) or as_naive_utc(task.get("created_at"))
+            if since is None or since > now_dt - timedelta(days=1):
+                continue
+            if await interrupt_owner(db, task, "High-priority task is blocked", "Blocked for over a day:", now_dt):
+                db.tasks.update_one({"_id": task["_id"]}, {"$set": {"owner_blocked_alerted": True}})
+
+        # Repeat follow-ups to the assignee are one roll-up a day per person, at 10:00 (core/followups.py).
+
         await check_mom_reminders(db)
-        logger.info(f"Deadline check done: {len(tasks_due_soon)} due tomorrow, {len(tasks_due_3)} due in 3 days, {len(tasks_overdue)} overdue, {len(tasks_3d_overdue)} escalated to owner, {len(tasks_7d_overdue)} at 7d alert")
+        logger.info(f"Deadline check done: {len(tasks_due_soon)} due tomorrow, {len(tasks_due_3)} due in 3 days, {len(tasks_overdue)} overdue")
     except Exception as e:
         logger.error(f"Deadline check failed: {e}")
 
 
 async def check_goal_deadlines(db):
     try:
-        from ..core.email_service import send_notification_email
         from ..core.notification_service import create_and_deliver
         from ..core.zoho.taz import send_task_reminder as taz_remind
 
@@ -575,17 +492,6 @@ async def check_goal_deadlines(db):
                 task_title=g.get("title", ""), due_date=str(g.get("due_date", ""))[:10],
                 assignee_email=aid, task_id=str(g.get("_id", "")), reminder_type="upcoming",
             ))
-            mgr = await find_manager_email(db, aid)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=g.get("organization_id", ""),
-                    type="goal_deadline",
-                    title="Team member's goal due tomorrow",
-                    message=f"Goal '{g.get('title')}' assigned to {aid} is due tomorrow",
-                    link=f"/goals/{g.get('_id')}",
-                    metadata={"goal_id": str(g.get("_id", "")), "assignee": aid},
-                )
             db.goals.update_one(
                 {"_id": g["_id"]},
                 {"$set": {"goal_deadline_reminded_1day": True}},
@@ -618,17 +524,6 @@ async def check_goal_deadlines(db):
                 {"_id": g["_id"]},
                 {"$set": {"goal_deadline_reminded_3day": True}},
             )
-            mgr = await find_manager_email(db, aid)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=g.get("organization_id", ""),
-                    type="goal_deadline",
-                    title="Team member's goal due in 3 days",
-                    message=f"Goal '{g.get('title')}' assigned to {aid} is due in 3 days",
-                    link=f"/goals/{g.get('_id')}",
-                    metadata={"goal_id": str(g.get("_id", "")), "assignee": aid},
-                )
 
         goals_overdue = list(db.goals.find({
             "due_date": {"$gt": "", "$lt": now},
@@ -657,146 +552,92 @@ async def check_goal_deadlines(db):
                 {"_id": g["_id"]},
                 {"$set": {"goal_overdue_notified": True}},
             )
-            mgr = await find_manager_email(db, aid)
-            if mgr:
-                await create_and_deliver(
-                    user_id=mgr,
-                    org_id=g.get("organization_id", ""),
-                    type="goal_deadline",
-                    title="Goal Overdue — team member",
-                    message=f"Goal '{g.get('title')}' assigned to {aid} is overdue!",
-                    link=f"/goals/{g.get('_id')}",
-                    metadata={"goal_id": str(g.get("_id", "")), "assignee": aid},
-                )
 
+        # The owner hears about a goal now only if it is high or critical and a day or more overdue (the same rule and
+        # daily limit as tasks, core/owner_alerts.py). Every other late goal is in the owner's morning digest.
+        from ..core.owner_alerts import is_high_priority
+
+        days_1_ago = (now_dt - timedelta(days=1)).replace(microsecond=0).isoformat()
+        for g in db.goals.find({
+            "due_date": {"$gt": "", "$lt": days_1_ago},
+            "status": {"$ne": "completed"},
+            "goal_owner_escalated": {"$ne": True},
+        }):
+            if not is_high_priority(g) or not g.get("organization_id"):
+                continue
+            days = _days_overdue(g.get("due_date"))
+            if days is None or days < 1:
+                continue
+            if await interrupt_owner(db, g, "High-priority goal overdue", f"Overdue by {days}d:", now_dt, kind="goals"):
+                db.goals.update_one({"_id": g["_id"]}, {"$set": {"goal_owner_escalated": True, "goal_owner_escalated_at": now_dt}})
+
+        # Repeat nudges to the assignee at 3 and 7 days overdue. Nothing goes to the owner from here.
         goals_3d_overdue = list(db.goals.find({
             "due_date": {"$gt": "", "$lt": days_3_ago},
             "status": {"$ne": "completed"},
             "goal_escalation_level": {"$lt": 2},
         }))
-
         for g in goals_3d_overdue:
             aid = _first_assignee(g)
-            org_id = g.get("organization_id", "")
-            if not aid or not org_id:
+            if not aid or not g.get("organization_id"):
                 continue
-            owner_id, owner_email = await get_org_owner_info(db, org_id)
-            if owner_id:
-                g_title = g.get("title", "Unknown")
-                days_overdue = _days_overdue(g.get("due_date"))
-                if days_overdue is not None:
-                    await create_and_deliver(
-                        user_id=owner_id,
-                        org_id=org_id,
-                        type="escalation_owner",
-                        title="Goal Escalated - Overdue",
-                        message=f"Goal '{g_title}' assigned to {aid} is {days_overdue} days overdue and requires your attention.",
-                        link=f"/goals/{g.get('_id')}",
-                        email=owner_email,
-                    )
-                    if owner_email:
-                        asyncio.create_task(asyncio.to_thread(
-                            send_notification_email,
-                            owner_email,
-                            f"Escalation - Goal Overdue ({days_overdue}d)",
-                            f"Goal '{g_title}' assigned to {aid} is {days_overdue} days overdue.",
-                            link=f"/goals/{g.get('_id')}",
-                            template_name="escalation_owner",
-                            template_data={
-                                "task_name": g_title,
-                                "assignee": str(aid),
-                                "days_overdue": days_overdue,
-                            },
-                        ))
             asyncio.create_task(taz_remind(
                 task_title=g.get("title", ""), due_date=str(g.get("due_date", ""))[:10],
                 assignee_email=aid, task_id=str(g.get("_id", "")), reminder_type="overdue",
             ))
-            db.goals.update_one(
-                {"_id": g["_id"]},
-                {"$set": {"goal_escalation_level": 2, "goal_owner_escalated": True, "goal_owner_escalated_at": now_dt}},
-            )
+            db.goals.update_one({"_id": g["_id"]}, {"$set": {"goal_escalation_level": 2}})
 
         goals_7d_overdue = list(db.goals.find({
             "due_date": {"$gt": "", "$lt": days_7_ago},
             "status": {"$ne": "completed"},
             "goal_escalation_level": {"$lt": 3},
         }))
-
-        org_groups = {}
         for g in goals_7d_overdue:
-            oid = g.get("organization_id", "")
-            if oid:
-                org_groups.setdefault(oid, []).append(g)
-
-        for org_id, org_goals in org_groups.items():
-            owner_id, owner_email = await get_org_owner_info(db, org_id)
-            if not owner_id or not owner_email:
+            if not g.get("organization_id"):
                 continue
-            all_overdue = list(db.goals.find({
-                "organization_id": org_id,
-                "due_date": {"$gt": "", "$lt": now},
-                "status": {"$ne": "completed"},
-            }).sort("due_date", 1))
-            summary_lines = []
-            for g in all_overdue:
-                g_title = g.get("title", "Unknown")
-                g_assignee = _first_assignee(g) or "Unassigned"
-                g_due = str(g.get("due_date", ""))[:10]
-                g_days = _days_overdue(g.get("due_date"))
-                if g_days is None:
-                    continue
-                summary_lines.append(f"• {g_title} — {g_assignee} (due {g_due}, {g_days}d overdue)")
-            summary_text = "\n".join(summary_lines[:20])
-            if len(summary_lines) > 20:
-                summary_text += f"\n... and {len(summary_lines) - 20} more"
-            await create_and_deliver(
-                user_id=owner_id,
-                org_id=org_id,
-                type="escalation_owner",
-                title="7-Day Overdue Goals Alert - Action Required",
-                message=f"{len(org_goals)} goals have been overdue for 7+ days. {len(all_overdue)} total overdue goals in your organization.",
-                link="/dashboard",
-                email=owner_email,
-            )
-            if owner_email:
-                from ..core.email_service import send_email
-                html_body = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family:-apple-system,sans-serif;background:#f5f5f5;padding:32px">
-  <table style="max-width:600px;margin:0 auto;background:white;border-radius:12px;overflow:hidden">
-    <tr><td style="padding:24px 32px;background:linear-gradient(135deg,#dc2626,#ef4444)">
-      <h1 style="color:white;margin:0;font-size:20px">YESBOSS — Overdue Goals Summary</h1>
-    </td></tr>
-    <tr><td style="padding:32px">
-      <h2 style="margin:0 0 8px;font-size:18px;color:#1e293b">Overdue Goal Summary</h2>
-      <p style="color:#555;line-height:1.5">{len(all_overdue)} goal(s) are currently overdue in your organization.</p>
-      <pre style="background:#f8fafc;padding:16px;border-radius:8px;font-size:13px;line-height:1.6;white-space:pre-wrap">{summary_text}</pre>
-      <p style="margin-top:16px;font-size:12px;color:#999">This is an automated alert from YESBOSS. Please review and take action.</p>
-    </td></tr>
-  </table>
-</body>
-</html>"""
-                asyncio.create_task(asyncio.to_thread(
-                    send_email, owner_email,
-                    f"Urgent: {len(all_overdue)} Overdue Goals Need Attention",
-                    html_body, summary_text
-                ))
-            for g in org_goals:
-                asyncio.create_task(taz_remind(
-                    task_title=g.get("title", ""), due_date=str(g.get("due_date", ""))[:10],
-                    assignee_email=_first_assignee(g) or "",
-                    task_id=str(g.get("_id", "")), reminder_type="overdue",
-                ))
-                db.goals.update_one(
-                    {"_id": g["_id"]},
-                    {"$set": {"goal_escalation_level": 3, "goal_owner_escalated_at": now_dt}},
-                )
+            asyncio.create_task(taz_remind(
+                task_title=g.get("title", ""), due_date=str(g.get("due_date", ""))[:10],
+                assignee_email=_first_assignee(g) or "",
+                task_id=str(g.get("_id", "")), reminder_type="overdue",
+            ))
+            db.goals.update_one({"_id": g["_id"]}, {"$set": {"goal_escalation_level": 3}})
 
         if goals_due_soon or goals_due_3 or goals_overdue or goals_3d_overdue or goals_7d_overdue:
-            logger.info(f"Goal deadline check: {len(goals_due_soon)} due tomorrow, {len(goals_due_3)} due in 3d, {len(goals_overdue)} overdue, {len(goals_3d_overdue)} escalated, {len(goals_7d_overdue)} at 7d alert")
+            logger.info(f"Goal deadline check: {len(goals_due_soon)} due tomorrow, {len(goals_due_3)} due in 3d, {len(goals_overdue)} overdue, {len(goals_3d_overdue)} at 3d nudge, {len(goals_7d_overdue)} at 7d nudge")
     except Exception as e:
         logger.error(f"Goal deadline check failed: {e}")
+
+
+async def send_followup_job():
+    """Once a day, 10:00 India time: one follow-up per person with late work, and one team roll-up per manager."""
+    try:
+        from ..core.database import get_database
+        from ..core.followups import send_manager_rollups, send_overdue_followups
+
+        db = get_database()
+        if db is None:
+            return
+        sent = await send_overdue_followups(db)
+        logger.info("Overdue follow-ups sent to %s people", sent)
+        teams = await send_manager_rollups(db)
+        logger.info("Team roll-ups sent to %s managers", teams)
+    except Exception as e:
+        logger.error("Follow-up job failed: %s", e)
+
+
+async def send_owner_digest_job():
+    """The owner's one morning read of everything that is late, blocked, due soon or waiting on them."""
+    try:
+        from ..core.database import get_database
+        from ..core.owner_alerts import send_owner_digests
+
+        db = get_database()
+        if db is None:
+            return
+        sent = await send_owner_digests(db)
+        logger.info("Owner digests sent: %s", sent)
+    except Exception as e:
+        logger.error("Owner digest job failed: %s", e)
 
 
 async def send_digests():
@@ -1744,7 +1585,10 @@ async def scheduler_loop():
                     except Exception as e:
                         logger.error("Journal jobs failed: %s", e)
                 hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
+                if hour == 10:
+                    await send_followup_job()
                 if hour == 8:
+                    await send_owner_digest_job()
                     await send_digests()
                     await send_morning_journal_prompts()
                     await send_weekly_review_emails()
