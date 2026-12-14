@@ -3241,7 +3241,7 @@ For MULTIPLE assignees you may also provide the names as an array: "assignee_nam
 For item_type: use "task" when the user says "assign as a task" / "create a task and assign" / just says assign something to do; use "goal" when they say "assign as a goal" / "set a goal for" someone; use "both" when the request is ambiguous or clearly implies both a goal and a task. Never create both unless the user's words imply both.
 
 ## ACTION ITEMS (OPTIONAL)
-After answering, if the conversation reveals clear next steps or action items the user hasn't explicitly delegated, include an "action_items" array in your JSON response. Each action item should have a title, optional description, priority, and optional assignee_name (if the user mentioned someone who should own it).
+After answering, if the conversation reveals clear next steps or action items the user hasn't explicitly delegated, include an "action_items" array in your JSON response. Each action item should have a title, optional description, priority, optional assignee_name (if the user mentioned someone who should own it), assignee_email (their email, if you know it) and due_date (YYYY-MM-DD, only when a date or deadline is actually stated; work relative words out from the Current date; otherwise leave it out).
 
 Example: User discusses needing to review marketing budget and hire a designer
 → {"type":"answer","answer":"Good news — your budget has room for both. I'd suggest starting with the designer hire since it takes longest.","follow_up":"Want me to draft a job description?","action_items":[{"title":"Review Q3 marketing budget","description":"Compare actual spend vs budget for Q3","priority":"high"},{"title":"Hire a graphic designer","description":"Draft job post and initiate hiring","priority":"medium"}]}
@@ -4211,6 +4211,7 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
 
     created = []
     failed = []
+    unassigned: list[str] = []   # tasks saved with nobody on them, so the person is told instead of it being silent
     now = datetime.utcnow()
 
     for item in request.action_items:
@@ -4221,11 +4222,16 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
         try:
             from ..core.identity import canonical_assignee_payload
 
+            # the card often carries only a name, and the name can itself be an email address; someone who is not on
+            # the org chart yet (a new owner assigning to themselves) still has to end up on the task
+            given_email = (item.assignee_email or "").strip()
+            if not given_email and "@" in (item.assignee_name or ""):
+                given_email = item.assignee_name.strip()
             emp = None
-            if item.assignee_name or item.assignee_email:
-                emp = _resolve_assignee(db, org_id, item.assignee_email, item.assignee_name)
-            raw_id = str(emp["_id"]) if emp else (item.assignee_email or None)
-            raw_email = (emp.get("email") if emp else None) or item.assignee_email
+            if item.assignee_name or given_email:
+                emp = _resolve_assignee(db, org_id, given_email, item.assignee_name)
+            raw_id = str(emp["_id"]) if emp else (given_email or None)
+            raw_email = (emp.get("email") if emp else None) or given_email
             canon = canonical_assignee_payload(db, org_id, assignee_id=raw_id, assignee_email=raw_email, assignee_name=item.assignee_name)
             assignee_emails = canon["assignee_id"]
             assignee_email = assignee_emails[0] if assignee_emails else None
@@ -4250,6 +4256,8 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
             tr = db.tasks.insert_one(task_doc)
             task_doc["_id"] = str(tr.inserted_id)
             created.append(task_doc)
+            if not assignee_email:
+                unassigned.append(title)
 
             try:
                 from ..agents.task_interaction_agent import notify_cliq_assignments
@@ -4293,6 +4301,7 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
         "failed_count": len(failed),
         "created": [{"id": t["_id"], "title": t["title"]} for t in created],
         "failed": failed,
+        "unassigned": unassigned,
     }
 
 

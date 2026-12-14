@@ -160,3 +160,25 @@ async def test_a_task_made_on_the_tasks_page_without_a_date_reminds_its_creator(
     await asyncio.sleep(0.1)
     nudges = list(world.db.notifications.find({"type": "deadline_needed"}))
     assert len(nudges) == 1 and "No date" in nudges[0]["message"]
+
+
+async def test_action_items_for_someone_not_on_the_org_chart_still_get_that_person(world, monkeypatch):
+    """A new owner assigning to themselves is not on the org chart: the task must still carry them (and be flagged otherwise)."""
+    monkeypatch.setattr("app.utils.dates.today_local", lambda: TODAY)
+    req = assistant.BulkCreateTasksRequest(
+        organization_id=world.org,
+        action_items=[
+            assistant.ActionItem(title="Self by email in the name", assignee_name="newowner@x.in", due_date="2099-04-02"),
+            assistant.ActionItem(title="Self by email field", assignee_email="newowner@x.in"),
+            assistant.ActionItem(title="Nobody known", assignee_name="Somebody Unknown"),
+        ],
+        context=assistant.ChatContext(user_email="newowner@x.in", organization_id=world.org),
+    )
+    out = await assistant.bulk_create_tasks(req)
+    await asyncio.sleep(0.1)
+    by_email_in_name = world.db.tasks.find_one({"title": "Self by email in the name"})
+    by_email_field = world.db.tasks.find_one({"title": "Self by email field"})
+    assert by_email_in_name["assignee_email"] == "newowner@x.in" and by_email_in_name["assignee_id"] == ["newowner@x.in"]
+    assert by_email_field["assignee_email"] == "newowner@x.in" and by_email_field["assignee_id"] == ["newowner@x.in"]
+    assert by_email_in_name["due_date"] == "2099-04-02T23:59:59", "the date the card carried is kept"
+    assert out["unassigned"] == ["Nobody known"], "a task nobody could be found for is reported, not silent"

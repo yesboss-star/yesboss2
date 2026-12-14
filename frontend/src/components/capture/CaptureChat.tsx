@@ -2213,15 +2213,17 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             priority: item.priority || "medium",
             assignee_name: item.assignee_name || null,
             assignee_email: item.assignee_email || null,
+            due_date: item.due_date || null,
           })),
           context: { organization_id: organization.id, user_email: user?.email },
         }),
       });
       if (!res.ok) throw new Error("Bulk create failed");
       const data = await res.json();
+      const loose: string[] = Array.isArray(data.unassigned) ? data.unassigned : [];
       const resultMsg: SessionMessage = {
         role: "assistant",
-        content: `✅ **${data.created_count} action item${data.created_count !== 1 ? "s" : ""} turned into tasks**${data.failed_count > 0 ? ` (${data.failed_count} failed)` : ""}.`,
+        content: `✅ **${data.created_count} action item${data.created_count !== 1 ? "s" : ""} turned into tasks**${data.failed_count > 0 ? ` (${data.failed_count} failed)` : ""}.${loose.length > 0 ? `\n\n⚠️ ${loose.length === 1 ? "This one has" : `${loose.length} of them have`} nobody assigned yet, so no one has been told: ${loose.map((t) => `"${t}"`).join(", ")}. Open the task to pick a person.` : ""}`,
         timestamp: Date.now(),
       };
       const session = activeSession || sessions[0];
