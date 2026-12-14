@@ -704,7 +704,9 @@ export default function EmployeeOnboarding() {
                 </div>
                 {managerResults.length > 0 && (
                   <div className="mt-2 border border-border rounded-xl max-h-48 overflow-y-auto">
-                    {managerResults.map((emp) => (
+                    {managerResults
+                      .filter((emp) => emp.email?.toLowerCase() !== user?.email?.toLowerCase())   // nobody reports to themselves
+                      .map((emp) => (
                       <button
                         key={emp._id}
                         onClick={() => {
@@ -798,6 +800,7 @@ export default function EmployeeOnboarding() {
                 {subordinateResults.length > 0 && (
                   <div className="mt-2 border border-border rounded-xl max-h-48 overflow-y-auto">
                     {subordinateResults
+                      .filter((emp) => emp.email?.toLowerCase() !== user?.email?.toLowerCase())
                       .filter((emp) => !selectedSubordinates.find((s) => s._id === emp._id))
                       .map((emp) => (
                         <button

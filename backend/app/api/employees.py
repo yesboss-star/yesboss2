@@ -316,6 +316,8 @@ def _sync_to_org_chart(db, request: EmployeePersonaRequest) -> None:
         return
     try:
         manager_email = _resolve_manager_email(db, request.manager_id)
+        if manager_email and manager_email.strip().lower() == request.email.strip().lower():
+            manager_email = None            # nobody reports to themselves (it broke the org chart)
         now = datetime.utcnow()
         doc = {
             "organization_id": request.organization_id,

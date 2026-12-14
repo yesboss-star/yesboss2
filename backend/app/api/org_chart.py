@@ -363,32 +363,44 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
         if name_key not in name_map:
             name_map[name_key] = email
 
-    roots = []
-    for m_data in member_map.values():
+    def find_manager(m_data: dict) -> str | None:
+        """The key of this person's manager on the chart, or None when they have none (or it is not on the chart)."""
         mgr_raw = m_data["manager_email"]
-        if mgr_raw:
-            mgr_clean = mgr_raw.strip().lower()
-            if mgr_clean in member_map:
-                member_map[mgr_clean]["children"].append(m_data)
-            else:
-                matched = False
-                # Try matching by full_name
-                for name_key, email_key in name_map.items():
-                    if mgr_clean in name_key or name_key in mgr_clean:
-                        member_map[email_key]["children"].append(m_data)
-                        matched = True
-                        break
-                if not matched:
-                    # Try matching by extracting name before org suffix
-                    mgr_name_part = mgr_clean.split(" vsllp")[0].split(" -")[0].strip()
-                    if mgr_name_part != mgr_clean:
-                        for name_key, email_key in name_map.items():
-                            if mgr_name_part in name_key or name_key in mgr_name_part:
-                                member_map[email_key]["children"].append(m_data)
-                                matched = True
-                                break
-                if not matched:
-                    roots.append(m_data)
+        if not mgr_raw:
+            return None
+        mgr_clean = mgr_raw.strip().lower()
+        if mgr_clean in member_map:
+            return mgr_clean
+        # Try matching by full_name
+        for name_key, email_key in name_map.items():
+            if mgr_clean in name_key or name_key in mgr_clean:
+                return email_key
+        # Try matching by extracting name before org suffix
+        mgr_name_part = mgr_clean.split(" vsllp")[0].split(" -")[0].strip()
+        if mgr_name_part != mgr_clean:
+            for name_key, email_key in name_map.items():
+                if mgr_name_part in name_key or name_key in mgr_name_part:
+                    return email_key
+        return None
+
+    parents = {email: find_manager(data) for email, data in member_map.items()}
+    for email, boss in list(parents.items()):
+        if boss == email:
+            parents[email] = None                     # "reports to themselves" is no manager: they sit at the top
+    for email in parents:
+        seen, cur = {email}, parents[email]
+        while cur is not None:
+            if cur in seen:                           # A reports to B who reports to A: break the loop here
+                parents[email] = None
+                break
+            seen.add(cur)
+            cur = parents.get(cur)
+
+    roots = []
+    for email, m_data in member_map.items():
+        boss = parents[email]
+        if boss:
+            member_map[boss]["children"].append(m_data)
         else:
             roots.append(m_data)
 
@@ -549,6 +561,10 @@ async def update_org_member(
             if taken:
                 raise HTTPException(status_code=409, detail="Someone else on the org chart already has that email")
             update_data["email"] = new_email
+
+    boss = str(update_data.get("manager_email") or "").strip().lower()
+    if boss and boss in {old_email.lower(), new_email.lower()}:
+        raise HTTPException(status_code=422, detail="A person cannot report to themselves")
 
     db.org_chart_members.update_one(
         {"_id": ObjectId(member_id)},
