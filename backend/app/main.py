@@ -102,6 +102,7 @@ from .api.business_profile import router as business_profile_router
 from .api.captures import router as captures_router
 from .api.chatbot import router as chatbot_router
 from .api.check_ins import router as check_ins_router
+from .api.daily_checkin import router as daily_checkin_router
 from .api.dashboard import router as dashboard_router
 from .api.employees import router as employees_router
 from .api.expert_agents import router as expert_agents_router
@@ -393,6 +394,7 @@ app.include_router(mail_digest_router, prefix="/api/v1/mail", tags=["Mail Summar
 app.include_router(google_auth_router, prefix="/api/v1/google", tags=["Google Auth"])
 app.include_router(google_calendar_router, prefix="/api/v1/google/calendar", tags=["Google Calendar"], dependencies=[Depends(require_tenant)])
 app.include_router(check_ins_router, prefix="/api/v1/organizations", tags=["Check-Ins"], dependencies=[Depends(require_tenant)])
+app.include_router(daily_checkin_router, prefix="/api/v1/daily-checkin", tags=["Daily Check-in"], dependencies=[Depends(require_tenant)])
 app.include_router(smart_suggestions_router, prefix="/api/v1/smart", tags=["Smart Suggestions"], dependencies=[Depends(require_tenant)])
 app.include_router(websocket_router, tags=["WebSocket"])
 app.include_router(captures_router, prefix="/api/v1/captures", tags=["Captures"], dependencies=[Depends(require_tenant)])

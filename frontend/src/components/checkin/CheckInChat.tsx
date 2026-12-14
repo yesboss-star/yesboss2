@@ -1,0 +1,614 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bot, Sparkles, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type SugSource } from "@/lib/checkin";
+
+/** The owner's daily 5-minute check-in: a short chat. Every answer is saved to the database as soon as it is given. */
+
+type Step =
+  | "" | "greet" | "engage" | "days" | "mood" | "moodText" | "followup" | "carry" | "prios" | "goal"
+  | "sugAsk" | "sugWrite" | "sugPick" | "open" | "done" | "later";
+type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "sug" | "open";
+interface Msg { id: number; from: "bot" | "me"; text: string }
+
+const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const DAY_LETTERS = ["M", "T", "W", "T", "F", "S", "S"];
+const MOODS: { key: Mood; emoji: string; label: string; bg: string; line: string }[] = [
+  { key: "great", emoji: "😄", label: "Great", bg: "#B6F36B", line: "Love that! 🔥 Ride that wave." },
+  { key: "good", emoji: "🙂", label: "Good", bg: "#7CC8FF", line: "Nice, a steady day is a good day 👌" },
+  { key: "meh", emoji: "😐", label: "Meh", bg: "#FFD93D", line: "Fair enough 🫠 some days are just days." },
+  { key: "rough", emoji: "😩", label: "Rough", bg: "#FF9FD2", line: "Ah, a rough one 😮‍💨 thanks for being honest. I'll keep things light." },
+];
+const SAMPLES = ["Follow up on open proposals", "Review my team's pending tasks", "Plan next month's hiring", "Clear approvals waiting on me", "Update the investor note", "Prepare Friday's review"];
+const LETTER_BG: Record<string, string> = { A: "#FFD93D", B: "#B6F36B", C: "#7CC8FF", D: "#C9A7FF" };
+const OPEN_Q = "If I could take one thing off your plate this week, what would it be? 🧹";
+
+const chip =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border-[2.5px] border-outline bg-surface px-4 py-2 text-sm font-bold text-foreground shadow-[2px_2px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px hover:shadow-[3px_3px_0_var(--shadow-hard)] active:translate-x-px active:translate-y-px active:shadow-none disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none disabled:hover:translate-x-0 disabled:hover:translate-y-0";
+const smallChip = "!min-h-9 !px-3 !py-1 !text-xs";
+const field =
+  "w-full resize-none rounded-2xl border-[2.5px] border-outline bg-surface px-3 py-2.5 text-base font-semibold text-foreground outline-none placeholder:text-text-muted focus:shadow-[3px_3px_0_var(--shadow-hard)] disabled:opacity-50";
+// pastel fills stay light in both themes, so their text stays dark
+const pastel = "text-[#111]";
+
+function tidy(s: string) { return s.replace(/\s+/g, " ").trim(); }
+/** A random line from a list of ways to say the same thing (undefined if the list is empty or missing). */
+function pick(lines?: string[]): string | undefined { return lines && lines.length ? lines[Math.floor(Math.random() * lines.length)] : undefined; }
+const wait = <T,>(ms: number, value: T) => new Promise<T>((res) => setTimeout(() => res(value), ms));
+
+interface Props {
+  orgId: string;
+  state: CheckInState;
+  /** `reset` is true when the chat was only waiting for a later time, so the next open should start fresh. */
+  onClose: (reset?: boolean) => void;
+  /** Tell the page the check-in finished (so the badge goes away) or was snoozed. */
+  onChanged: () => void;
+  /** Today's personal script from the backend (built from the owner's history). Resolves to null if it could not be fetched. */
+  getScript: () => Promise<Script | null>;
+}
+
+export default function CheckInChat({ orgId, state, onClose, onChanged, getScript }: Props) {
+  const done0 = state.completed;
+  const [msgs, setMsgs] = useState<Msg[]>(() => (done0 ? [
+    { id: 1, from: "bot", text: "You are all done for today ✅" },
+    { id: 2, from: "bot", text: "Nice work. See you tomorrow!" },
+  ] : []));
+  const [typing, setTyping] = useState(false);
+  const [step, setStep] = useState<Step>(done0 ? "done" : "");
+  const [draft, setDraft] = useState("");
+  const [menu, setMenu] = useState(false);
+  const [days, setDays] = useState<boolean[]>([true, true, true, true, true, false, false]);
+  const [prios, setPrios] = useState<string[]>(() => state.checkin?.priorities || []);
+  const [moodWord, setMoodWord] = useState("good");
+  const [sugLoading, setSugLoading] = useState(false);
+  const [sugOptions, setSugOptions] = useState<string[]>([]);
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [script, setScript] = useState<Script | null>(null);
+  const scriptRef = useRef<Script | null>(null);
+  const [carrySel, setCarrySel] = useState<string[]>([]);
+  const [streak, setStreak] = useState(state.streak);
+  const [tasksState, setTasksState] = useState<"idle" | "busy" | "done" | "error">(state.checkin?.tasks_added ? "done" : "idle");
+  const [goalState, setGoalState] = useState<"idle" | "busy" | "done" | "error">(state.checkin?.goal_saved ? "done" : "idle");
+
+  // everything answered today; the ref is always current inside timers
+  const ans = useRef<CheckIn>({ ...(state.checkin || {}) });
+  const [answers, setAnswers] = useState<CheckIn>({ ...(state.checkin || {}) });
+  const pending = useRef<Record<string, unknown>>({});
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const nextId = useRef(done0 ? 3 : 1);
+
+  const later = (fn: () => void, ms: number) => { timers.current.push(setTimeout(fn, ms)); };
+  useEffect(() => () => { timers.current.forEach(clearTimeout); }, []);
+  useEffect(() => { const el = threadRef.current; if (el) el.scrollTop = el.scrollHeight; }, [msgs, typing, step]);
+
+  const push = (from: "bot" | "me", text: string) => setMsgs((m) => [...m, { id: nextId.current++, from, text }]);
+  const me = (text: string) => { push("me", text); setDraft(""); };
+
+  /** The bot types for a moment, says each line, then shows the next controls. */
+  const say = useCallback((lines: string[], next: Step) => {
+    setTyping(true);
+    setStep("");
+    let t = 0;
+    lines.forEach((text, i) => {
+      t += 450 + Math.min(text.length * 12, 800);
+      later(() => { push("bot", text); setTyping(i < lines.length - 1); }, t);
+    });
+    later(() => { setTyping(false); setStep(next); setDraft(""); }, t + 150);
+  }, []);
+
+  /** Save to the database. If the network drops, keep the answers and offer a retry instead of losing them. */
+  const persist = async (fields: Record<string, unknown>) => {
+    pending.current = { ...pending.current, ...fields };
+    const toSend = pending.current;
+    try {
+      await checkinApi.save(orgId, toSend);
+      pending.current = {};
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  };
+  const retrySave = async () => { await persist({}); };
+  const remember = (fields: Partial<CheckIn>) => { ans.current = { ...ans.current, ...fields }; setAnswers(ans.current); };
+
+  // ------------------------------------------------------------------ the order of questions
+  const asked = (p: Phase): boolean => {
+    const a = ans.current;
+    if (p === "engage") return state.prefs.engage_set;
+    const sc = scriptRef.current;
+    if (p === "mood") return !!a.mood;
+    if (p === "followup") return !!a.yesterday_result || !sc?.followup;
+    // a question the owner keeps skipping is left out on most days (the backend decides which)
+    if (sc?.skip_phases.includes(p)) return true;
+    if (p === "prios") return !!a.priorities?.length;
+    if (p === "goal") return !!a.weekly_goal;
+    if (p === "sug") return !!a.suggestion;
+    return !!a.open_answer;
+  };
+  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "sug", "open"];
+  /** The question for a phase: today's personal wording if the backend sent it, else the built-in line. */
+  const copy = (p: Phase): { lines: string[]; step: Step } => {
+    const sc = scriptRef.current;
+    switch (p) {
+      case "engage": return { lines: ["How do you want to engage with me?"], step: "engage" };
+      case "mood": return { lines: [sc?.q.mood || "So, how was your day?"], step: "mood" };
+      case "followup": return { lines: sc?.followup ? [sc.followup.intro, sc.followup.ask] : [], step: "followup" };
+      case "prios": return { lines: [sc?.q.prios || "Now the big one: what are your top 5 to 10 priorities right now? 🎯"], step: "prios" };
+      case "goal": return { lines: [sc?.q.goal || "Now your weekly goal. Just a line, or even half a line, is fine ✍️"], step: "goal" };
+      case "sug": return { lines: [sc?.q.sug || "Any suggestions for me? Things I should do more of, or differently?"], step: "sugAsk" };
+      default: return { lines: ["One last one before you go…", sc?.q.open || OPEN_Q], step: "open" };
+    }
+  };
+  const line = (key: string, fallback: string) => pick(scriptRef.current?.react[key]) || fallback;
+
+  /** Ask the AI for a reply to what the owner just wrote (a few seconds at most); if it cannot, use one of today's prepared lines. */
+  const reactLine = async (step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer", text: string, key: string, fallback: string) => {
+    setTyping(true);
+    setStep("");
+    let ai: string | null = null;
+    try { ai = await Promise.race([checkinApi.react(orgId, step, text).then((r) => r.line), wait(6500, null)]); } catch { /* use a prepared line */ }
+    return ai || line(key, fallback);
+  };
+
+  /** Move on to the next question that has no answer yet (so a reload in the middle carries on where it stopped). */
+  const goNext = (after: Phase | "start", prefix: string[] = []) => {
+    const from = after === "start" ? -1 : ORDER.indexOf(after);
+    const nxt = ORDER.slice(from + 1).find((p) => !asked(p));
+    if (!nxt) { finish(prefix); return; }
+    const c = copy(nxt);
+    say([...prefix, ...c.lines], c.step);
+  };
+
+  const finish = (prefix: string[]) => {
+    say([...prefix, "That's it! ✅ Thanks for the 5 minutes."], "done");
+    later(async () => {
+      try {
+        const r = await checkinApi.complete(orgId);
+        setStreak(r.streak);
+        onChanged();
+      } catch { setSaveFailed(true); }
+    }, 300);
+  };
+
+  // ------------------------------------------------------------------ start
+  useEffect(() => {
+    if (state.completed) return;
+    // start on a timer, not inside the effect itself
+    later(async () => {
+      // today's personal script (the page asks for it early, so it is normally ready); never wait long for it
+      const sc = await Promise.race([getScript().catch(() => null), wait(4000, null)]);
+      scriptRef.current = sc;
+      setScript(sc);
+      if (sc?.followup?.items) setCarrySel(sc.followup.items);
+      if (sc?.yesterday_auto && !ans.current.yesterday_result) {
+        remember({ yesterday_result: sc.yesterday_auto });
+        void persist({ yesterday_result: sc.yesterday_auto });
+      }
+      const a = ans.current;
+      const resumed = !!(a.mood || a.priorities?.length || a.weekly_goal || a.suggestion || a.open_answer);   // real answers only, not skipped questions
+      if (resumed) goNext("start", ["Welcome back 👋 Let's pick up where we left off."]);
+      else say(sc?.hello?.length ? sc.hello : state.prefs.engage_set ? ["Hey boss! 👋", "Your 5-minute check-in is here. Ready?"] : ["Hey boss! 👋", "Got 5 minutes? I'd love to know you a little better so I can actually be useful to you."], "greet");
+    }, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ------------------------------------------------------------------ answers
+  const greetYes = () => { me("Sure, let's go 🙌"); goNext("start", [state.prefs.engage_set ? "Let's go! 🎉" : "Yay! 🎉 Quick one first."]); };
+  const greetLater = async () => {
+    me("Not now ⏰");
+    say(["No problem 😊 I'll ping you later today.", "Tap me whenever you are ready."], "later");
+    try { await checkinApi.snooze(orgId, "hour"); onChanged(); } catch { /* the bot still works without it */ }
+  };
+  const pickEvery = () => {
+    me("Every day ☀️");
+    void persist({ engage: "every_day" as Engage });
+    goNext("engage", ["Every day it is ☀️ (5 mins, promise)"]);
+  };
+  const pickCustom = () => { me("Custom 🗓️"); say(["Cool, pick the days that suit you 👇"], "days"); };
+  const daysDone = () => {
+    const picked = DAY_KEYS.filter((_, i) => days[i]);
+    me(picked.map((k) => k[0].toUpperCase() + k.slice(1)).join(", "));
+    void persist({ engage: "custom" as Engage, days: picked });
+    goNext("engage", ["Locked in 🔒 I'll show up on those days."]);
+  };
+  const pickMood = (m: (typeof MOODS)[number]) => {
+    me(`${m.emoji} ${m.label}`);
+    setMoodWord(m.label.toLowerCase());
+    remember({ mood: m.key });
+    void persist({ mood: m.key });
+    say([pick(scriptRef.current?.mood_react[m.key]) || m.line, "Want to tell me a bit more? Totally optional 🙂"], "moodText");
+  };
+  const sendMoodText = async () => {
+    const t = tidy(draft);
+    me(t);
+    remember({ mood_note: t });
+    void persist({ mood_note: t });
+    goNext("mood", [await reactLine("mood_note", t, "mood_note", "Got it, thanks for sharing 🙏")]);
+  };
+  const skipMoodText = () => { me("Skip"); goNext("mood", [line("skip", "Got it, thanks 🙏")]); };
+
+  // yesterday's priorities: how did it go, and carry the open ones over to today
+  const followupPick = (r: "all" | "some" | "none", label: string) => {
+    me(label);
+    remember({ yesterday_result: r });
+    void persist({ yesterday_result: r });
+    const reply = line(`yesterday_${r}`, "Thanks for telling me 🙏");
+    const items = scriptRef.current?.followup?.items || [];
+    if (r !== "all" && items.length) { setCarrySel(items); say([reply, "Want to carry any of these over to today? 👇"], "carry"); }
+    else goNext("followup", [reply]);
+  };
+  const carryGo = () => {
+    me(`Carry over: ${carrySel.length}`);
+    setPrios((p) => [...carrySel, ...p.filter((x) => !carrySel.includes(x))].slice(0, 10));
+    remember({ carried_over: carrySel });
+    void persist({ carried_over: carrySel });
+    goNext("followup", ["Carried over ✅ They're on your list."]);
+  };
+  const carryNone = () => { me("Start fresh"); void persist({ carried_over: [] }); goNext("followup", ["Fresh start 🌅"]); };
+
+  const addPrio = (text?: string) => {
+    const t = tidy(text ?? draft);
+    if (!t || prios.length >= 10 || prios.includes(t)) { if (!text) setDraft(""); return; }
+    setPrios((p) => [...p, t]);
+    setDraft("");
+  };
+  const removePrio = (i: number) => setPrios((p) => p.filter((_, j) => j !== i));
+  const prioContinue = async () => {
+    me(`My top ${prios.length}: ${prios.slice(0, 2).join(", ")}${prios.length > 2 ? ` + ${prios.length - 2} more` : ""}`);
+    remember({ priorities: prios });
+    void persist({ priorities: prios });
+    goNext("prios", [await reactLine("priorities", prios.join("; "), "priorities", "Nice list! 🔥 That gives me a clear picture.")]);
+  };
+  const prioSkip = () => { setPrios([]); me("Skip for now"); goNext("prios", ["No stress, we'll do it next time 🙂"]); };
+
+  const sendGoal = async () => {
+    const t = tidy(draft);
+    if (!t) return;
+    me(t);
+    remember({ weekly_goal: t });
+    void persist({ weekly_goal: t });
+    goNext("goal", [await reactLine("goal", t, "goal", "Love it 💪")]);
+  };
+  const skipGoal = () => { me("Skip"); goNext("goal", [line("skip", "All good 👍")]); };
+
+  const sugYes = () => { me("Yes, I have some 💡"); say(["Ooh, go on 👂", "Type your idea, or hit Generate and I will suggest a few ✨"], "sugWrite"); };
+  const sugNo = () => { me("Nope, all good 👍"); goNext("sug", ["All good! We'll discuss it next time 🙂"]); };
+  const saveSuggestion = async (text: string, source: SugSource, shown: string, ai: boolean) => {
+    me(shown);
+    remember({ suggestion: text, suggestion_source: source });
+    void persist({ suggestion: text, suggestion_source: source });
+    setOtherOpen(false);
+    // an idea the owner wrote gets a reply to its content; a pick from the list just gets a prepared line
+    const reply = ai ? await reactLine("suggestion", text, "suggestion", "Noted 📝 thank you!") : line("suggestion", "Noted 📝 thank you!");
+    goNext("sug", [reply]);
+  };
+  const addSug = () => { const t = tidy(draft); if (t) void saveSuggestion(t, "own", t, true); };
+  const genSug = async () => {
+    setSugLoading(true);
+    let options: string[] = [];
+    try {
+      const r = await checkinApi.suggestions(orgId, {
+        mood: ans.current.mood, priorities: ans.current.priorities || prios, weekly_goal: ans.current.weekly_goal, idea: tidy(draft) || undefined,
+      });
+      options = r.options;
+    } catch {
+      options = ["Send me a 2-line summary every morning", "Nudge me about approvals that are waiting on me", "Draft my weekly review on Friday evening"];
+    }
+    setSugOptions(options);
+    setSugLoading(false);
+    say(["Here are 3 ideas based on what you told me 👇", "Pick one, or choose Other and write your own."], "sugPick");
+  };
+  const pickSug = (i: number) => {
+    const letter = ["A", "B", "C"][i] as "A" | "B" | "C";
+    void saveSuggestion(sugOptions[i], letter, `${letter}: ${sugOptions[i]}`, false);
+  };
+  const sendOther = () => { const t = tidy(draft); if (t) void saveSuggestion(t, "other", `D: ${t}`, true); };
+
+  const sendOpen = async () => {
+    const t = tidy(draft);
+    if (!t) return;
+    me(t);
+    remember({ open_answer: t });
+    void persist({ open_answer: t });
+    goNext("open", [await reactLine("open_answer", t, "open_answer", "Ha, noted 😄 I will see what I can do.")]);
+  };
+  const skipOpen = () => { me("Skip"); goNext("open", [line("skip", "No worries 🙌")]); };
+
+  const doSnooze = async (mode: SnoozeMode, text: string, reply: string) => {
+    setMenu(false);
+    me(text);
+    say([reply], "later");
+    try { await checkinApi.snooze(orgId, mode); onChanged(); } catch { setSaveFailed(true); }
+  };
+
+  const addTasks = async () => {
+    setTasksState("busy");
+    try { await checkinApi.addTasks(orgId); setTasksState("done"); } catch { setTasksState("error"); }
+  };
+  const saveGoalNow = async () => {
+    setGoalState("busy");
+    try { await checkinApi.saveGoal(orgId); setGoalState("done"); } catch { setGoalState("error"); }
+  };
+
+  // ------------------------------------------------------------------ view
+  const a = answers;
+  const draftEmpty = tidy(draft) === "";
+  const prioMin = script?.prio_min ?? 5;
+  const sampleList = [...(script?.sample_priorities || []), ...SAMPLES].filter((x, i, all) => all.indexOf(x) === i && !prios.includes(x)).slice(0, 5);
+  const summary = [
+    { k: "Check-in", v: state.prefs.engage === "custom" ? `${state.prefs.days.join(", ") || "Custom days"}` : "Every day" },
+    ...(a.yesterday_result ? [{ k: "Yesterday", v: { all: "All done 🎉", some: "Some of it", none: "Not really" }[a.yesterday_result] }] : []),
+    { k: "Your day", v: a.mood ? MOODS.find((m) => m.key === a.mood)?.emoji + " " + a.mood : "Skipped" },
+    { k: "Priorities", v: a.priorities?.length ? `${a.priorities.length} listed` : "Skipped" },
+    { k: "Weekly goal", v: a.weekly_goal || "Skipped" },
+    { k: "Suggestion", v: a.suggestion || "None, next time" },
+  ];
+  const enterKey = (e: React.KeyboardEvent, fn: () => void) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); fn(); } };
+  const ctaLabel = (state: "idle" | "busy" | "done" | "error", idle: string, done: string) =>
+    state === "busy" ? "Saving…" : state === "done" ? done : state === "error" ? "Couldn't save, try again" : idle;
+
+  return (
+    <div className="relative flex h-full min-h-0 w-full flex-col bg-background text-foreground">
+      <div className="flex items-center gap-2.5 border-b-[2.5px] border-outline bg-[#FFD93D] px-3 py-2.5 text-[#111]">
+        <div className="grid h-10 w-10 flex-none place-items-center rounded-2xl border-[2.5px] border-[#111] bg-white"><Bot className="h-6 w-6" /></div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[15px] font-extrabold leading-tight">YesBoss Bot</div>
+          <div className="text-xs font-semibold leading-tight opacity-75">5-min daily check-in{streak > 0 ? ` · Day ${streak} 🔥` : ""}</div>
+        </div>
+        <button type="button" onClick={() => setMenu((v) => !v)} aria-haspopup="true" aria-expanded={menu} className={cn(chip, smallChip, pastel, "!bg-white")}>Later</button>
+        <button type="button" onClick={() => onClose(step === "later")} aria-label="Close check-in" className={cn(chip, "!h-9 !min-h-9 !w-9 !px-0", pastel, "!bg-white")}><X className="h-4 w-4" strokeWidth={3} /></button>
+      </div>
+
+      {menu && (
+        <div className="absolute right-3 top-[62px] z-10 w-56 rounded-2xl border-[2.5px] border-outline bg-surface p-1.5 shadow-[4px_4px_0_var(--shadow-hard)]" role="menu">
+          {([
+            ["hour", "Remind me in 1 hour", "Sure thing ⏰ I will nudge you in an hour."],
+            ["tomorrow", "Remind me tomorrow", "Done 🌅 see you tomorrow!"],
+            ["skip", "Skip today", "No worries, skipped for today 🙌 I won't nag."],
+          ] as [SnoozeMode, string, string][]).map(([mode, label, reply]) => (
+            <button key={mode} type="button" role="menuitem" onClick={() => doSnooze(mode, label, reply)}
+              className="block min-h-11 w-full cursor-pointer rounded-xl px-3 py-2 text-left text-sm font-bold hover:bg-surface-light">{label}</button>
+          ))}
+        </div>
+      )}
+
+      {saveFailed && (
+        <div className="flex items-center justify-between gap-2 border-b-2 border-outline bg-[#FF9FD2] px-3 py-1.5 text-xs font-bold text-[#111]" role="alert">
+          <span>Couldn&apos;t save your answers yet.</span>
+          <button type="button" onClick={retrySave} className="cursor-pointer rounded-full border-2 border-[#111] bg-white px-3 py-1">Try again</button>
+        </div>
+      )}
+
+      <div ref={threadRef} aria-live="polite" className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+        {msgs.map((m) => (
+          <div key={m.id}
+            className={cn("max-w-[86%] whitespace-pre-line rounded-2xl border-2 border-outline px-3.5 py-2 text-sm font-semibold leading-snug shadow-[2px_2px_0_var(--shadow-hard)]",
+              m.from === "bot" ? "self-start rounded-bl-sm bg-surface text-foreground" : "self-end rounded-br-sm bg-[#FF9FD2] text-[#111]")}>
+            {m.text}
+          </div>
+        ))}
+        {typing && (
+          <div className="flex w-fit gap-1.5 self-start rounded-2xl rounded-bl-sm border-2 border-outline bg-surface px-3.5 py-3 shadow-[2px_2px_0_var(--shadow-hard)]" aria-label="Typing">
+            {[0, 1, 2].map((i) => <span key={i} className="h-[7px] w-[7px] animate-bounce rounded-full bg-foreground" style={{ animationDelay: `${i * 0.15}s` }} />)}
+          </div>
+        )}
+      </div>
+
+      {step && (
+        <div className="no-scrollbar flex max-h-[58%] flex-none flex-col gap-2.5 overflow-y-auto border-t-[2.5px] border-outline bg-surface-light p-3">
+          {step === "greet" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={greetYes}>Sure, let&apos;s go 🙌</button>
+              <button type="button" className={chip} onClick={greetLater}>Not now ⏰</button>
+            </div>
+          )}
+
+          {step === "engage" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={pickEvery}>Every day ☀️</button>
+              <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} onClick={pickCustom}>Custom 🗓️</button>
+            </div>
+          )}
+
+          {step === "days" && (
+            <>
+              <div className="flex justify-between gap-1.5">
+                {DAY_LETTERS.map((l, i) => (
+                  <button key={i} type="button" aria-pressed={days[i]} aria-label={DAY_NAMES[i]}
+                    onClick={() => setDays((d) => d.map((v, j) => (j === i ? !v : v)))}
+                    className={cn(chip, "!w-11 !px-0", days[i] ? cn(pastel, "!bg-[#FFD93D]") : "")}>{l}</button>
+                ))}
+              </div>
+              <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={!days.some(Boolean)} onClick={daysDone}>Done</button>
+            </>
+          )}
+
+          {step === "mood" && (
+            <div className="grid grid-cols-4 gap-2">
+              {MOODS.map((m) => (
+                <button key={m.key} type="button" onClick={() => pickMood(m)} className={cn(chip, pastel, "!min-h-[62px] flex-col !gap-0.5 !px-1 !py-2")} style={{ background: m.bg }}>
+                  <span className="text-2xl leading-none">{m.emoji}</span>
+                  <span className="text-xs">{m.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {step === "moodText" && (
+            <>
+              <textarea className={field} rows={2} maxLength={1000} placeholder={`What made it ${moodWord}? (optional)`} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Tell me more about your day" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={skipMoodText}>Skip</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={sendMoodText}>Send</button>
+              </div>
+            </>
+          )}
+
+          {step === "followup" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} onClick={() => followupPick("all", "All done 🎉")}>All done 🎉</button>
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => followupPick("some", "Some of it 👍")}>Some of it 👍</button>
+              <button type="button" className={cn(chip, pastel, "!bg-[#FF9FD2]")} onClick={() => followupPick("none", "Not really 😅")}>Not really 😅</button>
+            </div>
+          )}
+
+          {step === "carry" && (
+            <>
+              <div className="flex flex-col gap-1.5">
+                {(script?.followup?.items || []).map((it) => {
+                  const on = carrySel.includes(it);
+                  return (
+                    <button key={it} type="button" aria-pressed={on} onClick={() => setCarrySel((c) => (on ? c.filter((x) => x !== it) : [...c, it]))}
+                      className={cn(chip, "!justify-start !gap-2.5 !rounded-2xl !px-3 text-left", on && cn(pastel, "!bg-[#FFD93D]"))}>
+                      <span className={cn("grid h-5 w-5 flex-none place-items-center rounded-md border-2 border-outline text-xs font-extrabold", on ? "bg-white text-[#111]" : "bg-surface")}>{on ? "✓" : ""}</span>
+                      <span className="min-w-0 flex-1 break-words">{it}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={carryNone}>Start fresh</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={!carrySel.length} onClick={carryGo}>Carry over</button>
+              </div>
+            </>
+          )}
+
+          {step === "prios" && (
+            <>
+              <div className="flex items-baseline justify-between text-xs font-extrabold">
+                <span>Your priorities</span>
+                <span>{prios.length} of 10 · {prios.length >= prioMin ? "looking good" : `add ${prioMin - prios.length} more`}</span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {prios.map((p, i) => (
+                  <div key={p} className="flex items-center gap-2 rounded-xl border-2 border-outline bg-surface py-1.5 pl-2.5 pr-1.5 text-[13px] font-bold">
+                    <span className="grid h-[22px] w-[22px] flex-none place-items-center rounded-full border-2 border-outline bg-[#FFD93D] text-[11px] font-extrabold text-[#111]">{i + 1}</span>
+                    <span className="min-w-0 flex-1 break-words">{p}</span>
+                    <button type="button" onClick={() => removePrio(i)} aria-label={`Remove priority ${i + 1}`} className="grid h-8 w-8 cursor-pointer place-items-center"><X className="h-3.5 w-3.5" strokeWidth={3} /></button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input className={field} type="text" maxLength={200} placeholder="Add a priority…" value={draft} disabled={prios.length >= 10}
+                  onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => enterKey(e, () => addPrio())} aria-label="New priority" />
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty || prios.length >= 10} onClick={() => addPrio()}>Add</button>
+              </div>
+              {prios.length < 10 && sampleList.length > 0 && (
+                <>
+                  <div className="text-xs font-bold text-text-muted">{script?.sample_priorities.length ? "From yesterday and lately, tap to add:" : "Tap to add:"}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {sampleList.map((s) => (
+                      <button key={s} type="button" className={cn(chip, smallChip)} onClick={() => addPrio(s)}>{s}</button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="sticky -bottom-3 -mx-3 -mb-3 flex justify-end gap-2 border-t-2 border-outline bg-surface-light px-3 py-2.5">
+                <button type="button" className={chip} onClick={prioSkip}>Skip for now</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={prios.length < prioMin} onClick={prioContinue}>Continue</button>
+              </div>
+            </>
+          )}
+
+          {step === "goal" && (
+            <>
+              <input className={field} type="text" maxLength={300} placeholder="e.g. Land 3 new clients this week" value={draft}
+                onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => enterKey(e, sendGoal)} aria-label="Weekly goal" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={skipGoal}>Skip</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={sendGoal}>Send</button>
+              </div>
+            </>
+          )}
+
+          {step === "sugAsk" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={sugYes}>Yes, I have some 💡</button>
+              <button type="button" className={chip} onClick={sugNo}>Nope, all good 👍</button>
+            </div>
+          )}
+
+          {step === "sugWrite" && (
+            <>
+              <textarea className={field} rows={3} maxLength={1000} placeholder="Add your suggestion…" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Your suggestion" />
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} disabled={sugLoading} onClick={genSug}>
+                  <Sparkles className="h-4 w-4" />{sugLoading ? "Thinking…" : "Generate suggestions"}
+                </button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={addSug}>Add suggestion</button>
+              </div>
+            </>
+          )}
+
+          {step === "sugPick" && (
+            <>
+              {sugOptions.map((o, i) => (
+                <button key={o} type="button" onClick={() => pickSug(i)} className={cn(chip, "!justify-start !gap-2.5 !rounded-2xl !px-3 text-left")}>
+                  <span className="grid h-[26px] w-[26px] flex-none place-items-center rounded-full border-2 border-outline text-[13px] font-extrabold text-[#111]" style={{ background: LETTER_BG["ABC"[i]] }}>{"ABC"[i]}</span>
+                  <span className="min-w-0 flex-1">{o}</span>
+                </button>
+              ))}
+              <button type="button" onClick={() => setOtherOpen(true)} className={cn(chip, "!justify-start !gap-2.5 !rounded-2xl !px-3")}>
+                <span className="grid h-[26px] w-[26px] flex-none place-items-center rounded-full border-2 border-outline text-[13px] font-extrabold text-[#111]" style={{ background: LETTER_BG.D }}>D</span>
+                <span>Other…</span>
+              </button>
+              {otherOpen && (
+                <>
+                  <input className={field} type="text" maxLength={1000} placeholder="Type your own idea…" value={draft} autoFocus
+                    onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => enterKey(e, sendOther)} aria-label="Your own idea" />
+                  <div className="flex justify-end">
+                    <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={sendOther}>Send</button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {step === "open" && (
+            <>
+              <textarea className={field} rows={2} maxLength={1000} placeholder="Anything goes…" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Your answer" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={skipOpen}>Skip</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={sendOpen}>Send</button>
+              </div>
+            </>
+          )}
+
+          {step === "done" && (
+            <>
+              <div className="flex flex-col gap-1.5 rounded-2xl border-[2.5px] border-outline bg-surface px-3 py-2.5 shadow-[2px_2px_0_var(--shadow-hard)]">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-text-muted">Saved for today</div>
+                {summary.map((r) => (
+                  <div key={r.k} className="flex gap-2.5 text-[13px] leading-snug">
+                    <span className="w-[84px] flex-none font-extrabold">{r.k}</span>
+                    <span className="min-w-0 flex-1 break-words font-semibold">{r.v}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {!!a.priorities?.length && (
+                  <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={tasksState === "busy" || tasksState === "done"} onClick={addTasks}>
+                    {ctaLabel(tasksState, `Add ${a.priorities.length} priorities as tasks`, "Added to tasks ✓")}
+                  </button>
+                )}
+                {!!a.weekly_goal && (
+                  <button type="button" className={cn(chip, pastel, "!bg-[#7CC8FF]")} disabled={goalState === "busy" || goalState === "done"} onClick={saveGoalNow}>
+                    {ctaLabel(goalState, "Save as weekly goal", "Saved as weekly goal ✓")}
+                  </button>
+                )}
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => onClose()}>See you tomorrow 🔥</button>
+              </div>
+            </>
+          )}
+
+          {step === "later" && <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => onClose(true)}>Okay 👍</button>}
+        </div>
+      )}
+    </div>
+  );
+}

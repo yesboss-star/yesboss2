@@ -11,6 +11,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Butto
 import GoalModal from "@/components/GoalModal";
 import DashboardView from "@/components/owners/DashboardView";
 import DailyBrief from "@/components/capture/DailyBrief";
+import CheckInBot from "@/components/checkin/CheckInBot";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { fetchDeduped, getAuthHeaders } from "@/lib/utils";
 
@@ -458,6 +459,8 @@ export default function DashboardPage() {
       )}
 
       {role === "owner" && <GoalModal isOpen={showGoalModal} onClose={() => setShowGoalModal(false)} />}
+      {/* The daily check-in bot lives on the Dashboard only (this page), so it never shows on Profile or any other page. */}
+      {role === "owner" && organization?.id && <CheckInBot orgId={organization.id} />}
     </>
   );
 }
