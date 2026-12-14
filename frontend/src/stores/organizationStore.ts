@@ -47,7 +47,7 @@ interface OrganizationState {
   setSocialLinks: (links: SocialLinks) => void;
   setAvatarUrl: (url: string | undefined) => void;
   setAvatarStyle: (style: string) => void;
-  createOrganization: (data: { name: string; domain: string; industry: string; industries?: string[]; size: string; micro_vertical?: string; micro_verticals?: string[]; website_url?: string }) => Promise<Organization>;
+  createOrganization: (data: { name: string; domain: string; industry: string; industries?: string[]; size: string; micro_vertical?: string; micro_verticals?: string[]; website_url?: string; confirm_distinct?: boolean }) => Promise<Organization>;
   updateSocialLinks: (orgId: string, links: SocialLinks) => Promise<void>;
   detectSocialPresence: (domain: string, company_name?: string) => Promise<SocialLinks>;
   fetchOrganizationByEmail: (email: string) => Promise<Organization | null>;
@@ -96,9 +96,13 @@ export const useOrganizationStore = create<OrganizationState>()(
           
           if (!response.ok) {
             const errorText = await response.text();
-            throw new Error(errorText || "Failed to create organization");
+            const failure: Error & { status?: number; detail?: unknown } = new Error(errorText || "Failed to create organization");
+            // keep what the server said, so the page can tell "this name is taken" apart from other failures
+            failure.status = response.status;
+            try { failure.detail = JSON.parse(errorText)?.detail; } catch { /* plain text error */ }
+            throw failure;
           }
-          
+
           const result = await response.json();
           const orgId = result?.organization?._id || result?.organization?.id || result?.id;
           const orgData = result?.organization || result;

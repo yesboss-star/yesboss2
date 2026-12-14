@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from ..core.database import get_database
 from ..core.org_domain import normalize_domain, org_domain_verified, user_proves_domain, verified_claim_on
+from ..core.org_names import companies_named_like, is_owner_of, shares_verified_domain
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..dependencies.scope import is_org_member, is_org_owner
 
@@ -26,6 +27,8 @@ class OrganizationCreate(BaseModel):
     social_links: dict | None = None
     persona_answers: list | None = None
     check_in_frequency_days: int | None = 7
+    # The person was told a company with this name already exists and said theirs is a different one.
+    confirm_distinct: bool = False
 
 class OrganizationUpdate(BaseModel):
     name: str | None = None
@@ -54,6 +57,39 @@ def _make_owner(db, uid: str) -> None:
         log.warning("Could not set the owner claim for %s: %s", uid, e)
 
 
+def _name_clash(db, name: str, current_user, caller_uid: str) -> dict | None:
+    """A company with this name already exists: what the sign-up page needs to ask the person what to do.
+
+    A name is not an identity (real companies share names), so this is a question, not a refusal, with two exceptions:
+    the person's own company (they are taken back into it instead of making a twin) and a colleague on that company's
+    proven domain (`must_join`: they cannot say it is a different company). Nothing about who owns it is given away."""
+    matches = companies_named_like(db, name)
+    if not matches:
+        return None
+    email = (getattr(current_user, "email", "") or "").strip().lower()
+
+    mine = next((o for o in matches if is_owner_of(o, caller_uid, email)), None)
+    if mine:
+        return {
+            "code": "company_name_exists",
+            "message": "You already have a company with this name.",
+            "is_yours": True, "must_join": False, "count": len(matches),
+            "organization": {
+                **_public_org(mine), "owner_id": mine.get("owner_id"), "co_owners": mine.get("co_owners") or [],
+                "created_at": mine["created_at"].isoformat() if hasattr(mine.get("created_at"), "isoformat") else mine.get("created_at"),
+            },
+        }
+
+    colleague_of = next((o for o in matches if shares_verified_domain(db, o, email)), None)
+    chosen = colleague_of or next((o for o in matches if org_domain_verified(db, o)), matches[0])
+    return {
+        "code": "company_name_exists",
+        "message": "A company with this name is already on YesBoss.",
+        "is_yours": False, "must_join": colleague_of is not None, "count": len(matches),
+        "organization": _public_org(chosen),
+    }
+
+
 @router.post("")
 async def create_organization(request: OrganizationCreate, current_user=Depends(get_current_user)):
     db = get_database()
@@ -77,6 +113,10 @@ async def create_organization(request: OrganizationCreate, current_user=Depends(
                 detail=f"An organization with domain '{domain}' already exists. Please contact the existing owner to be added as a co-owner."
             )
         domain_verified = user_proves_domain(db, current_user, domain)
+
+    clash = _name_clash(db, request.name, current_user, caller_uid)
+    if clash and not (request.confirm_distinct and not clash["must_join"]):
+        raise HTTPException(status_code=409, detail=clash)
 
     org_doc = {
         "name": request.name,

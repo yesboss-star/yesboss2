@@ -48,6 +48,51 @@ def test_a_shared_first_name_needs_a_pick_unless_attendance_settles_it():
     assert settled.status == "sure" and settled.emails == ["ravi.s@acme.test"]
 
 
+def test_an_address_in_brackets_next_to_a_name_is_exact():
+    # the written name matches nobody on the chart, but the address is a team member's: that person owns it
+    o = owner("Prisha K (mira@acme.test)")
+    assert o.status == "sure" and o.emails == ["mira@acme.test"]
+    # a shared first name is settled by the address, not by a pick
+    both = owner("Ravi (ravi.s@acme.test)")
+    assert both.status == "sure" and both.emails == ["ravi.s@acme.test"]
+    # two people, each with an address
+    two = owner("Mira (mira@acme.test) & Dev (dev@acme.test)")
+    assert two.status == "sure" and two.emails == ["mira@acme.test", "dev@acme.test"]
+
+
+def test_an_address_that_is_not_on_the_team_changes_nothing():
+    o = owner("Mira (mira@elsewhere.test)")           # still matched by name, as before
+    assert o.status == "sure" and o.emails == ["mira@acme.test"]
+    unknown = owner("Test Vendor Contact (vendor@elsewhere.test)")
+    assert unknown.status == "none" and unknown.emails == []
+
+
+def test_the_company_owner_is_a_person_the_notes_can_name(offline_db):
+    db = offline_db.db
+    org_id = str(db.organizations.insert_one({"name": "Acme Test", "owner_id": "uid-owner", "co_owners": ["co@acme.test"]}).inserted_id)
+    db.users.insert_one({"uid": "uid-owner", "email": "boss@acme.test", "full_name": "Bela Boss"})
+    db.org_chart_members.insert_one({"organization_id": org_id, "email": "mira@acme.test", "full_name": "Mira Joshi", "role": "Analyst"})
+
+    team = {m["email"]: m for m in mom.load_members(db, org_id)}
+    assert team["boss@acme.test"]["name"] == "Bela Boss" and team["boss@acme.test"]["title"] == "Owner"
+    assert "co@acme.test" in team                           # a co-owner written as an address is found too
+    assert team["mira@acme.test"]["title"] == "Analyst"     # people already on the chart are not changed
+
+    members = list(team.values())
+    by_address = mom.resolve_owner("boss@acme.test", members, set())
+    assert by_address.status == "sure" and by_address.emails == ["boss@acme.test"]
+    by_name = mom.resolve_owner("Bela (boss@acme.test)", members, set())
+    assert by_name.status == "sure" and by_name.emails == ["boss@acme.test"]
+
+
+def test_an_owner_who_is_also_on_the_chart_is_listed_once(offline_db):
+    db = offline_db.db
+    org_id = str(db.organizations.insert_one({"name": "Acme Test", "owner_id": "boss@acme.test"}).inserted_id)
+    db.org_chart_members.insert_one({"organization_id": org_id, "email": "boss@acme.test", "full_name": "Bela Boss", "role": "CEO"})
+    boss = [m for m in mom.load_members(db, org_id) if m["email"] == "boss@acme.test"]
+    assert len(boss) == 1 and boss[0]["title"] == "CEO"
+
+
 def test_a_role_title_finds_the_person_who_holds_it():
     assert owner("QA Lead").emails == ["asha@acme.test"]
 

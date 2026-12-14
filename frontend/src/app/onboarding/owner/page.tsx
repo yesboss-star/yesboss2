@@ -262,6 +262,10 @@ function OwnerOnboardingContent() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const submitLock = useRef(false);
+  // A company with the SAME NAME (not the same domain) exists: the person is asked what to do. `must_join` is a
+  // colleague on that company's proven domain, who cannot say it is a different company.
+  const [nameClash, setNameClash] = useState<{ must_join: boolean } | null>(null);
+  const confirmDistinct = useRef(false);
 
   const initialEmailDomain = (userEmail.split("@")[1] || "").trim();
   const isPersonal = isPersonalEmailDomain(initialEmailDomain);
@@ -944,9 +948,27 @@ function OwnerOnboardingContent() {
     }
   };
 
+  // "Mine is a different company": create it anyway, with the name clash acknowledged.
+  const handleNameIsDifferent = () => {
+    confirmDistinct.current = true;
+    setShowDuplicatePrompt(false);
+    setNameClash(null);
+    setExistingOrg(null);
+    void handleOrgDetailsSubmit();
+  };
+
+  // Back to the form to type another name; nothing is created and the person stays signed in.
+  const handleChangeName = () => {
+    setShowDuplicatePrompt(false);
+    setNameClash(null);
+    setExistingOrg(null);
+    setRequestError("");
+  };
+
   const handleDuplicateNo = async () => {
     setSigningOut(true);
     setShowDuplicatePrompt(false);
+    setNameClash(null);
     setInvitedMember(false);
     setPrimaryOwnerInfo(null);
     setRequestSent(false);
@@ -1014,6 +1036,8 @@ function OwnerOnboardingContent() {
     setSubmitting(true);
     setSubmitError("");
 
+    const saidDifferent = confirmDistinct.current;
+    confirmDistinct.current = false;
     try {
       // One request. If the domain is taken the server answers 409 and we handle that below.
       const org = await createOrganization({
@@ -1025,6 +1049,7 @@ function OwnerOnboardingContent() {
         micro_vertical: orgData.micro_verticals[0] || "",
         micro_verticals: orgData.micro_verticals,
         website_url: orgData.website_url,
+        ...(saidDifferent ? { confirm_distinct: true } : {}),
       });
       setOrgId(org.id);
       const storedUser = localStorage.getItem("yesboss_user");
@@ -1038,6 +1063,20 @@ function OwnerOnboardingContent() {
 
       setStep("file-upload");
     } catch (error: any) {
+      // A company with this NAME exists (the domain is not the clash): ask, never refuse outright.
+      if (error?.status === 409 && error?.detail?.code === "company_name_exists") {
+        const clash = error.detail;
+        if (clash.is_yours && clash.organization?._id) {
+          resumeOwnedOrg(clash.organization);        // their own company: carry on with it instead of making a twin
+          return;
+        }
+        setExistingOrg(clash.organization);
+        setPrimaryOwnerInfo(null);                  // who owns it is not shown to a stranger
+        setInvitedMember(false);
+        setNameClash({ must_join: !!clash.must_join });
+        setShowDuplicatePrompt(true);
+        return;
+      }
       const message = String(error?.message || "");
       const taken = message.includes("409") || error?.status === 409 || /already exists/i.test(message);
       // "Domain already exists" is handled below (owners just continue), so it is not logged as an error.
@@ -2042,17 +2081,35 @@ function OwnerOnboardingContent() {
             <div className="w-16 h-16 rounded-2xl bg-amber-500/10 flex items-center justify-center mx-auto mb-4">
               <Building2 className="w-8 h-8 text-amber-400" />
             </div>
-            <h2 className="text-xl font-bold mb-2">Domain Already Registered</h2>
-            <p className="text-text-muted text-sm mb-1">
-              The domain{" "}
-              <span className="font-semibold text-foreground">{orgData.domain}</span> is already
-              registered.
-            </p>
-            <p className="text-text-muted text-sm mb-2">
-              {invitedMember
-                ? `You have been invited to join ${String(existingOrg?.name || "this company")} as a team member.`
-                : "Send a request to join as a co-owner?"}
-            </p>
+            <h2 className="text-xl font-bold mb-2">
+              {nameClash ? "A company with this name already exists" : "Domain Already Registered"}
+            </h2>
+            {nameClash ? (
+              <>
+                <p className="text-text-muted text-sm mb-1">
+                  A company called{" "}
+                  <span className="font-semibold text-foreground">{orgData.name}</span> is already on YesBoss.
+                </p>
+                <p className="text-text-muted text-sm mb-2">
+                  {nameClash.must_join
+                    ? "Your email address belongs to that company, so ask its owner to add you instead of creating another one."
+                    : "If it is your company, ask its owner to add you as a co-owner. If yours is a different company with the same name, you can carry on."}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-text-muted text-sm mb-1">
+                  The domain{" "}
+                  <span className="font-semibold text-foreground">{orgData.domain}</span> is already
+                  registered.
+                </p>
+                <p className="text-text-muted text-sm mb-2">
+                  {invitedMember
+                    ? `You have been invited to join ${String(existingOrg?.name || "this company")} as a team member.`
+                    : "Send a request to join as a co-owner?"}
+                </p>
+              </>
+            )}
             {primaryOwnerInfo ? (
               <div className="flex items-center gap-3 p-3 rounded-xl bg-surface/50 border border-border mb-4 text-left">
                 <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center text-primary font-semibold text-sm">
@@ -2070,7 +2127,33 @@ function OwnerOnboardingContent() {
             {requestError && (
               <p className="text-sm text-red-400 mb-4">{requestError}</p>
             )}
-            {invitedMember ? (
+            {nameClash ? (
+              <div className="flex flex-col gap-3">
+                <button
+                  onClick={handleRequestOwner}
+                  disabled={joiningOrg}
+                  className="w-full py-3 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer hover:shadow-lg hover:shadow-accent/25 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  Ask to join this company
+                </button>
+                {!nameClash.must_join && (
+                  <button
+                    onClick={handleNameIsDifferent}
+                    disabled={joiningOrg || submitting}
+                    className="w-full py-3 rounded-xl glass hover:bg-surface-light text-foreground font-medium transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Mine is a different company, continue
+                  </button>
+                )}
+                <button
+                  onClick={handleChangeName}
+                  disabled={joiningOrg}
+                  className="text-xs text-text-muted hover:text-foreground underline cursor-pointer"
+                >
+                  Change the company name
+                </button>
+              </div>
+            ) : invitedMember ? (
               <>
                 {goToAppError && (
                   <p className="text-sm text-red-400 mb-4" role="alert">{goToAppError}</p>

@@ -563,6 +563,7 @@ def narrative_text(doc: MomDoc, limit: int = 8000) -> str:
 _HONORIFIC = re.compile(r"\b(sir|madam|mam|ma'am|maam|ji|mr|mrs|ms|miss|dr|shri|shree|smt|sri)\b\.?", re.I)
 _GROUP = re.compile(r"\b(team|teams|everyone|everybody|all|both|management|department|dept|group|concerned|respective|owners?)\b", re.I)
 _CLIENT = re.compile(r"\b(customer|client|clients|stakeholders?|business users?|their|vendor|partner|third party)\b", re.I)
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 @dataclass
@@ -689,6 +690,14 @@ def resolve_owner(owner_text: str, members: list[dict], attendees: set[str] | No
     company = group = client = False
     clash = ""
     for part in parts:
+        # "Prince (prince@acme.com)": an address written next to the name is exact. _clean_name drops anything in
+        # brackets, so look for it first; a team member with that address is the owner whatever the name says.
+        written = [e.lower() for e in _EMAIL_IN_TEXT.findall(part)]
+        by_address = [m for m in members if (m.get("email") or "").lower() in written]
+        if by_address:
+            if len(by_address) == 1 and by_address[0]["email"].lower() not in sure:
+                sure.append(by_address[0]["email"].lower())
+            continue
         cleaned = _clean_name(part)
         pk = _key(cleaned)
         if not pk or pk in _PLACEHOLDER_KEYS:
@@ -930,7 +939,28 @@ def load_members(db, org_id: str) -> list[dict]:
                 people[email] = {"email": email, "name": _norm(name), "title": _norm(m.get("title") or m.get("role") or "")}
         except Exception as e:
             logger.warning("Could not load %s for MoM owners: %s", collection, e)
+    _add_company_owners(db, org_id, people)
     return list(people.values())
+
+
+def _add_company_owners(db, org_id: str, people: dict[str, dict]) -> None:
+    """The company's owner and co-owners are people the notes can name too, but they are usually not on the org
+    chart they maintain. Add each one that is not there already (the org chart's own entry for them wins)."""
+    try:
+        from bson import ObjectId
+
+        org = db.organizations.find_one({"_id": ObjectId(org_id)}) or {}
+        refs = [r for r in [org.get("owner_id"), *(org.get("co_owners") or [])] if r]
+        for ref in dict.fromkeys(str(r) for r in refs):
+            user = db.users.find_one({"$or": [{"uid": ref}, {"email": ref.lower()}]}) if ref else None
+            email = str((user or {}).get("email") or (ref if "@" in ref else "")).strip().lower()
+            if not email or email in people:
+                continue
+            name = (user or {}).get("full_name") or " ".join(
+                x for x in ((user or {}).get("first_name"), (user or {}).get("last_name")) if x) or email.split("@")[0]
+            people[email] = {"email": email, "name": _norm(name), "title": "Owner"}
+    except Exception as e:
+        logger.warning("Could not add the company owners for MoM owners: %s", e)
 
 
 def company_names(db, org_id: str) -> list[str]:
