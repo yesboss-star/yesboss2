@@ -258,10 +258,10 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                 </div>
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium">Zoho Cliq bot</p>
+                    <p className="text-sm font-medium">YesBoss Cliq bot (shared)</p>
                     <p className="text-xs text-text-muted mt-1">
                       {cliqStatus?.configured && cliqStatus?.enabled
-                        ? `Connected (${cliqStatus.dc || "zoho.com"}, ${cliqStatus.bot || "YesBoss"})`
+                        ? `Available for everyone in your company (${cliqStatus.dc || "zoho.com"}, ${cliqStatus.bot || "YesBoss"}). This is not your own Zoho connection.`
                         : cliqStatus?.enabled
                           ? "Bot ID not configured on the server yet"
                           : "Cliq integration is disabled"}
@@ -274,7 +274,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                         : "bg-gray-500/10 text-gray-400 border-gray-500/20"
                     }`}
                   >
-                    {cliqStatus?.configured && cliqStatus?.enabled ? "Connected" : "Not configured"}
+                    {cliqStatus?.configured && cliqStatus?.enabled ? "Bot available" : "Not configured"}
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-surface border border-border/50">
