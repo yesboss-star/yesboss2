@@ -62,6 +62,11 @@ def _write_zoho_sync_state(db, task_doc: dict, status: str, *, error: str = "", 
     task_doc.update(updates)
 
 
+# The sync status of a task whose assignee has not connected that provider. The retry jobs only look at "pending" and
+# "error", so it is not retried; connecting the account backfills every task that is not "synced".
+NO_CONNECTION = "no_connection"
+
+
 def _task_oid(task_doc: dict):
     raw = task_doc.get("_id")
     return raw if isinstance(raw, ObjectId) else (ObjectId(raw) if ObjectId.is_valid(str(raw)) else None)
@@ -195,11 +200,13 @@ async def sync_task_to_zoho(db, task_doc: dict, org_id: str, old_data: dict = No
         if not failures:
             _write_zoho_sync_state(db, task_doc, "synced", error="", attempts=0)
             return "synced"
-        # A missing connection isn't a failed attempt: the assignee may simply not have
-        # connected yet, and burning the retry cap would strand the task for good.
+        # A missing connection isn't a failed attempt: the assignee may simply not have connected yet, and burning the
+        # retry cap would strand the task for good. It is not "pending" either: nothing is waiting to be retried (the
+        # retry job would only ask again and get the same answer, for as long as that person only uses the other
+        # provider). The catch-up that runs when they connect picks the task up from this status.
         only_missing_token = all("no connected Zoho token" in f for f in failures)
         _write_zoho_sync_state(
-            db, task_doc, "pending", error="; ".join(failures),
+            db, task_doc, NO_CONNECTION if only_missing_token else "pending", error="; ".join(failures),
             attempts=(attempts - 1) if only_missing_token else attempts,
         )
         logger.warning("Zoho sync partial/errored for task %s: %s", task_doc.get("_id"), "; ".join(failures))
@@ -363,7 +370,7 @@ async def sync_task_to_google(db, task_doc: dict, org_id: str, old_data: dict = 
         # some assignees failed — mark pending so the scheduler can retry
         only_missing_token = all("no connected Google token" in f for f in failures)
         _write_google_sync_state(
-            db, task_doc, "pending", error="; ".join(failures),
+            db, task_doc, NO_CONNECTION if only_missing_token else "pending", error="; ".join(failures),
             attempts=(attempts - 1) if only_missing_token else attempts,
         )
         task_logger.warning("Google sync partial/errored for task %s: %s", task_doc.get("_id"), "; ".join(failures))
@@ -501,6 +508,24 @@ async def sync_task_to_provider(db, task_doc: dict, org_id: str, old_data: dict 
     except Exception as e:
         logger = __import__("logging").getLogger("yesboss.tasks")
         logger.warning("Provider task sync dispatch failed: %s", e)
+
+
+def push_new_task_to_providers(db, task_doc: dict, org_id: str) -> None:
+    """Put a task that was just inserted into each assignee's own Google Tasks / Zoho To-Do (fire-and-forget).
+
+    Every place that creates a task and assigns it to someone calls this, so the task shows up in the list of whichever
+    app the person connected. A task with no assignee is skipped, and a failure never reaches the caller (the retry job
+    picks up what is left pending). Call it from inside a running event loop.
+    """
+    if db is None or not task_doc or not org_id:
+        return
+    ids = task_doc.get("assignee_id")
+    if not (ids or task_doc.get("assignee_email")):
+        return
+    try:
+        asyncio.create_task(sync_task_to_provider(db, dict(task_doc), str(org_id)))
+    except Exception as e:
+        logging.getLogger("yesboss.tasks").warning("Provider task sync dispatch failed: %s", e)
 
 
 def _normalize_assignee_ids(v):
@@ -1688,6 +1713,14 @@ Return format:
                 }
         except Exception as e:
             logger.warning(f"Failed to generate import suggestion: {e}")
+
+    if created_tasks and (meeting_title or "").strip():
+        try:
+            from ..core.mom_followup import mark_mom_uploaded
+
+            mark_mom_uploaded(db, organization_id, meeting_title)   # the booked meeting stops being chased for its minutes
+        except Exception as e:
+            logger.warning("could not mark the minutes as uploaded: %s", e)
 
     return {
         "created_count": len(created_tasks),

@@ -16,6 +16,9 @@ SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 SCOPE_TASKS = "https://www.googleapis.com/auth/tasks"
 SCOPE_CALENDAR = "https://www.googleapis.com/auth/calendar"
 
+SCOPE_CHAT_MESSAGES = "https://www.googleapis.com/auth/chat.messages.create"
+SCOPE_CHAT_SPACES = "https://www.googleapis.com/auth/chat.spaces.readonly"   # to find an existing 1:1 chat with someone
+
 FULL_SCOPE = " ".join([
     SCOPE_OPENID,
     SCOPE_EMAIL,
@@ -24,6 +27,14 @@ FULL_SCOPE = " ".join([
     SCOPE_TASKS,
     SCOPE_CALENDAR,
 ])
+
+
+def requested_scope() -> str:
+    """The scopes asked on the connect screen. Chat is added only when Google Chat is switched on, so nobody is shown a
+    new permission (or a stricter consent screen) for a feature that is off."""
+    if getattr(settings, "GOOGLE_CHAT_ENABLED", False):
+        return f"{FULL_SCOPE} {SCOPE_CHAT_MESSAGES} {SCOPE_CHAT_SPACES}"
+    return FULL_SCOPE
 
 _AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -52,7 +63,7 @@ class GoogleOAuth:
         params = (
             f"client_id={_GOOGLE_CLIENT_ID}"
             f"&redirect_uri={quote(rd, safe='')}"
-            f"&scope={quote(FULL_SCOPE, safe='')}"
+            f"&scope={quote(requested_scope(), safe='')}"
             f"&response_type=code"
             f"&access_type=offline"
             f"&prompt=consent"

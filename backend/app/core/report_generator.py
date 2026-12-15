@@ -399,8 +399,45 @@ def generate_cliq_rollup(db: Any, org_id: str, reports: list[dict]) -> dict[str,
     }
 
 
-def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss") -> bytes:
-    """Build a single department-wise PDF from a list of employee report dicts."""
+def watch_flowables(watch: dict | None, styles: dict) -> list:
+    """The "Needs attention this week" block for a report PDF (an empty list when there is no watch).
+    `styles` holds the report's own 'section', 'name', 'body' and 'muted' paragraph styles."""
+    from reportlab.platypus import Paragraph, Spacer
+
+    if not watch:
+        return []
+
+    def esc(text: Any) -> str:
+        return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    out: list = [Paragraph("Needs attention this week", styles["section"])]
+    needs = watch.get("needs_attention") or []
+    if not needs:
+        out.append(Paragraph("Nobody stands out this week.", styles["body"]))
+    for i, n in enumerate(needs, 1):
+        dept = f" ({esc(n['department'])})" if n.get("department") else ""
+        out.append(Paragraph(f"{i}. {esc(n['name'])}{dept}", styles["name"]))
+        for line in n.get("reasons") or []:
+            out.append(Paragraph(f"&bull; {esc(line)}", styles["body"]))
+        for line in n.get("actions") or []:
+            out.append(Paragraph(f"<b>Suggested:</b> {esc(line)}", styles["body"]))
+    if watch.get("recognition"):
+        out.append(Paragraph("Worth a thank-you", styles["name"]))
+        for r in watch["recognition"]:
+            out.append(Paragraph(f"&bull; {esc(r['name'])}: {esc(r['note'])}", styles["body"]))
+    if watch.get("owner_actions"):
+        out.append(Paragraph("What else to do", styles["name"]))
+        for line in watch["owner_actions"]:
+            out.append(Paragraph(f"&bull; {esc(line)}", styles["body"]))
+    if watch.get("note"):
+        out.append(Paragraph(f"<i>{esc(watch['note'])}</i>", styles["muted"]))
+    out.append(Spacer(1, 10))
+    return out
+
+
+def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss", watch: dict | None = None) -> bytes:
+    """Build a single department-wise PDF from a list of employee report dicts.
+    `watch` (core/performance_watch.py) adds a "Needs attention this week" block on the first page."""
     import io
 
     from reportlab.lib import colors
@@ -432,6 +469,10 @@ def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss") -> 
     story = []
     story.append(Paragraph(org_name, title_style))
     story.append(Paragraph("Weekly Performance Report — Department-wise", subtitle_style))
+    story.extend(watch_flowables(watch, {
+        "section": dept_style, "name": name_style, "body": body_style,
+        "muted": ParagraphStyle('Muted', parent=body_style, fontSize=8, textColor=muted),
+    }))
 
     # Group by department (sorted), preserving insertion order within each.
     depts: dict[str, list[dict]] = {}

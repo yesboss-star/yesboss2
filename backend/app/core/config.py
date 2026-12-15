@@ -109,6 +109,9 @@ class Settings:
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/api/v1/google/callback")
+    # Google Chat messages from a person's own Google account. Off until it is tried on a real Workspace account: turning
+    # it on makes the Google connect screen also ask for Chat permission.
+    GOOGLE_CHAT_ENABLED: bool = os.getenv("GOOGLE_CHAT_ENABLED", "false").lower() == "true"
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000")
     API_URL: str = os.getenv("API_URL", "http://localhost:8000/api/v1")
 

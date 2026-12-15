@@ -189,10 +189,12 @@ async def create_and_deliver(
         and is_channel_enabled(prefs, "cliq", type)
         and type not in ("task_assigned", "cliq_followup")
     ):
+        from .channel_router import use_cliq  # a person who connected Google, not Zoho, is not sent Cliq messages
+        from .zoho.cliq import ZohoCliq
+
         cliq_email = email or get_user_email(user_id)
-        if cliq_email:
+        if cliq_email and use_cliq(db, cliq_email):
             try:
-                from .zoho.cliq import ZohoCliq
                 text = f"*{title}*\n{message}"
                 if cliq_link and _to_absolute_link(link):
                     text += f"\nOpen: {_to_absolute_link(link)}"

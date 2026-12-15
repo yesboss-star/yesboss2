@@ -410,7 +410,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
               {formData.assignee_id.length > 0 && (
                 <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-text-muted">
                   <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                  The assigned person will also see this task in their Zoho Mail To-Do once they connect Zoho (Settings &rarr; Integrations).
+                  The assigned person will also see this task in their own To-Do list (Zoho To-Do or Google Tasks) once they connect Zoho or Google (Settings &rarr; Integrations).
                 </p>
               )}
             </div>

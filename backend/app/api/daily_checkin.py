@@ -561,6 +561,7 @@ async def add_tasks(body: OrgOnly, current_user=Depends(get_current_user)):
     failure only makes the missing ones, and the claim stops a second click or tab from doubling them.
     """
     from ..core.identity import canonical_assignee_payload
+    from .tasks import push_new_task_to_providers
 
     db = _db()
     uid = await _owner(db, body.organization_id, current_user)
@@ -585,17 +586,20 @@ async def add_tasks(body: OrgOnly, current_user=Depends(get_current_user)):
             if title in have:
                 continue
             now = datetime.utcnow()
-            res = db.tasks.insert_one({
+            task_doc = {
                 "title": title, "description": "Added from my daily check-in", "priority": "medium", "status": "pending",
                 "goal_id": None, "assignee_id": canon["assignee_id"], "assignee_email": canon["assignee_email"],
                 "department": None, "due_date": normalize_due_date(default_due_date()), "dependencies": [], "reviewers": [],
                 "organization_id": org, "created_by": uid, "created_at": now, "updated_at": now,
                 "escalation_level": 0, "owner_escalated": False, "owner_escalated_at": None, "source": SOURCE,
-            })
+            }
+            res = db.tasks.insert_one(task_doc)
             db.daily_checkins.update_one(
                 {"organization_id": org, "user_id": uid, "date": day},
                 {"$push": {"task_ids": str(res.inserted_id), "task_titles": title}})
             created += 1
+            task_doc["_id"] = str(res.inserted_id)
+            push_new_task_to_providers(db, task_doc, org)   # into the owner's own Google Tasks / Zoho To-Do, as before
     except Exception:
         _release(db, org, uid, day, "tasks_lock")        # what was made stays recorded; a retry makes the rest
         raise

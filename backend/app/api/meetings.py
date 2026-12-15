@@ -3,9 +3,11 @@ import json
 import logging
 import re
 from datetime import datetime
+from typing import Literal
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 
 from ..api.websocket import manager as ws_manager
 from ..core.database import get_database
@@ -732,6 +734,13 @@ async def confirm_meeting_tasks(
     meeting_result = db.meetings.insert_one(meeting_record)
     meeting_id = str(meeting_result.inserted_id)
 
+    try:
+        from ..core.mom_followup import mark_mom_uploaded
+
+        mark_mom_uploaded(db, org_id, meeting_title, event_id=zoho_event_id, by=[user_id])   # the booked meeting stops being chased
+    except Exception as e:
+        logger.warning("could not mark the minutes as uploaded: %s", e)
+
     return {
         "meeting_id": meeting_id,
         "meeting_title": meeting_title,
@@ -895,8 +904,56 @@ async def list_meetings(
         .limit(limit)
     )
 
+    from ..core.mom_followup import mom_state
+
     for m in meetings:
         m["id"] = str(m.pop("_id"))
         m.pop("raw_text", None)
+        m["mom_state"] = mom_state(m)   # "uploaded" | "not_needed" | "missing" for a booked meeting that has ended
 
     return {"meetings": meetings}
+
+
+class MomStatusBody(BaseModel):
+    status: Literal["uploaded", "not_needed", "pending"]
+
+
+@router.post("/{meeting_id}/mom-status")
+async def set_mom_status(
+    meeting_id: str,
+    body: MomStatusBody,
+    organization_id: str | None = Query(None),
+    current_user=Depends(get_current_user),
+):
+    """Say what became of a meeting's minutes: already uploaded, not needed (stops the reminders), or pending (undo).
+    The person who booked it, anyone invited, or an owner may say so."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    from ..core.mom_followup import set_status
+    from ..dependencies.scope import is_org_owner
+
+    org_id = organization_id or await get_user_org_id(current_user)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Organization ID required")
+    if not ObjectId.is_valid(meeting_id):
+        raise HTTPException(status_code=400, detail="Invalid meeting ID")
+    oid = ObjectId(meeting_id)
+
+    meeting = db.meetings.find_one({"_id": oid, "organization_id": org_id})
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+
+    me = {
+        str(getattr(current_user, "id", "") or "").lower(),
+        str(getattr(current_user, "uid", "") or "").lower(),
+        str(getattr(current_user, "email", "") or "").lower(),
+    } - {""}
+    involved = {str(a).lower() for a in (meeting.get("attendees") or []) + (meeting.get("participants") or []) if a}
+    involved.add(str(meeting.get("created_by") or "").lower())
+    if not (await is_org_owner(db, org_id, current_user) or (me & (involved - {""}))):
+        raise HTTPException(status_code=403, detail="Only the person who booked this meeting, someone invited, or an owner can change this")
+
+    set_status(db, oid, org_id, body.status)
+    return {"meeting_id": meeting_id, "mom_state": body.status if body.status != "pending" else "missing"}

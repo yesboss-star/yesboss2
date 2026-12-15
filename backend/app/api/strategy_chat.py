@@ -1313,6 +1313,9 @@ async def delegate_task(request: DelegateRequest, current_user = Depends(get_cur
     from ..agents.frequency_agent import process_task as _freq_task
     asyncio.create_task(_freq_task(task_doc, org_id))
 
+    from .tasks import push_new_task_to_providers
+    push_new_task_to_providers(db, task_doc, org_id)   # into the assignee's own Google Tasks / Zoho To-Do
+
     return {
         "goal": goal_doc,
         "task": task_doc,

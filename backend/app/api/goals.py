@@ -1275,6 +1275,9 @@ async def generate_tasks_from_goal(request: TaskGenerate, current_user = Depends
         org_id = goal.get("organization_id")
         asyncio.create_task(_freq_task(task_doc, org_id))
 
+        from .tasks import push_new_task_to_providers
+        push_new_task_to_providers(db, task_doc, org_id)   # into the assignee's own Google Tasks / Zoho To-Do
+
         if org_id:
             asyncio.create_task(ws_manager.broadcast_to_organization(
                 {"type": "task_created", "data": task_doc},
@@ -1583,6 +1586,9 @@ async def create_tasks_from_suggestions(
 
         from ..agents.frequency_agent import process_task as _freq_task
         asyncio.create_task(_freq_task(task_doc, org_id))
+
+        from .tasks import push_new_task_to_providers
+        push_new_task_to_providers(db, task_doc, org_id)   # into the assignee's own Google Tasks / Zoho To-Do
 
         if org_id:
             asyncio.create_task(ws_manager.broadcast_to_organization(

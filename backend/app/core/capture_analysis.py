@@ -559,6 +559,8 @@ async def analyze_capture(capture_id: str) -> dict | None:
             "suggestions": decided + suggestions, "updated_at": datetime.utcnow(),
         }
         db.captures.update_one({"_id": oid}, {"$set": update, "$unset": {"processing_since": "", "error": ""}})
+        if kind == "mom":
+            _note_minutes_given(db, capture)
         await _derive_commitments_and_metrics(db, oid)
         await _remember_note(db, oid)
     except asyncio.CancelledError:
@@ -570,6 +572,18 @@ async def analyze_capture(capture_id: str) -> dict | None:
         db.captures.update_one({"_id": oid}, {"$set": {"status": "failed", "error": _clip(e, 200), "updated_at": datetime.utcnow()},
                                               "$unset": {"processing_since": ""}})
     return db.captures.find_one({"_id": oid})
+
+
+def _note_minutes_given(db, capture: dict) -> None:
+    """Meeting minutes were saved: the booked meeting they belong to stops being chased for them. Never fails the analysis."""
+    from .mom_followup import mark_mom_uploaded
+
+    try:
+        uid = capture.get("user_id") or ""
+        author = db.users.find_one({"uid": uid}, {"email": 1}) if uid else None
+        mark_mom_uploaded(db, capture.get("org_id") or "", capture.get("title") or "", by=[uid, (author or {}).get("email")])
+    except Exception as e:
+        logger.warning("Capture %s: could not mark the minutes as given: %s", capture.get("_id"), e)
 
 
 async def _remember_note(db, oid) -> None:

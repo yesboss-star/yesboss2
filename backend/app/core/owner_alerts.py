@@ -125,8 +125,12 @@ def group_for_digest(items: list[dict[str, Any]], now: datetime, owner_email: st
 
 def build_owner_digest(db: Any, org_id: str, owner_email: str = "", now: datetime | None = None) -> dict[str, list[dict[str, Any]]]:
     """Open tasks and goals of the company, grouped for the owner's morning read."""
+    from .mom_followup import meetings_without_minutes
+
     now = now or datetime.utcnow()
-    return group_for_digest(open_items_of(db, org_id), now, owner_email)
+    digest = group_for_digest(open_items_of(db, org_id), now, owner_email)
+    digest["no_mom"] = meetings_without_minutes(db, org_id, now)
+    return digest
 
 
 def open_items_of(db: Any, org_id: str) -> list[dict[str, Any]]:
@@ -166,12 +170,20 @@ def format_owner_digest(digest: dict[str, list[dict[str, Any]]]) -> tuple[str, s
         if len(rows) > DIGEST_MAX_ROWS:
             lines.append(f"… and {len(rows) - DIGEST_MAX_ROWS} more")
         lines.append("")
+    meetings = digest.get("no_mom") or []
+    if meetings:
+        parts.append(f"{len(meetings)} meeting{'' if len(meetings) == 1 else 's'} without minutes")
+        lines.append(f"Meetings without minutes ({len(meetings)})")
+        lines.extend(f"• {m['title']} ({(m['ended'] + IST_OFFSET).strftime('%a %d %b')})" for m in meetings[:DIGEST_MAX_ROWS])
+        if len(meetings) > DIGEST_MAX_ROWS:
+            lines.append(f"… and {len(meetings) - DIGEST_MAX_ROWS} more")
+        lines.append("")
     title = "Your daily digest: " + ", ".join(parts) if parts else "Your daily digest: items waiting on you"
     return title, "\n".join(lines).strip()
 
 
 def digest_is_empty(digest: dict[str, list[dict[str, Any]]]) -> bool:
-    return not any(digest.get(k) for k in ("overdue", "due_soon", "blocked", "yours"))
+    return not any(digest.get(k) for k in ("overdue", "due_soon", "blocked", "yours", "no_mom"))
 
 
 async def send_owner_digests(db: Any, now: datetime | None = None) -> int:

@@ -9,6 +9,7 @@ import { useOrgChartStore } from "@/stores/orgChartStore";
 import { Card, CardContent, CardHeader, CardTitle, Tabs, TabsList, TabsTrigger, TabsContent, Badge, Button } from "@/components/ui";
 import { BarChart3, Download, FileText, TrendingUp, Users, Loader2, RefreshCw, ArrowLeft, User, Upload, X, CheckCircle, Copy, Search } from "lucide-react";
 import EmployeeReportCard from "@/components/owners/EmployeeReportCard";
+import NeedsAttentionCard from "@/components/owners/NeedsAttentionCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -367,6 +368,8 @@ export default function ReportsPage() {
             {message.text}
           </p>
         )}
+
+        {isOwner && orgId && <NeedsAttentionCard orgId={orgId} />}
 
         {loading ? (
           <div className="flex items-center justify-center py-16">

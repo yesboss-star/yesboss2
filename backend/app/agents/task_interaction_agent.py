@@ -460,26 +460,27 @@ def _task_link(task_id: str) -> str:
     return f"{settings.FRONTEND_URL.rstrip('/')}/dashboard/task?task={task_id}" if task_id else ""
 
 
-async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str, str]:
-    """Try to deliver the assignment message from the assigner's own Cliq account.
+async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str, str, str]:
+    """Try to deliver the assignment message from the assigner's own account, in the assignee's chat app: Cliq for a Zoho
+    person, Google Chat for a Google person (core/channel_router.py).
 
-    Returns (sent, assigner_name, assigner_email). The name and email are filled whenever the assigner is known, so the
-    bot fallback can still say who assigned the task.
+    Returns (sent, assigner_name, assigner_email, provider). The name and email are filled whenever the assigner is known,
+    so the bot fallback can still say who assigned the task.
     """
     sender_email, sender_name = _person(db, assigner or task_doc.get("created_by"))
     if not sender_email or sender_email == assignee_email:
-        return False, "", ""
+        return False, "", "", ""
     try:
-        from ..core.zoho.cliq import ZohoCliq
+        from ..core.channel_router import send_personal_chat
 
         _, assignee_name = _person(db, assignee_email)
-        res = await ZohoCliq(db).send_as_user(
-            sender_email, assignee_email, assigned_by_you_text(task_doc, sender_name, assignee_name)
+        res = await send_personal_chat(
+            db, sender_email, assignee_email, assigned_by_you_text(task_doc, sender_name, assignee_name)
         )
-        return res is not None, sender_name, sender_email
+        return res is not None, sender_name, sender_email, (res or {}).get("provider", "")
     except Exception as e:
-        logger.warning("cliq as-assigner send failed: %s", e)
-        return False, sender_name, sender_email
+        logger.warning("personal chat as-assigner send failed: %s", e)
+        return False, sender_name, sender_email, ""
 
 
 def _task_oid(task_id: str) -> Any:
@@ -500,14 +501,14 @@ def _claim_notification(db: Any, task_id: str, email: str) -> bool:
     return True
 
 
-def _record_personal_assignment(db: Any, task_id: str, sender_email: str) -> None:
-    """Remember who the assignment message came from; reminders for this task are sent from the same account."""
+def _record_personal_assignment(db: Any, task_id: str, sender_email: str, provider: str = "zoho") -> None:
+    """Remember who the assignment message came from (and in which chat app); reminders for this task are sent from the same account."""
     if db is None or not task_id:
         return
     try:
         db.tasks.update_one(
             {"_id": _task_oid(task_id)},
-            {"$set": {"cliq_assigned_by": sender_email, "cliq_assigned_at": _utcnow()}},
+            {"$set": {"cliq_assigned_by": sender_email, "cliq_assigned_at": _utcnow(), "chat_provider": provider or "zoho"}},
         )
     except Exception as e:
         logger.warning("record personal assignment failed: %s", e)
@@ -541,13 +542,16 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
         return None
 
     try:
+        from ..core.channel_router import use_cliq
         from ..core.provider_sync import connect_hint
         from ..core.zoho.cliq import ZohoCliq
 
-        sent, assigner_name, sender_email = await _send_as_assigner(db, task_doc, email, assigner)
+        sent, assigner_name, sender_email, provider = await _send_as_assigner(db, task_doc, email, assigner)
         if sent:
-            _record_personal_assignment(db, task_id, sender_email)
+            _record_personal_assignment(db, task_id, sender_email, provider)
             return "assigner"
+        if not use_cliq(db, email):
+            return None   # a Google person is not sent a Cliq bot message; they still get it in the app, by email and by push
         text = _bot_assignment_text(task_doc, assigner_name) + connect_hint(db, email)   # no Zoho/Google yet: how to get the task into their To-Do
         res = await ZohoCliq(db).send_dm(email, text, org_id=str(task_doc.get("organization_id") or ""))
         return "bot" if res is not None else None
@@ -609,7 +613,7 @@ def reminder_text(task_doc: dict[str, Any], assignee_name: str, kind: str) -> st
     lines = [f"Hi{(' ' + first) if first else ''}, a reminder that {head}"]
     link = _task_link(str(task_doc.get("_id") or task_doc.get("id") or ""))
     if link:
-        lines.append(f"Update its status in YesBoss or Zoho To-Do: {link}")
+        lines.append(f"Update its status in YesBoss: {link}")
     return "\n".join(lines)
 
 
@@ -636,13 +640,13 @@ async def send_reminder_as_assigner(db: Any, task_doc: dict[str, Any], assignee_
     if not sender or not email or sender == email:
         return False
     try:
-        from ..core.zoho.cliq import ZohoCliq
+        from ..core.channel_router import send_personal_chat
 
         _, assignee_name = _person(db, email)
-        res = await ZohoCliq(db).send_as_user(sender, email, reminder_text(task_doc, assignee_name, kind))
+        res = await send_personal_chat(db, sender, email, reminder_text(task_doc, assignee_name, kind))
         return res is not None
     except Exception as e:
-        logger.warning("cliq reminder as assigner failed: %s", e)
+        logger.warning("personal chat reminder as assigner failed: %s", e)
         return False
 
 

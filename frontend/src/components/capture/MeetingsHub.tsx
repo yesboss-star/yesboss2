@@ -22,7 +22,12 @@ type Meeting = {
   zoho_event_id?: string;
   google_event_id?: string;
   event_ids?: Record<string, string>;
+  end_dt?: string;
+  /** For a booked meeting that has ended: are its minutes in? ("missing" is the one we keep asking about) */
+  mom_state?: "uploaded" | "not_needed" | "missing" | null;
 };
+
+const MOM_LABEL = { uploaded: "Minutes uploaded", not_needed: "No minutes needed", missing: "Minutes missing" } as const;
 
 const pill = "inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline px-3 py-1 text-xs font-bold transition-all hover:-translate-x-px hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-50";
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : "");
@@ -107,6 +112,22 @@ export default function MeetingsHub({ orgId, nameFor }: { orgId: string; nameFor
     }
   };
 
+  /** Say what became of a booked meeting's minutes ("No minutes needed" also stops the reminders). */
+  const setMom = async (m: Meeting, status: "uploaded" | "not_needed" | "pending") => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`${API_URL}/meetings/${m.id}/mom-status?organization_id=${encodeURIComponent(orgId)}`, {
+        method: "POST", credentials: "include", headers: getAuthHeaders(), body: JSON.stringify({ status }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Could not save that.");
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   // one row per meeting title, newest first; each opens to its uploads
   const groups = useMemo(() => {
     const byTitle = new Map<string, Meeting[]>();
@@ -172,8 +193,22 @@ export default function MeetingsHub({ orgId, nameFor }: { orgId: string; nameFor
                           <li key={m.id} className="border-b border-outline/30 px-3.5 py-2 last:border-0">
                             <div className="flex items-center gap-3">
                               <span className="min-w-0 flex-1 text-xs text-text-muted">
-                                {m.task_count || 0} task{(m.task_count || 0) === 1 ? "" : "s"} · {day(m.created_at)}
+                                {m.end_dt ? "Booked" : `${m.task_count || 0} task${(m.task_count || 0) === 1 ? "" : "s"}`} · {day(m.created_at)}
+                                {m.mom_state && (
+                                  <span className={cn("ml-2 rounded-full border border-outline px-2 py-0.5 text-[11px] font-bold", m.mom_state === "missing" && "bg-[#FFD93D] text-[#111]")}>
+                                    {MOM_LABEL[m.mom_state]}
+                                  </span>
+                                )}
                               </span>
+                              {m.mom_state === "missing" && (
+                                <span className="flex flex-shrink-0 items-center gap-2 text-xs font-bold">
+                                  <button type="button" onClick={() => void setMom(m, "uploaded")} className="cursor-pointer text-text-muted hover:text-foreground">Already uploaded</button>
+                                  <button type="button" onClick={() => void setMom(m, "not_needed")} className="cursor-pointer text-text-muted hover:text-foreground">No minutes needed</button>
+                                </span>
+                              )}
+                              {(m.mom_state === "not_needed" || m.mom_state === "uploaded") && (
+                                <button type="button" onClick={() => void setMom(m, "pending")} className="flex-shrink-0 cursor-pointer text-xs font-bold text-text-muted hover:text-foreground">Undo</button>
+                              )}
                               {confirmId === m.id ? (
                                 <span className="flex flex-shrink-0 items-center gap-2 text-xs font-bold">
                                   <button type="button" onClick={() => void remove(m)} className="cursor-pointer rounded-full border-2 border-outline bg-[#FF9FA0] px-2.5 py-0.5 text-[#111]">

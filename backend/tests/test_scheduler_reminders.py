@@ -222,12 +222,16 @@ async def test_meeting_reminder_sent_once_and_not_too_early(offline_db):
     assert len(msgs) == 1 and "Far away" not in msgs[0]["title"]
 
 
+# Tuesday 15 Dec 2026, 11:30 India time: inside working hours, so the clock does not matter to these tests.
+WORK_NOW = datetime(2026, 12, 15, 6, 0)
+
+
 async def test_mom_reminder_for_ended_meeting(offline_db):
     o = offline_db
-    end = iso(datetime.utcnow() - timedelta(minutes=10))
+    end = iso(WORK_NOW - timedelta(minutes=10))
     mid = add_meeting(o, end, end)
-    await sched.check_mom_reminders(o.db)
-    await sched.check_mom_reminders(o.db)
+    await sched.check_mom_reminders(o.db, WORK_NOW)
+    await sched.check_mom_reminders(o.db, WORK_NOW)
     await settle()
     assert len(notifs(o.db, type="mom_reminder")) == 1
     assert o.db.meetings.find_one({"_id": mid})["mom_reminder_sent"] is True
@@ -235,19 +239,19 @@ async def test_mom_reminder_for_ended_meeting(offline_db):
 
 async def test_pre_meeting_reminder_does_not_suppress_mom_reminder(offline_db):
     o = offline_db
-    start = iso(datetime.utcnow() - timedelta(hours=1))
-    end = iso(datetime.utcnow() - timedelta(minutes=5))
+    start = iso(WORK_NOW - timedelta(hours=1))
+    end = iso(WORK_NOW - timedelta(minutes=10))
     add_meeting(o, start, end, reminder_sent=True)  # pre-meeting reminder already went out
-    await sched.check_mom_reminders(o.db)
+    await sched.check_mom_reminders(o.db, WORK_NOW)
     await settle()
     assert notifs(o.db, type="mom_reminder")
 
 
 async def test_old_ended_meeting_gets_no_mom_reminder_and_is_retired(offline_db):
     o = offline_db
-    end = iso(datetime.utcnow() - timedelta(hours=5))
+    end = iso(WORK_NOW - timedelta(days=3))
     mid = add_meeting(o, end, end)
-    await sched.check_mom_reminders(o.db)
+    await sched.check_mom_reminders(o.db, WORK_NOW)
     await settle()
     assert not notifs(o.db, type="mom_reminder")
     assert o.db.meetings.find_one({"_id": mid})["mom_reminder_sent"] is True  # no endless re-scan

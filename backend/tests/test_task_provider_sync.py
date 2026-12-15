@@ -68,7 +68,7 @@ async def test_missing_token_does_not_burn_the_retry_cap(offline_db):
         task = o.db.tasks.find_one({"_id": task["_id"]})
         await tasks_api.sync_task_to_google(o.db, as_str_id(task), o.org)
     final = o.db.tasks.find_one({"_id": task["_id"]})
-    assert final["google_sync_status"] == "pending"
+    assert final["google_sync_status"] == "no_connection"   # not "pending": the retry job has nothing to retry
     assert "no connected Google token" in final["google_sync_error"]
     assert (final.get("google_sync_attempts") or 0) == 0, "token-less retries must not count as attempts"
 
@@ -132,3 +132,30 @@ async def test_approve_task_schedules_provider_sync(offline_db, monkeypatch):
     await tasks_api.approve_task(str(task["_id"]), current_user=U(o.owner_uid, o.owner_email))
     await asyncio.sleep(0.2)
     assert calls == [("approved", "pending")]
+
+
+# ---------------------------------------------------------------- people who don't use that provider
+async def test_the_retry_job_leaves_people_without_a_connection_alone(offline_db, monkeypatch):
+    """A Google-only person's task is "no_connection" for Zoho: the retry job must not keep asking about it, or those
+    tasks crowd out the ones that really failed. A genuinely failed one is still retried."""
+    from app.core import scheduler
+
+    o = offline_db
+    waiting = make_task(o, zoho_sync_status="no_connection", zoho_sync_attempts=0)
+    failed = make_task(o, zoho_sync_status="pending", zoho_sync_attempts=1)
+    tried = []
+
+    async def spy(db, task_doc, org_id, *a, **k):
+        tried.append(str(task_doc["_id"]))
+
+    monkeypatch.setattr(tasks_api, "sync_task_to_zoho", spy)
+    await scheduler.sync_pending_zoho_tasks()
+    assert tried == [str(failed["_id"])] and str(waiting["_id"]) not in tried
+
+
+async def test_a_task_waiting_for_a_connection_is_still_picked_up_when_they_connect(offline_db):
+    """The catch-up that runs when someone connects looks for every task that is not "synced", so "no_connection" is found."""
+    o = offline_db
+    task = make_task(o, google_sync_status="no_connection")
+    found = list(o.db.tasks.find({"google_sync_status": {"$ne": "synced"}}))
+    assert [t["_id"] for t in found] == [task["_id"]]

@@ -144,59 +144,66 @@ async def get_org_owner_info(db, org_id: str) -> tuple[str | None, str | None]:
     return owner_id, email
 
 
-async def check_mom_reminders(db):
+async def check_mom_reminders(db, now: datetime | None = None):
+    """Ask the person who booked a meeting for its minutes after it ends, then once more; see core/mom_followup.py."""
     try:
+        from ..core import mom_followup as mf
         from ..core.notification_service import create_and_deliver
-        from ..core.zoho.taz import send_reminder as taz_send
 
-        now = datetime.now(UTC)
-        two_hours_ago = now - timedelta(hours=2)
+        now_utc = mf.naive_utc(now) if now else datetime.utcnow()
 
-        # end_dt is stored as a string in several formats, so it can't be range-queried in
-        # Mongo; filter in Python. MoM has its own flag so a pre-meeting reminder doesn't
-        # suppress it.
+        # end_dt is stored as a string in several formats, so it can't be range-queried in Mongo; mf.decide
+        # filters in Python. MoM has its own flags so a pre-meeting reminder doesn't suppress it.
         candidates = list(db.meetings.find({
             "mom_uploaded": {"$ne": True},
-            "mom_reminder_sent": {"$ne": True},
-            "status": {"$nin": ["cancelled", "canceled"]},
+            "mom_not_needed": {"$ne": True},
+            "mom_followup_sent": {"$ne": True},
+            "status": {"$nin": list(mf.CANCELLED)},
             "end_dt": {"$exists": True, "$ne": None},
         }))
 
         for mt in candidates:
-            end = _parse_meeting_dt(mt.get("end_dt"))
-            if end is None:
+            action = mf.decide(mt, now_utc)
+            if action == "wait":
                 continue
-            if end > now:
-                continue  # not finished yet
-            if end < two_hours_ago:
-                # Window passed; mark so we stop re-scanning this meeting every tick.
-                db.meetings.update_one({"_id": mt["_id"]}, {"$set": {"mom_reminder_sent": True}})
+            if action == "retire":
+                # stop looking at this meeting every tick
+                db.meetings.update_one({"_id": mt["_id"]}, {"$set": {"mom_reminder_sent": True, "mom_followup_sent": True}})
                 continue
 
-            title = mt.get("title", "Untitled")
-            atts = mt.get("attendees", [])
-            org_id = mt.get("organization_id", "")
-            event_id = mt.get("zoho_event_id", "")
-
-            for att in atts:
-                await create_and_deliver(
-                    user_id=att, org_id=org_id,
-                    type="mom_reminder",
-                    title="Upload MoM for " + title,
-                    message=f"Meeting '{title}' just ended — please upload your Minutes of Meeting",
-                    link=f"/dashboard?zoho_event_id={event_id}",
-                    metadata={"zoho_event_id": event_id},
-                )
-                asyncio.create_task(taz_send(
-                    message=f"Meeting '{title}' just ended — upload MoM now",
-                    assignee_email=att,
-                ))
-
-            db.meetings.update_one(
-                {"_id": mt["_id"]},
-                {"$set": {"mom_reminder_sent": True, "updated_at": now.replace(tzinfo=None)}},
+            first = action == "remind"
+            flag = "mom_reminder_sent" if first else "mom_followup_sent"
+            # claim it first, so two workers (or two ticks) cannot both send
+            claimed = db.meetings.update_one(
+                {"_id": mt["_id"], flag: {"$ne": True}},
+                {"$set": {flag: True, ("mom_reminder_at" if first else "mom_followup_at"): now_utc, "updated_at": now_utc}},
             )
-            logger.info("MoM reminders sent for meeting '%s' to %d attendees", title, len(atts))
+            if not claimed.matched_count:
+                continue
+            who = mf.organiser_of(db, mt)
+            if not who:
+                continue
+
+            title = mt.get("title") or "Untitled meeting"
+            ended = mf.when_text(mf.naive_utc(mt.get("end_dt")) or now_utc)
+            if first:
+                heading = f"Upload the minutes for {title}"
+                text = (f"'{title}' ended on {ended}. Upload the minutes (paste them or attach the file) and I'll turn the "
+                        "action items into tasks. Open the Meetings card and press Upload meeting.")
+            else:
+                heading = f"Still no minutes for {title}"
+                text = (f"'{title}' ({ended}) has no minutes yet. Upload them, or open the meeting and choose "
+                        "\"No minutes needed\" and I'll stop asking.")
+            await create_and_deliver(
+                user_id=who, org_id=mt.get("organization_id", ""),
+                type="mom_reminder",
+                title=heading,
+                message=text,
+                link="/dashboard",
+                metadata={"meeting_id": str(mt["_id"]), "follow_up": not first},
+                cliq_link=True,   # Cliq has no buttons, so the link goes in the text
+            )
+            logger.info("MoM %s sent for meeting '%s'", "reminder" if first else "follow-up", title)
     except Exception as e:
         logger.warning("MoM reminder check failed: %s", e)
 
@@ -804,7 +811,10 @@ async def send_auto_reports():
                 if not reports:
                     continue
 
-                pdf_bytes = generate_weekly_dept_pdf(reports, org_name)
+                from ..core.performance_watch import performance_watch, summary_line
+
+                watch = performance_watch(db, org_id)
+                pdf_bytes = generate_weekly_dept_pdf(reports, org_name, watch)
                 rollup = generate_cliq_rollup(db, org_id, reports)
 
                 await create_and_deliver(
@@ -813,6 +823,7 @@ async def send_auto_reports():
                     type="report_weekly",
                     title="Weekly Performance Report",
                     message=(
+                        f"{summary_line(watch)} "
                         f"{len(reports)} employee report(s) attached, grouped department-wise. "
                         f"Cliq: {rollup['at_risk_count']} at-risk thread(s), "
                         f"{len(rollup['escalations'])} escalation(s)."
@@ -821,6 +832,10 @@ async def send_auto_reports():
                     email=recipient_email,
                     attachments=[("Weekly-Performance-Report.pdf", pdf_bytes, "application/pdf")],
                     metadata={
+                        "needs_attention": [
+                            {"name": n["name"], "email": n["email"], "reasons": n["reasons"], "actions": n["actions"]}
+                            for n in watch.get("needs_attention", [])
+                        ],
                         "cliq_rollup": rollup,
                         "cliq_engagement": {
                             r.get("employee_email", ""): r.get("cliq_engagement")

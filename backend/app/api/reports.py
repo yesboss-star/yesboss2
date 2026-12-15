@@ -230,6 +230,16 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
     story.append(Paragraph(status_text, body_style))
     story.append(Spacer(1, 12))
 
+    # who needs the owner's attention (present only when an owner is the one reading the report)
+    from ..core.report_generator import watch_flowables
+
+    story.extend(watch_flowables(content.get("performance_watch"), {
+        "section": section_style,
+        "name": ParagraphStyle('WatchName', parent=styles['Heading3'], fontSize=11, textColor=dark, spaceBefore=6, spaceAfter=3),
+        "body": body_style,
+        "muted": ParagraphStyle('WatchMuted', parent=body_style, fontSize=8, textColor=muted),
+    }))
+
     goals = content.get("goals", [])
     if goals:
         story.append(Paragraph("Goals Overview", section_style))
@@ -451,6 +461,15 @@ async def generate_report(
                 except Exception as e:
                     logger.warning(f"Template fill failed, falling back to default: {e}")
 
+    # Who needs attention is for the owner's eyes only. Any member may download a report, so it is kept apart from the
+    # shared content and added back only when an owner downloads it.
+    watch = None
+    if await is_org_owner(db, org_id, current_user):
+        from ..core.performance_watch import performance_watch
+
+        watch = performance_watch(db, org_id)
+        report_doc["owner_only"] = {"performance_watch": watch}
+
     result = db.reports.insert_one(report_doc)
     report_doc["_id"] = str(result.inserted_id)
 
@@ -459,6 +478,7 @@ async def generate_report(
             "id": report_doc["_id"],
             "period": request.period,
             "generated_at": content["generated_at"],
+            **({"performance_watch": watch} if watch else {}),
             "summary": content["summary"],
             "departments": content["departments"],
             "goals": content.get("goals", []),
@@ -468,6 +488,22 @@ async def generate_report(
             "template_used": report_doc.get("template_used", False),
         }
     }
+
+@router.get("/performance-watch")
+async def get_performance_watch(
+    organization_id: str = Query(...),
+    current_user = Depends(get_current_user_optional)
+):
+    """The "needs attention this week" section of the weekly report, live. Owner only: it names people."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+    await assert_org_owner(db, organization_id, current_user)
+
+    from ..core.performance_watch import performance_watch
+
+    return {"watch": performance_watch(db, organization_id)}
+
 
 @router.get("/history")
 async def list_reports(
@@ -496,6 +532,7 @@ async def list_reports(
             r["summary"] = r["content"].get("summary", {})
         r["template_used"] = r.get("template_used", False)
         r.pop("template_docx", None)
+        r.pop("owner_only", None)
     return {"reports": reports}
 
 @router.post("/generate/employee")
@@ -804,6 +841,8 @@ async def download_report(
         raise HTTPException(status_code=403, detail="Access denied")
 
     content = report.get("content", {})
+    if report.get("owner_only") and await is_org_owner(db, org_id, current_user):
+        content = {**content, **report["owner_only"]}   # the owner's part is added back for an owner only
     org = db.organizations.find_one({"_id": org_id}) if org_id else None
     org_name = org.get("name", "YesBoss") if org else "YesBoss"
 

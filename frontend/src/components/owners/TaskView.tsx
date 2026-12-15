@@ -243,6 +243,7 @@ export default function TaskView({ goals: propGoals }: { goals?: any[] }) {
         </span>
       );
     }
+    if (st === "no_connection") return null;   // the assignee just doesn't use Zoho: nothing to show
     if (st || task.zoho_personal_task_id || task.zoho_group_task_id) {
       return (
         <span title="Zoho sync status unknown" className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-500/10 text-gray-400 flex-shrink-0">
