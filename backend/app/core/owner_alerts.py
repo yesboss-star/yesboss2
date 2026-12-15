@@ -131,8 +131,9 @@ def build_owner_digest(db: Any, org_id: str, owner_email: str = "", now: datetim
 
 def open_items_of(db: Any, org_id: str) -> list[dict[str, Any]]:
     """Every unfinished task and goal of a company; goals are marked so they read as goals."""
-    tasks = list(db.tasks.find({"organization_id": org_id, "status": {"$nin": list(DONE_STATUSES)}}))
-    goals = [dict(g, _is_goal=True) for g in db.goals.find({"organization_id": org_id, "status": {"$ne": "completed"}})]
+    # the owner's own list from the daily check-in is theirs to run, not company work to report on
+    tasks = list(db.tasks.find({"organization_id": org_id, "status": {"$nin": list(DONE_STATUSES)}, "source": {"$ne": "daily_checkin"}}))
+    goals = [dict(g, _is_goal=True) for g in db.goals.find({"organization_id": org_id, "status": {"$ne": "completed"}, "source": {"$ne": "daily_checkin"}})]
     return tasks + goals
 
 

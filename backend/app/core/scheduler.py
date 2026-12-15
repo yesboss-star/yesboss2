@@ -261,6 +261,8 @@ async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str =
     from ..core.notification_service import create_and_deliver
     from ..core.owner_alerts import take_interrupt_slot
 
+    if item.get("source") == "daily_checkin":      # belt and braces: never interrupt the owner about their own check-in list
+        return False
     org_id = item.get("organization_id", "")
     owner_id, owner_email = await get_org_owner_info(db, org_id)
     if not owner_id or not take_interrupt_slot(db, org_id, owner_id, now_dt):
@@ -419,6 +421,7 @@ async def check_deadline_reminders():
             "due_date": {"$gt": "", "$lt": days_1_ago},
             "status": {"$nin": ["completed", "approved"]},
             "owner_escalated": {"$ne": True},
+            "source": {"$ne": "daily_checkin"},     # the owner's own check-in list never interrupts the owner
         }))
         for task in high_overdue:
             if not is_high_priority(task) or not task.get("organization_id"):
@@ -435,6 +438,7 @@ async def check_deadline_reminders():
         blocked_high = list(db.tasks.find({
             "status": {"$in": ["blocked", "at_risk"]},
             "owner_blocked_alerted": {"$ne": True},
+            "source": {"$ne": "daily_checkin"},
         }))
         for task in blocked_high:
             if not is_high_priority(task) or not task.get("organization_id"):

@@ -20,6 +20,8 @@ export interface CheckIn {
   open_answer?: string;
   yesterday_result?: "all" | "some" | "none";
   carried_over?: string[];
+  goal_check?: "changed" | "other" | "same";
+  goal_check_note?: string;
   completed?: boolean;
   tasks_added?: boolean;
   goal_saved?: boolean;
@@ -31,6 +33,8 @@ export interface CheckInState {
   completed: boolean;
   checkin: CheckIn | null;
   streak: number;
+  /** This week's goal as the owner last said it, or null. */
+  week_goal: string | null;
   prefs: {
     engage: Engage;
     engage_set: boolean;
@@ -55,6 +59,35 @@ export interface Script {
   skip_phases: string[];
   open_question: string;
   insight: string | null;
+  /** New tasks that belong to no goal; the bot asks whether the owner's goal changed. Null when there are none. */
+  goal_check: { count: number; intro: string; ask: string } | null;
+  /** How many people look like they are falling behind (the names come from `team`). */
+  team: { count: number };
+}
+
+export interface TeamPerson {
+  email: string;
+  name: string;
+  department: string;
+  manager_email: string | null;
+  manager_name: string | null;
+  assigned: number;
+  done: number;
+  open: number;
+  overdue: number;
+  blocked: number;
+  stuck: number;
+  oldest_overdue_days: number;
+  completion: number;
+  rca: string[];
+  ideas: string[];
+  pip: { goal: string; steps: string[]; review_date: string };
+}
+
+export interface TeamState {
+  people: TeamPerson[];
+  members: { email: string; name: string }[];
+  source: "ai" | "rules";
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -79,5 +112,10 @@ export const checkinApi = {
   react: (org: string, step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer", text: string) =>
     call<{ line: string | null }>("/react", send("POST", { organization_id: org, step, text })),
   addTasks: (org: string) => call<{ created: number; already: boolean }>("/add-tasks", send("POST", { organization_id: org })),
+  team: (org: string) => call<TeamState>(`/team-watch?organization_id=${encodeURIComponent(org)}`),
+  teamNotify: (org: string, employee_email: string, to: "manager" | "employee") =>
+    call<{ sent: boolean; already: boolean; to: string }>("/team-watch/notify", send("POST", { organization_id: org, employee_email, to })),
+  teamAssignManager: (org: string, employee_email: string, manager_email: string) =>
+    call<{ assigned: boolean; manager_name: string }>("/team-watch/assign-manager", send("POST", { organization_id: org, employee_email, manager_email })),
   saveGoal: (org: string) => call<{ saved: boolean; already: boolean }>("/save-goal", send("POST", { organization_id: org })),
 };

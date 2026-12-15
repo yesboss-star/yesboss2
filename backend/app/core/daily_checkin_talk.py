@@ -106,7 +106,8 @@ def _clean(text) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
-def build_context(db, org: str, uid: str, today: date, streak: int, engage_set: bool) -> dict:
+def build_context(db, org: str, uid: str, today: date, streak: int, engage_set: bool, digest: dict | None = None,
+                  goal_check: dict | None = None, team_count: int = 0) -> dict:
     """The facts the script is built from. Only the owner's own data, nothing guessed."""
     today_iso = today.isoformat()
     docs = list(db.daily_checkins.find({"organization_id": org, "user_id": uid}).sort("date", -1).limit(LOOKBACK))
@@ -170,8 +171,93 @@ def build_context(db, org: str, uid: str, today: date, streak: int, engage_set: 
         "last_suggestion": last_sug,
         "recent_open": {d.get("open_question") for d in prev[:7] if d.get("open_question")},
         "ordinal": today.toordinal(),
+        "digest": digest or {},
+        "goal_check": goal_check or {},
+        "team_count": team_count,
     }
 
+
+
+# ---------------------------------------------------------------- what the morning digest knows
+def company_digest(db, org: str, owner_email: str = "") -> dict:
+    """The same facts the owner's 8:00 digest is made from: late and blocked work, goals running late."""
+    from .owner_alerts import build_owner_digest
+
+    try:
+        groups = build_owner_digest(db, org, owner_email)
+    except Exception as e:     # the digest being unreadable must never stop the check-in
+        logger.warning("daily check-in could not read the digest facts: %s", e)
+        return {}
+    overdue = groups.get("overdue", [])
+    return {
+        "tasks_overdue": sum(1 for r in overdue if not r.get("goal")),
+        "goals_late": sum(1 for r in overdue if r.get("goal")),
+        "blocked": len(groups.get("blocked", [])),
+    }
+
+
+def digest_line(d: dict) -> str | None:
+    parts = []
+    if d.get("tasks_overdue"):
+        parts.append(f"{d['tasks_overdue']} {'task' if d['tasks_overdue'] == 1 else 'tasks'} overdue")
+    if d.get("blocked"):
+        parts.append(f"{d['blocked']} blocked")
+    if d.get("goals_late"):
+        parts.append(f"{d['goals_late']} {'goal' if d['goals_late'] == 1 else 'goals'} running late")
+    return ("Heads up on the company: " + ", ".join(parts) + " 👀") if parts else None
+
+
+# ---------------------------------------------------------------- what the AI remembers about the owner
+def owner_memory_block(db, org: str, uid: str, days: int = 14) -> str:
+    """A short private note of what this owner told their check-in bot lately, for the AI they talk to.
+    Only their own answers (matched by their user id), never anyone else's. Empty when there is nothing."""
+    docs = list(db.daily_checkins.find({"organization_id": org, "user_id": uid}).sort("date", -1).limit(days))
+    docs = [d for d in docs if _has_answers(d) or d.get("open_answer") or d.get("suggestion") or d.get("goal_check")]
+    if not docs:
+        return ""
+    lines = [f"What the owner told their daily check-in bot (private to them, last {len(docs)} check-ins; use it only when it helps):"]
+    moods = [f"{d['date'][5:]} {d['mood']}" for d in docs if d.get("mood")][:7]
+    if moods:
+        lines.append("- Mood, newest first: " + ", ".join(moods))
+    goal = next(((d["date"], d["weekly_goal"]) for d in docs if d.get("weekly_goal")), None)
+    if goal:
+        lines.append(f"- Weekly goal (said {goal[0]}): {goal[1]}")
+    counts: Counter = Counter()
+    shown: dict = {}
+    for d in docs[:7]:
+        for t in d.get("priorities") or []:
+            k = _clean(t).lower()
+            counts[k] += 1
+            shown.setdefault(k, _clean(t))
+    if counts:
+        top = [f"{shown[k]}" + (f" (on {n} days)" if n > 1 else "") for k, n in counts.most_common(6)]
+        lines.append("- Priorities lately: " + "; ".join(top))
+    sugs = [f"{d['date'][5:]}: {_clean(d['suggestion'])[:140]}" for d in docs if d.get("suggestion")][:3]
+    if sugs:
+        lines.append("- Suggestions they gave: " + " | ".join(sugs))
+    opens = [f"{d['date'][5:]}: {_clean(d.get('open_question'))[:90]} -> {_clean(d['open_answer'])[:200]}"
+             for d in docs if d.get("open_answer")][:3]
+    if opens:
+        lines.append("- Their answers to open questions: " + " | ".join(opens))
+    shifts = [f"{d['date'][5:]}: {d.get('goal_check')} {_clean(d.get('goal_check_note'))[:160]}".strip()
+              for d in docs if d.get("goal_check") in ("changed", "other")][:2]
+    if shifts:
+        lines.append("- When asked if their goal changed or they were on something else: " + " | ".join(shifts))
+    notes = [f"{d['date'][5:]}: {_clean(d['mood_note'])[:160]}" for d in docs if d.get("mood_note")][:2]
+    if notes:
+        lines.append("- Why their days felt that way: " + " | ".join(notes))
+    return "\n".join(lines)[:1800]
+
+
+def _goal_check(ctx: dict) -> dict | None:
+    """New tasks with no goal: the bot asks the owner whether their goal changed or they are working on something else."""
+    from .team_watch import goal_check_line
+
+    g = ctx.get("goal_check") or {}
+    line = goal_check_line(g)
+    if not line:
+        return None
+    return {"count": g["count"], "intro": line, "ask": "Has your goal changed, or are you working on something else?"}
 
 
 # ---------------------------------------------------------------- the script without AI
@@ -240,6 +326,7 @@ def rule_script(ctx: dict) -> dict:
     if ctx["tasks_known"] and ctx["planned"] and not ctx["unfinished"]:
         celebrate = f"Yesterday you planned {len(ctx['planned'])} things and finished them all ✅ Nice."
     insight = _insight(ctx)
+    dline = digest_line(ctx["digest"])
     if ctx["first_time"]:
         hello = [_pick(GREETINGS, n), "Got 5 minutes? I'd love to know you a little better so I can actually be useful to you."]
     else:
@@ -256,6 +343,8 @@ def rule_script(ctx: dict) -> dict:
         hello = [_pick(GREETINGS, n), second]
         if insight and second != insight:
             hello.append(insight)
+        if dline:
+            hello.append(dline)
 
     followup = None
     if ctx["planned"] and not celebrate:
@@ -288,6 +377,9 @@ def rule_script(ctx: dict) -> dict:
         "skip_phases": _skip_phases(ctx),
         "open_question": open_q,
         "insight": insight,
+        "digest": dline,
+        "goal_check": _goal_check(ctx),
+        "team": {"count": ctx["team_count"]},
         "source": "rules",
     }
 
@@ -321,6 +413,7 @@ def _facts(ctx: dict) -> dict:
         "last_weekly_goal": ctx["last_goal"],
         "last_suggestion": ctx["last_suggestion"],
         "open_questions_used_recently": sorted(ctx["recent_open"]),
+        "company_right_now": ctx["digest"],
     }
 
 
@@ -353,7 +446,7 @@ async def ai_script(ctx: dict, base: dict) -> dict:
     used = False
     hello = [h for h in (_line(x) for x in (data.get("hello") or []) if isinstance(x, str)) if h][:3]
     if len(hello) >= 2 and not ctx["first_time"]:
-        out["hello"] = hello
+        out["hello"] = hello + ([base["digest"]] if base.get("digest") and base["digest"] not in hello else [])
         used = True
     for key in ("mood", "prios", "goal", "sug", "open"):
         text = _line(data.get(key)) if isinstance(data.get(key), str) else None

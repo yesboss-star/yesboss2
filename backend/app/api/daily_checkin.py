@@ -8,21 +8,28 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections import defaultdict, deque
 from datetime import date, datetime, timedelta
 from typing import Literal
 
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..core.database import get_database
 from ..dependencies.auth import get_current_user
 from ..dependencies.scope import is_org_owner, user_email, user_id
-from ..utils.dates import default_due_date, today_local
+from ..utils.dates import default_due_date, normalize_due_date, today_local
 
 logger = logging.getLogger("yesboss.daily_checkin")
 router = APIRouter()
 
 MAX_PRIORITIES = 10
+SOURCE = "daily_checkin"            # marks the tasks and goals the bot made, so owner alerts and digests can leave them alone
+LOCK_SECONDS = 60                   # how long one "add my tasks" request holds the day's claim
+AI_CALLS_PER_HOUR = 30              # per owner, for /react, /suggestions and /script (cost control, normal use never hits it)
+_ai_calls: dict[str, deque] = defaultdict(deque)
 MOODS = ("great", "good", "meh", "rough")
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -42,6 +49,8 @@ class Progress(BaseModel):
     open_answer: str | None = Field(None, max_length=1000)
     yesterday_result: Literal["all", "some", "none"] | None = None   # how yesterday's priorities went
     carried_over: list[str] | None = None                             # unfinished ones the owner moved to today
+    goal_check: Literal["changed", "other", "same"] | None = None     # "has your goal changed / are you working on something else?"
+    goal_check_note: str | None = Field(None, max_length=500)
 
 
 class React(BaseModel):
@@ -79,6 +88,17 @@ def _db():
     if db is None:
         raise HTTPException(status_code=500, detail="Database not configured")
     return db
+
+
+def _ai_budget(uid: str) -> None:
+    """Allow at most AI_CALLS_PER_HOUR AI-backed requests an hour for one owner; 429 after that."""
+    now = time.monotonic()
+    calls = _ai_calls[uid]
+    while calls and now - calls[0] > 3600:
+        calls.popleft()
+    if len(calls) >= AI_CALLS_PER_HOUR:
+        raise HTTPException(status_code=429, detail="Too many requests, please try again in a little while")
+    calls.append(now)
 
 
 async def _owner(db, organization_id: str, current_user) -> str:
@@ -181,6 +201,10 @@ async def today_state(organization_id: str = Query(...), current_user=Depends(ge
         "checkin": _public(doc),
         "prefs": prefs,
         "streak": _streak(db, organization_id, uid, today),
+        # this week's goal as the owner last said it (the Daily brief shows it)
+        "week_goal": next((d["weekly_goal"] for d in db.daily_checkins.find(
+            {"organization_id": organization_id, "user_id": uid, "weekly_goal": {"$nin": [None, ""]},
+             "date": {"$gte": (today - timedelta(days=today.weekday())).isoformat()}}).sort("date", -1).limit(1)), None),
     }
 
 
@@ -209,6 +233,10 @@ async def save_progress(body: Progress, current_user=Depends(get_current_user)):
         sets["yesterday_result"] = body.yesterday_result
     if body.carried_over is not None:
         sets["carried_over"] = _clean_list(body.carried_over, MAX_PRIORITIES, 200)
+    if body.goal_check is not None:
+        sets["goal_check"] = body.goal_check
+    if body.goal_check_note is not None:
+        sets["goal_check_note"] = re.sub(r"[ \t]+", " ", body.goal_check_note).strip()
     if body.engage is not None:
         days = [d for d in (body.days or []) if d in DAY_NAMES] if body.engage == "custom" else []
         if body.engage == "custom" and not days:
@@ -290,6 +318,7 @@ async def todays_script(organization_id: str = Query(...), current_user=Depends(
 
     db = _db()
     uid = await _owner(db, organization_id, current_user)
+    _ai_budget(uid)
     email = user_email(current_user)
     today = today_local()
     day = today.isoformat()
@@ -298,7 +327,11 @@ async def todays_script(organization_id: str = Query(...), current_user=Depends(
     if doc.get("script"):
         return {"script": doc["script"]}
     prefs = _prefs(db, uid, email)
-    ctx = talk.build_context(db, organization_id, uid, today, _streak(db, organization_id, uid, today), prefs["engage_set"])
+    from ..core import team_watch as tw
+
+    ctx = talk.build_context(db, organization_id, uid, today, _streak(db, organization_id, uid, today), prefs["engage_set"],
+                             digest=talk.company_digest(db, organization_id, email),
+                             goal_check=tw.ungoaled(db, organization_id), team_count=len(tw.underperformers(db, organization_id)))
     script = talk.rule_script(ctx)
     script = await talk.ai_script(ctx, script)
     # only the first request of the day saves; a second one at the same moment just reads it back
@@ -316,9 +349,129 @@ async def react(body: React, current_user=Depends(get_current_user)):
     from ..core import daily_checkin_talk as talk
 
     db = _db()
-    await _owner(db, body.organization_id, current_user)
+    uid = await _owner(db, body.organization_id, current_user)
+    _ai_budget(uid)
     line = await talk.ai_reaction(body.step, body.text)
     return {"line": line, "source": "ai" if line else "rules"}
+
+
+# ---------------------------------------------------------------- the team: who is falling behind
+class NotifyBody(BaseModel):
+    organization_id: str
+    employee_email: str
+    to: Literal["manager", "employee"] = "manager"
+
+
+class AssignManager(BaseModel):
+    organization_id: str
+    employee_email: str
+    manager_email: str
+
+
+def _owner_name(db, uid: str, email: str | None) -> str:
+    row = db.users.find_one({"uid": uid}) or {}
+    return row.get("full_name") or row.get("name") or row.get("display_name") or (email or "the owner").split("@")[0].title()
+
+
+def _members_list(db, org: str) -> list[dict]:
+    from ..core import team_watch as tw
+
+    return sorted(({"email": e, "name": tw._name(m, e)} for e, m in tw._members(db, org).items()), key=lambda m: m["name"].lower())
+
+
+@router.get("/team-watch")
+async def team_watch(organization_id: str = Query(...), current_user=Depends(get_current_user)):
+    """The 2 or 3 people most behind (numbers, likely causes, a suggested improvement plan). Built once a day and saved."""
+    from ..core import team_watch as tw
+
+    db = _db()
+    uid = await _owner(db, organization_id, current_user)
+    email = user_email(current_user)
+    day = today_local().isoformat()
+    _ensure_day(db, organization_id, uid, email, day)
+    cached = (_day_doc(db, organization_id, uid, day) or {}).get("team_watch")
+    if not cached:
+        _ai_budget(uid)
+        items = [tw.entry(p) for p in tw.underperformers(db, organization_id)]
+        source = await tw.ai_polish(items)
+        db.daily_checkins.update_one(
+            {"organization_id": organization_id, "user_id": uid, "date": day, "team_watch": {"$exists": False}},
+            {"$set": {"team_watch": {"people": items, "source": source, "built_at": datetime.utcnow()}}})
+        cached = (_day_doc(db, organization_id, uid, day) or {}).get("team_watch") or {"people": items, "source": source}
+    members = tw._members(db, organization_id)
+    people = []
+    for p in cached["people"]:
+        mgr = str((members.get(p["email"]) or {}).get("manager_email") or "").strip().lower()
+        fresh = mgr if mgr in members else None            # the manager may have been set after the list was built
+        people.append({**p, "manager_email": fresh, "manager_name": tw._name(members.get(fresh), fresh) if fresh else None})
+    return {"people": people, "members": _members_list(db, organization_id), "source": cached.get("source", "rules")}
+
+
+@router.post("/team-watch/notify")
+async def team_watch_notify(body: NotifyBody, current_user=Depends(get_current_user)):
+    """Send the flag about one person to their reporting manager (or, if the owner chooses, to the person directly).
+    Only a message: no task is created or changed. The text is built here from the saved numbers, never taken from the page."""
+    from ..core import team_watch as tw
+    from ..core.notification_service import create_and_deliver
+
+    db = _db()
+    uid = await _owner(db, body.organization_id, current_user)
+    org = body.organization_id
+    today = today_local()
+    day = today.isoformat()
+    who = body.employee_email.strip().lower()
+    doc = _day_doc(db, org, uid, day) or {}
+    item = next((p for p in (doc.get("team_watch") or {}).get("people", []) if p["email"] == who), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="That person is not on today's list")
+    members = tw._members(db, org)
+    mgr = str((members.get(who) or {}).get("manager_email") or "").strip().lower()
+    if body.to == "manager":
+        if mgr not in members:
+            raise HTTPException(status_code=409, detail="This person has no reporting manager yet")
+        recipient = mgr
+        item = {**item, "manager_name": tw._name(members.get(mgr), mgr)}
+    else:
+        recipient = who
+    # once per person and recipient a week: the same message must not go out twice
+    week_ago = (today - timedelta(days=7)).isoformat()
+    if db.daily_checkins.find_one({"organization_id": org, "user_id": uid, "date": {"$gte": week_ago},
+                                   "team_watch_sent": {"$elemMatch": {"employee": who, "to": body.to}}}):
+        return {"sent": False, "already": True, "to": recipient}
+    owner = _owner_name(db, uid, user_email(current_user))
+    title, text = (tw.manager_message if body.to == "manager" else tw.employee_message)(item, owner)
+    mark = {"employee": who, "to": body.to, "recipient": recipient, "at": datetime.utcnow()}
+    db.daily_checkins.update_one({"organization_id": org, "user_id": uid, "date": day}, {"$push": {"team_watch_sent": mark}})
+    try:
+        await create_and_deliver(user_id=recipient, org_id=org, type="performance_flag", title=title, message=text,
+                                 link="/dashboard/task", actor_id=uid, actor_name=owner, email=recipient)
+    except Exception:
+        db.daily_checkins.update_one({"organization_id": org, "user_id": uid, "date": day}, {"$pull": {"team_watch_sent": {"employee": who, "to": body.to}}})
+        raise
+    return {"sent": True, "already": False, "to": recipient}
+
+
+@router.post("/team-watch/assign-manager")
+async def team_watch_assign_manager(body: AssignManager, current_user=Depends(get_current_user)):
+    """The owner picks a reporting manager for someone who has none (the same field the org chart uses)."""
+    from ..core import team_watch as tw
+
+    db = _db()
+    await _owner(db, body.organization_id, current_user)
+    members = tw._members(db, body.organization_id)
+    emp, mgr = body.employee_email.strip().lower(), body.manager_email.strip().lower()
+    if emp not in members or mgr not in members:
+        raise HTTPException(status_code=404, detail="Both people must be on the org chart")
+    if emp == mgr:
+        raise HTTPException(status_code=422, detail="A person cannot report to themselves")
+    up, seen = mgr, set()                                  # the manager must not already report (even far down) to this person
+    while up and up not in seen:
+        if up == emp:
+            raise HTTPException(status_code=422, detail="That would make a reporting loop")
+        seen.add(up)
+        up = str((members.get(up) or {}).get("manager_email") or "").strip().lower()
+    db.org_chart_members.update_one({"_id": members[emp]["_id"]}, {"$set": {"manager_email": mgr, "updated_at": datetime.utcnow()}})
+    return {"assigned": True, "manager_name": tw._name(members[mgr], mgr)}
 
 
 # ---------------------------------------------------------------- suggestions (A, B, C)
@@ -347,7 +500,8 @@ def _parse_options(raw: str) -> list[str]:
 @router.post("/suggestions")
 async def suggestions(body: SuggestAsk, current_user=Depends(get_current_user)):
     db = _db()
-    await _owner(db, body.organization_id, current_user)
+    uid = await _owner(db, body.organization_id, current_user)
+    _ai_budget(uid)
     options: list[str] = []
     source = "fallback"
     try:
@@ -380,58 +534,109 @@ async def suggestions(body: SuggestAsk, current_user=Depends(get_current_user)):
 
 
 # ---------------------------------------------------------------- turn answers into real work
+def _claim(db, org: str, uid: str, day: str, lock: str, done: str) -> bool:
+    """Take today's claim on a one-time action (tasks or goal). False if it is already done or another request holds it
+    right now, so two clicks or two tabs cannot both run it. A claim that was never released (a crash) expires."""
+    now = datetime.utcnow()
+    res = db.daily_checkins.update_one(
+        {"organization_id": org, "user_id": uid, "date": day, done: {"$ne": True},
+         "$or": [{lock: {"$exists": False}}, {lock: None}, {lock: {"$lt": now - timedelta(seconds=LOCK_SECONDS)}}]},
+        {"$set": {lock: now}})
+    return res.matched_count == 1
+
+
+def _release(db, org: str, uid: str, day: str, lock: str, extra: dict | None = None) -> None:
+    update: dict = {"$unset": {lock: ""}}
+    if extra:
+        update["$set"] = extra
+    db.daily_checkins.update_one({"organization_id": org, "user_id": uid, "date": day}, update)
+
+
 @router.post("/add-tasks")
 async def add_tasks(body: OrgOnly, current_user=Depends(get_current_user)):
-    """Create today's priorities as tasks for the owner (once a day), through the normal task code."""
-    from .tasks import TaskCreate, create_task
+    """Create today's priorities as tasks for the owner, once a day.
+
+    They are the owner's own list, so they are Medium priority, marked as made by the check-in (owner alerts and the
+    digest leave them alone) and nobody is notified about them. Each task is recorded as it is made, so a retry after a
+    failure only makes the missing ones, and the claim stops a second click or tab from doubling them.
+    """
+    from ..core.identity import canonical_assignee_payload
 
     db = _db()
     uid = await _owner(db, body.organization_id, current_user)
-    today = today_local().isoformat()
-    doc = _day_doc(db, body.organization_id, uid, today) or {}
+    org = body.organization_id
+    day = today_local().isoformat()
+    doc = _day_doc(db, org, uid, day) or {}
     if doc.get("tasks_added"):
         return {"created": 0, "already": True}
     titles = _clean_list(doc.get("priorities"), MAX_PRIORITIES, 200)
     if not titles:
         raise HTTPException(status_code=400, detail="No priorities saved today")
-    owner_email = user_email(current_user)
-    ids = []
-    for title in titles:
-        res = await create_task(
-            TaskCreate(title=title, description="Added from my daily check-in", priority="high",
-                       assignee_email=owner_email, due_date=default_due_date(), organization_id=body.organization_id),
-            organization_id=body.organization_id, current_user=current_user)
-        ids.append(str(res["task"]["_id"]))
-    db.daily_checkins.update_one(
-        {"organization_id": body.organization_id, "user_id": uid, "date": today},
-        {"$set": {"tasks_added": True, "task_ids": ids, "updated_at": datetime.utcnow()}})
-    return {"created": len(ids), "already": False}
+    if not _claim(db, org, uid, day, "tasks_lock", "tasks_added"):
+        if (_day_doc(db, org, uid, day) or {}).get("tasks_added"):
+            return {"created": 0, "already": True}
+        raise HTTPException(status_code=409, detail="Your tasks are being added, please wait a moment")
+    created = 0
+    try:
+        have = set((_day_doc(db, org, uid, day) or {}).get("task_titles") or [])
+        owner_email = user_email(current_user)
+        canon = canonical_assignee_payload(db, org, assignee_email=owner_email)
+        for title in titles:
+            if title in have:
+                continue
+            now = datetime.utcnow()
+            res = db.tasks.insert_one({
+                "title": title, "description": "Added from my daily check-in", "priority": "medium", "status": "pending",
+                "goal_id": None, "assignee_id": canon["assignee_id"], "assignee_email": canon["assignee_email"],
+                "department": None, "due_date": normalize_due_date(default_due_date()), "dependencies": [], "reviewers": [],
+                "organization_id": org, "created_by": uid, "created_at": now, "updated_at": now,
+                "escalation_level": 0, "owner_escalated": False, "owner_escalated_at": None, "source": SOURCE,
+            })
+            db.daily_checkins.update_one(
+                {"organization_id": org, "user_id": uid, "date": day},
+                {"$push": {"task_ids": str(res.inserted_id), "task_titles": title}})
+            created += 1
+    except Exception:
+        _release(db, org, uid, day, "tasks_lock")        # what was made stays recorded; a retry makes the rest
+        raise
+    _release(db, org, uid, day, "tasks_lock", {"tasks_added": True, "updated_at": datetime.utcnow()})
+    return {"created": created, "already": False}
 
 
 @router.post("/save-goal")
 async def save_goal(body: OrgOnly, current_user=Depends(get_current_user)):
-    """Save today's weekly goal as a real goal that ends this Sunday (once a day)."""
+    """Save today's weekly goal as a real goal that ends this Sunday (once a day, guarded the same way as the tasks)."""
     from .goals import GoalCreate, create_goal
 
     db = _db()
     uid = await _owner(db, body.organization_id, current_user)
+    org = body.organization_id
     today = today_local()
-    doc = _day_doc(db, body.organization_id, uid, today.isoformat()) or {}
+    day = today.isoformat()
+    doc = _day_doc(db, org, uid, day) or {}
     if doc.get("goal_saved"):
         return {"saved": False, "already": True}
     title = (doc.get("weekly_goal") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="No weekly goal saved today")
-    sunday = today + timedelta(days=6 - today.weekday())
-    res = await create_goal(
-        GoalCreate(title=title, description="Weekly goal from my daily check-in", priority="medium",
-                   goal_type="short_term", duration="one_time", due_date=sunday.isoformat(),
-                   assignee_email=user_email(current_user), organization_id=body.organization_id),
-        current_user=current_user)
+    if not _claim(db, org, uid, day, "goal_lock", "goal_saved"):
+        if (_day_doc(db, org, uid, day) or {}).get("goal_saved"):
+            return {"saved": False, "already": True}
+        raise HTTPException(status_code=409, detail="Your goal is being saved, please wait a moment")
+    try:
+        sunday = today + timedelta(days=6 - today.weekday())
+        res = await create_goal(
+            GoalCreate(title=title, description="Weekly goal from my daily check-in", priority="medium",
+                       goal_type="short_term", duration="one_time", due_date=sunday.isoformat(),
+                       assignee_email=user_email(current_user), organization_id=org),
+            current_user=current_user)
+    except Exception:
+        _release(db, org, uid, day, "goal_lock")
+        raise
     goal_id = str((res.get("goal") or {}).get("_id") or "")
-    db.daily_checkins.update_one(
-        {"organization_id": body.organization_id, "user_id": uid, "date": today.isoformat()},
-        {"$set": {"goal_saved": True, "goal_id": goal_id, "updated_at": datetime.utcnow()}})
+    if goal_id and ObjectId.is_valid(goal_id):
+        db.goals.update_one({"_id": ObjectId(goal_id)}, {"$set": {"source": SOURCE}})
+    _release(db, org, uid, day, "goal_lock", {"goal_saved": True, "goal_id": goal_id, "updated_at": datetime.utcnow()})
     return {"saved": True, "already": False}
 
 

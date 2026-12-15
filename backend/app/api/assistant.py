@@ -2266,6 +2266,36 @@ def _memory_worth_using(text: str, session_context: dict[str, Any] | None) -> bo
     return not (session_context or {}).get("pending_booking")
 
 
+def _checkin_memory_ok(text: str, session_context: dict[str, Any] | None) -> bool:
+    """Whether to add the owner's daily check-in answers to this message's prompt. Same limits as the chat memory:
+    not for one-word answers, and never when the message ends up in a task or an invite that other people read."""
+    t = (text or "").strip()
+    if len(t) < 15:
+        return False
+    if DELEGATION_KEYWORDS.search(t) or _TASK_INTENT_RE.search(t) or _NO_MEMORY_RE.search(t):
+        return False
+    return not (session_context or {}).get("pending_booking")
+
+
+async def _owner_checkin_block(db, org_id, user_id, user_email, text, session_context) -> str:
+    """What the owner told their daily check-in bot lately, so the assistant remembers it. Owner only, and only their own."""
+    if db is None or not org_id or not user_id or not _checkin_memory_ok(text, session_context):
+        return ""
+    from types import SimpleNamespace
+
+    from ..core.daily_checkin_talk import owner_memory_block
+    from ..dependencies.scope import is_org_owner
+
+    try:
+        if not await is_org_owner(db, org_id, SimpleNamespace(id=user_id, uid=user_id, email=user_email)):
+            return ""
+        block = owner_memory_block(db, org_id, user_id)
+    except Exception as e:     # memory is a bonus: never break the chat
+        logger.warning("check-in memory skipped: %s", e)
+        return ""
+    return block + "\n\n" if block else ""
+
+
 async def _build_ask_prompt(
     *,
     text: str,
@@ -2433,6 +2463,9 @@ async def _build_ask_prompt(
             await _memory.arecall(user_id, org_id, text, k=4, exclude_sources={session_id} if session_id else None)
         )
 
+    checkin_block = "" if (journal_mode and not journal_with_data) else await _owner_checkin_block(
+        db, org_id, user_id, user_email, text, session_context)
+
     if journal_with_data:
         my_work = _gather_my_work(db, org_id, user_id, user_email)
         my_meetings = _gather_my_meetings(db, org_id, user_id, user_email)
@@ -2442,6 +2475,7 @@ async def _build_ask_prompt(
             f"{personal_block}{workload_block}{insights_block}\n"
             + (f"{my_work}\n\n" if my_work else "")
             + (f"{my_meetings}\n\n" if my_meetings else "")
+            + checkin_block
             + f"Recent chat:\n{history_block}\n\n"
             f"Current date: {datetime.now().strftime('%A, %Y-%m-%d %H:%M')}\n\n"
             f"The writer is asking their private journal assistant. Their words:\n\"{text}\"\n\n"
@@ -2463,6 +2497,7 @@ async def _build_ask_prompt(
         f"{ctx_block}"
         f"{insights_block}"
         f"{memory_block}\n"
+        f"{checkin_block}"
         f"Recent chat:\n{history_block}\n\n"
         f"Current date: {datetime.now().strftime('%A, %Y-%m-%d')}\n\n"
         f"User's message:\n\"{text}\"\n\n"

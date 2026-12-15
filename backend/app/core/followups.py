@@ -75,7 +75,7 @@ async def send_overdue_followups(db: Any, now: datetime | None = None) -> int:
 
     now = now or datetime.utcnow()
     by_person: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for task in db.tasks.find({"due_date": {"$gt": ""}, "status": {"$nin": list(DONE_STATUSES)}}):
+    for task in db.tasks.find({"due_date": {"$gt": ""}, "status": {"$nin": list(DONE_STATUSES)}, "source": {"$ne": "daily_checkin"}}):
         org_id = task.get("organization_id") or ""
         who = _assignee(task)
         if org_id and who and is_due_for_followup(task, now):

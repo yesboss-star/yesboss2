@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BookOpen, CalendarPlus, Check, ListChecks, Lightbulb, Loader2, Moon, Square, Sun, Volume2, X } from "lucide-react";
 import { daysUntil, firstAssignee, isFinished, needsAttention } from "@/components/TaskBoardCard";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import { useMyWork } from "@/hooks/useMyWork";
 import { useTaskStore, type Task } from "@/stores/taskStore";
+import { useOrganizationStore } from "@/stores/organizationStore";
+import { checkinApi } from "@/lib/checkin";
 import { cn } from "@/lib/utils";
 
 /** Where each button goes: Let's Talk opens that tool by itself (see the ?mode= link in CaptureChat). */
@@ -40,6 +42,16 @@ export default function DailyBrief({ onTool }: { onTool?: (mode: string) => void
   const [planning, setPlanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // the weekly goal the owner told the daily check-in bot, so the brief remembers it too
+  const orgId = useOrganizationStore((st) => st.organization?.id);
+  const [weekGoal, setWeekGoal] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isOwner || !orgId) return;
+    let off = false;
+    checkinApi.today(orgId).then((s) => { if (!off) setWeekGoal(s.week_goal); }).catch(() => {});
+    return () => { off = true; };
+  }, [isOwner, orgId]);
+
   const startOfDay = useMemo(() => {
     const d = new Date(now);
     d.setHours(0, 0, 0, 0);
@@ -58,6 +70,7 @@ export default function DailyBrief({ onTool }: { onTool?: (mode: string) => void
         waiting.length && `${plural(waiting.length, "task")} finished and waiting for your OK.`,
         late.length && `${plural(late.length, "task")} late or due today.`,
         unowned.length && `${plural(unowned.length, "open task")} with nobody on ${unowned.length === 1 ? "it" : "them"} yet.`,
+        weekGoal && `Your goal this week: ${weekGoal.length > 90 ? `${weekGoal.slice(0, 90).trimEnd()}…` : weekGoal}.`,
         topGoal && `Your top active goal is ${topGoal.title.length > 80 ? `${topGoal.title.slice(0, 80).trimEnd()}…` : topGoal.title}.`,
       ]
     : [

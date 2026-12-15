@@ -3,14 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type SugSource } from "@/lib/checkin";
+import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type SugSource, type TeamPerson, type TeamState } from "@/lib/checkin";
 
 /** The owner's daily 5-minute check-in: a short chat. Every answer is saved to the database as soon as it is given. */
 
 type Step =
   | "" | "greet" | "engage" | "days" | "mood" | "moodText" | "followup" | "carry" | "prios" | "goal"
-  | "sugAsk" | "sugWrite" | "sugPick" | "open" | "done" | "later";
-type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "sug" | "open";
+  | "sugAsk" | "sugWrite" | "sugPick" | "open" | "done" | "later"
+  | "goalCheck" | "goalCheckText"
+  | "team" | "teamList" | "teamPerson" | "teamSend" | "teamNoMgr" | "teamConfirm" | "teamPickMgr";
+type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "goalcheck" | "team" | "sug" | "open";
 interface Msg { id: number; from: "bot" | "me"; text: string }
 
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -73,6 +75,13 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const [streak, setStreak] = useState(state.streak);
   const [tasksState, setTasksState] = useState<"idle" | "busy" | "done" | "error">(state.checkin?.tasks_added ? "done" : "idle");
   const [goalState, setGoalState] = useState<"idle" | "busy" | "done" | "error">(state.checkin?.goal_saved ? "done" : "idle");
+  // the team view (who is falling behind)
+  const [team, setTeam] = useState<TeamState | null>(null);
+  const [who, setWho] = useState("");
+  const [sendTo, setSendTo] = useState<"manager" | "employee">("manager");
+  const [sentTo, setSentTo] = useState<Record<string, string>>({});
+  const [teamBusy, setTeamBusy] = useState(false);
+  const teamDone = useRef(false);
 
   // everything answered today; the ref is always current inside timers
   const ans = useRef<CheckIn>({ ...(state.checkin || {}) });
@@ -127,10 +136,12 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     if (sc?.skip_phases.includes(p)) return true;
     if (p === "prios") return !!a.priorities?.length;
     if (p === "goal") return !!a.weekly_goal;
+    if (p === "goalcheck") return !sc?.goal_check || !!a.goal_check;
+    if (p === "team") return !sc?.team?.count || teamDone.current;
     if (p === "sug") return !!a.suggestion;
     return !!a.open_answer;
   };
-  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "sug", "open"];
+  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "goalcheck", "team", "sug", "open"];
   /** The question for a phase: today's personal wording if the backend sent it, else the built-in line. */
   const copy = (p: Phase): { lines: string[]; step: Step } => {
     const sc = scriptRef.current;
@@ -140,6 +151,11 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
       case "followup": return { lines: sc?.followup ? [sc.followup.intro, sc.followup.ask] : [], step: "followup" };
       case "prios": return { lines: [sc?.q.prios || "Now the big one: what are your top 5 to 10 priorities right now? 🎯"], step: "prios" };
       case "goal": return { lines: [sc?.q.goal || "Now your weekly goal. Just a line, or even half a line, is fine ✍️"], step: "goal" };
+      case "goalcheck": return { lines: sc?.goal_check ? [sc.goal_check.intro, sc.goal_check.ask] : [], step: "goalCheck" };
+      case "team": {
+        const n = sc?.team?.count || 0;
+        return { lines: [`${n === 1 ? "One person looks" : `${n} people look`} like they are falling behind 👀 Want a quick look, with likely reasons and a plan?`], step: "team" };
+      }
       case "sug": return { lines: [sc?.q.sug || "Any suggestions for me? Things I should do more of, or differently?"], step: "sugAsk" };
       default: return { lines: ["One last one before you go…", sc?.q.open || OPEN_Q], step: "open" };
     }
@@ -276,6 +292,95 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   };
   const skipGoal = () => { me("Skip"); goNext("goal", [line("skip", "All good 👍")]); };
 
+  // has the owner's goal changed? (asked when new tasks belong to no goal)
+  const goalCheckPick = (v: "changed" | "other" | "same", label: string) => {
+    me(label);
+    remember({ goal_check: v });
+    void persist({ goal_check: v });
+    if (v === "same") goNext("goalcheck", ["Good, thanks for confirming 👍"]);
+    else say(["Thanks for telling me 🙏 Want to add a line about it? (optional)"], "goalCheckText");
+  };
+  const goalCheckSend = () => {
+    const t = tidy(draft);
+    if (!t) return;
+    me(t);
+    remember({ goal_check_note: t });
+    void persist({ goal_check_note: t });
+    goNext("goalcheck", ["Noted 📝 I'll keep that in mind."]);
+  };
+  const goalCheckSkip = () => { me("Skip"); goNext("goalcheck", ["All good 👍"]); };
+
+  // the team: who is falling behind, why, and what to do (suggestions only; nothing is created or changed)
+  const bullets = (xs: string[]) => xs.map((x) => `• ${x}`).join("\n");
+  const teamSkip = () => { me("Skip"); teamDone.current = true; goNext("team", ["Okay, maybe later 👍"]); };
+  const teamShow = async () => {
+    me("Show me 👀");
+    setTyping(true);
+    setStep("");
+    let t: TeamState | null = null;
+    try { t = await checkinApi.team(orgId); } catch { /* said below */ }
+    setTeam(t);
+    if (!t) { teamDone.current = true; goNext("team", ["I couldn't load the team just now 🙏 We'll try again tomorrow."]); return; }
+    if (!t.people.length) { teamDone.current = true; goNext("team", ["Good news: nobody is falling behind right now 🎉"]); return; }
+    say(["Here are the people who need a look, the most behind first 👇", "Tap one to see why."], "teamList");
+  };
+  const teamFinish = () => { me("Done with the team"); teamDone.current = true; goNext("team", ["Okay 👍 I haven't changed anything."]); };
+  const teamOpen = (p: TeamPerson) => {
+    me(p.name);
+    setWho(p.email);
+    say([`${p.name}${p.department ? ` (${p.department})` : ""}: ${p.done} of ${p.assigned} tasks done, ${p.overdue} overdue${p.blocked ? `, ${p.blocked} blocked` : ""} in the last 30 days.`], "teamPerson");
+  };
+  const askManager = (p: TeamPerson, lines: string[]) => {
+    if (p.manager_name) say([...lines, `Should I send this to ${p.manager_name}, ${p.name}'s reporting manager? 👤`], "teamSend");
+    else say([...lines, `${p.name} has no reporting manager set yet. What do you want to do?`], "teamNoMgr");
+  };
+  const teamRca = (p: TeamPerson) => {
+    me("🔍 Why? (RCA)");
+    askManager(p, [`Likely causes:\n${bullets(p.rca)}`, `Other ideas, besides a plan:\n${bullets(p.ideas)}`]);
+  };
+  const teamPip = (p: TeamPerson, back: Step) => {
+    me("📋 PIP plan");
+    say([`Suggested plan (PIP)\nGoal: ${p.pip.goal}\n${p.pip.steps.map((x, i) => `${i + 1}. ${x}`).join("\n")}`], back);
+  };
+  const teamAsk = (p: TeamPerson, to: "manager" | "employee") => {
+    me(to === "manager" ? `Yes, send to ${p.manager_name}` : `Message ${p.name} directly`);
+    setSendTo(to);
+    say([to === "manager"
+      ? `Are you sure? I'll send ${p.manager_name} ${p.name}'s numbers, the likely causes and the suggested plan. No task is created or changed.`
+      : `Are you sure? I'll send ${p.name} a friendly heads-up with the numbers and next steps. No task is created or changed.`], "teamConfirm");
+  };
+  const teamBack = (text: string, reply: string) => { me(text); say([reply], "teamList"); };
+  const teamSendNow = async (p: TeamPerson) => {
+    me("Yes, send it");
+    setTeamBusy(true);
+    setStep("");
+    const target = sendTo === "manager" ? p.manager_name || "the manager" : p.name;
+    try {
+      const r = await checkinApi.teamNotify(orgId, p.email, sendTo);
+      setSentTo((s) => ({ ...s, [p.email]: target }));
+      say([r.already ? `You already sent this one this week 👍` : `Sent ✅ ${target} has it. No task was created.`, "Anyone else you want to look at?"], "teamList");
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("(409)")) {
+        setTeam((t) => t && { ...t, people: t.people.map((x) => (x.email === p.email ? { ...x, manager_email: null, manager_name: null } : x)) });
+        say([`${p.name} has no reporting manager, so I couldn't send it.`], "teamNoMgr");
+      } else say(["I couldn't send that just now 🙏 Try again?"], "teamConfirm");
+    }
+    setTeamBusy(false);
+  };
+  const teamAssign = async (p: TeamPerson, m: { email: string; name: string }) => {
+    me(m.name);
+    setTeamBusy(true);
+    setStep("");
+    try {
+      await checkinApi.teamAssignManager(orgId, p.email, m.email);
+      setTeam((t) => t && { ...t, people: t.people.map((x) => (x.email === p.email ? { ...x, manager_email: m.email, manager_name: m.name } : x)) });
+      say([`Done ✅ ${m.name} is now ${p.name}'s reporting manager.`, `Send this to ${m.name} now?`], "teamSend");
+    } catch {
+      say(["I couldn't set that manager 🙏 Pick again?"], "teamPickMgr");
+    }
+    setTeamBusy(false);
+  };
+
   const sugYes = () => { me("Yes, I have some 💡"); say(["Ooh, go on 👂", "Type your idea, or hit Generate and I will suggest a few ✨"], "sugWrite"); };
   const sugNo = () => { me("Nope, all good 👍"); goNext("sug", ["All good! We'll discuss it next time 🙂"]); };
   const saveSuggestion = async (text: string, source: SugSource, shown: string, ai: boolean) => {
@@ -336,6 +441,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   };
 
   // ------------------------------------------------------------------ view
+  const person = team?.people.find((x) => x.email === who) ?? null;
   const a = answers;
   const draftEmpty = tidy(draft) === "";
   const prioMin = script?.prio_min ?? 5;
@@ -524,6 +630,90 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
                 <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={sendGoal}>Send</button>
               </div>
             </>
+          )}
+
+          {step === "goalCheck" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => goalCheckPick("changed", "My goal changed 🔄")}>My goal changed 🔄</button>
+              <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} onClick={() => goalCheckPick("other", "Working on something else 🧩")}>Something else 🧩</button>
+              <button type="button" className={chip} onClick={() => goalCheckPick("same", "No, same as before 👍")}>No, same as before 👍</button>
+            </div>
+          )}
+
+          {step === "goalCheckText" && (
+            <>
+              <textarea className={field} rows={2} maxLength={500} placeholder="What changed, or what are you on? (optional)" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="What changed" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={goalCheckSkip}>Skip</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={goalCheckSend}>Send</button>
+              </div>
+            </>
+          )}
+
+          {step === "team" && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={teamShow}>Show me 👀</button>
+              <button type="button" className={chip} onClick={teamSkip}>Skip</button>
+            </div>
+          )}
+
+          {step === "teamList" && team && (
+            <>
+              <div className="flex flex-col gap-1.5">
+                {team.people.map((p) => (
+                  <button key={p.email} type="button" onClick={() => teamOpen(p)} className={cn(chip, "!justify-start !gap-2.5 !rounded-2xl !px-3 text-left")}>
+                    <span className="grid h-7 w-7 flex-none place-items-center rounded-full border-2 border-outline bg-[#FF9FD2] text-[13px] font-extrabold text-[#111]">{p.name.slice(0, 1).toUpperCase()}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{p.name}{sentTo[p.email] ? " ✓" : ""}</span>
+                      <span className="block text-xs font-semibold text-text-muted">{p.done}/{p.assigned} done · {p.overdue} overdue{sentTo[p.email] ? ` · sent to ${sentTo[p.email]}` : ""}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex justify-end"><button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} onClick={teamFinish}>Done with the team</button></div>
+            </>
+          )}
+
+          {step === "teamPerson" && team && person && (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => teamRca(person)}>🔍 Why? (RCA)</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} onClick={() => teamPip(person, "teamPerson")}>📋 PIP plan</button>
+                <button type="button" className={chip} onClick={() => teamBack("Back to the list", "Sure 👇")}>Back</button>
+              </div>
+          )}
+
+          {step === "teamSend" && team && person?.manager_name && (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} onClick={() => teamAsk(person, "manager")}>Yes, send to {person.manager_name}</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} onClick={() => teamPip(person, "teamSend")}>📋 PIP plan</button>
+                <button type="button" className={chip} onClick={() => teamBack("Not now", "Okay, I won't send anything 👍")}>Not now</button>
+              </div>
+          )}
+
+          {step === "teamNoMgr" && team && person && (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => teamAsk(person, "employee")}>Message {person.name.split(" ")[0]} directly</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#7CC8FF]")} onClick={() => { me("Assign a manager"); say([`Who should ${person.name} report to?`], "teamPickMgr"); }}>Assign a manager</button>
+                <button type="button" className={chip} onClick={() => teamBack("Skip", "Okay, nothing sent 👍")}>Skip</button>
+              </div>
+          )}
+
+          {step === "teamPickMgr" && team && person && (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {team.members.filter((m) => m.email !== person.email).map((m) => (
+                    <button key={m.email} type="button" disabled={teamBusy} className={cn(chip, smallChip)} onClick={() => teamAssign(person, m)}>{m.name}</button>
+                  ))}
+                </div>
+                <div className="flex justify-end"><button type="button" className={chip} onClick={() => teamBack("Cancel", "No problem 👍")}>Cancel</button></div>
+              </>
+          )}
+
+          {step === "teamConfirm" && team && person && (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={teamBusy} onClick={() => teamSendNow(person)}>Yes, send it</button>
+                <button type="button" className={chip} onClick={() => teamBack("Cancel", "Cancelled, nothing was sent 👍")}>Cancel</button>
+              </div>
           )}
 
           {step === "sugAsk" && (

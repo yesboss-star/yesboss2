@@ -161,6 +161,7 @@ def test_priorities_become_real_tasks_once(world):
     tasks = list(world.db.tasks.find({"organization_id": world.org}))
     assert {t["title"] for t in tasks} == {"Call the bank", "Review the budget"}
     assert all(OWNER[1] in t["assignee_email"] and t["due_date"] for t in tasks)
+    assert all(t["priority"] == "medium" and t["source"] == "daily_checkin" for t in tasks)
     assert world.db.daily_checkins.find_one({})["tasks_added"] is True
     assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json() == {"created": 0, "already": True}
     assert world.db.tasks.count_documents({}) == 2
@@ -357,3 +358,390 @@ def test_how_yesterday_went_and_what_was_carried_over_are_saved(world):
     row = world.db.daily_checkins.find_one({"date": day(0)})
     assert row["yesterday_result"] == "some" and row["carried_over"] == ["Review the budget"]
     assert world.save(yesterday_result="bogus").status_code == 422
+
+
+# ================================================================ the colleague's review: alerts, duplicates, digest, limits
+import asyncio  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+import app.api.daily_checkin as dc  # noqa: E402
+import app.core.daily_checkin_talk as talk  # noqa: E402
+
+
+def five(world):
+    world.save(priorities=[f"Task {i}" for i in range(1, 6)])
+
+
+def test_bot_tasks_are_medium_marked_and_notify_nobody(world):
+    five(world)
+    assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json()["created"] == 5
+    tasks = list(world.db.tasks.find({}))
+    assert {t["priority"] for t in tasks} == {"medium"} and {t["source"] for t in tasks} == {"daily_checkin"}
+    assert world.db.notifications.count_documents({}) == 0          # no "assigned to you" about your own list
+
+
+def test_the_owner_is_not_alerted_about_the_bots_tasks(world):
+    import app.core.scheduler as sch
+    late = (datetime.utcnow() - timedelta(days=3)).replace(microsecond=0).isoformat()
+    mine = {"_id": "a", "title": "Mine", "priority": "high", "due_date": late, "organization_id": world.org, "source": "daily_checkin"}
+    other = {"_id": "b", "title": "Someone's", "priority": "high", "due_date": late, "organization_id": world.org}
+    assert asyncio.run(sch.interrupt_owner(world.db, mine, "x", "y", datetime.utcnow())) is False
+    assert asyncio.run(sch.interrupt_owner(world.db, other, "x", "y", datetime.utcnow())) is True
+    from app.core.owner_alerts import open_items_of
+    world.db.tasks.insert_many([{k: v for k, v in {**mine, "status": "pending"}.items() if k != "_id"},
+                                {k: v for k, v in {**other, "status": "pending"}.items() if k != "_id"}])
+    assert [t["title"] for t in open_items_of(world.db, world.org)] == ["Someone's"]      # digest leaves it out too
+
+
+def test_a_retry_after_a_failure_only_makes_the_missing_tasks(world, monkeypatch):
+    five(world)
+    real, calls = dc.normalize_due_date, {"n": 0}
+
+    def flaky(value):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("database hiccup")
+        return real(value)
+
+    monkeypatch.setattr(dc, "normalize_due_date", flaky)
+    quiet = TestClient(app, raise_server_exceptions=False)
+    assert quiet.post(f"{API}/add-tasks", json={"organization_id": world.org}).status_code == 500
+    assert world.db.tasks.count_documents({}) == 2                                    # two made before the failure
+    row = world.db.daily_checkins.find_one({})
+    assert row["tasks_added"] is False and "tasks_lock" not in row and row["task_titles"] == ["Task 1", "Task 2"]
+    monkeypatch.setattr(dc, "normalize_due_date", real)
+    assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json()["created"] == 3
+    assert sorted(t["title"] for t in world.db.tasks.find({})) == [f"Task {i}" for i in range(1, 6)]    # no duplicates
+    assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json()["already"] is True
+
+
+def test_a_second_click_at_the_same_time_cannot_double_the_tasks(world):
+    five(world)
+    world.db.daily_checkins.update_one({}, {"$set": {"tasks_lock": datetime.utcnow()}})           # another request is mid-way
+    assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).status_code == 409
+    assert world.db.tasks.count_documents({}) == 0
+    world.db.daily_checkins.update_one({}, {"$set": {"tasks_lock": datetime.utcnow() - timedelta(minutes=5)}})   # a crashed claim expires
+    assert world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json()["created"] == 5
+
+
+def test_the_goal_has_the_same_protection(world, monkeypatch):
+    world.save(weekly_goal="Land 3 clients")
+    world.db.daily_checkins.update_one({}, {"$set": {"goal_lock": datetime.utcnow()}})
+    assert world.c.post(f"{API}/save-goal", json={"organization_id": world.org}).status_code == 409
+    world.db.daily_checkins.update_one({}, {"$unset": {"goal_lock": ""}})
+
+    import app.api.goals as goals_api
+
+    async def boom(*a, **k):
+        raise RuntimeError("down")
+
+    real = goals_api.create_goal
+    monkeypatch.setattr(goals_api, "create_goal", boom)
+    assert TestClient(app, raise_server_exceptions=False).post(f"{API}/save-goal", json={"organization_id": world.org}).status_code == 500
+    assert "goal_lock" not in world.db.daily_checkins.find_one({})                      # released, so a retry works
+    monkeypatch.setattr(goals_api, "create_goal", real)
+    assert world.c.post(f"{API}/save-goal", json={"organization_id": world.org}).json()["saved"] is True
+    assert world.db.goals.find_one({})["source"] == "daily_checkin" and world.db.goals.count_documents({}) == 1
+
+
+def test_the_bot_opens_with_what_the_morning_digest_knows(world):
+    late = (datetime.utcnow() - timedelta(days=2)).replace(microsecond=0).isoformat()
+    world.db.tasks.insert_many([
+        {"title": "A", "priority": "medium", "due_date": late, "status": "pending", "organization_id": world.org, "assignee_email": [EMP[1]]},
+        {"title": "B", "priority": "medium", "due_date": late, "status": "pending", "organization_id": world.org, "assignee_email": [EMP[1]]},
+        {"title": "C", "priority": "medium", "status": "blocked", "organization_id": world.org, "assignee_email": [EMP[1]]},
+        {"title": "bot", "priority": "medium", "due_date": late, "status": "pending", "organization_id": world.org, "source": "daily_checkin"},
+    ])
+    world.db.goals.insert_one({"title": "G", "status": "active", "due_date": late, "organization_id": world.org, "priority": "high"})
+    past(world, 1, mood="good")                                                          # not a first-time owner
+    s = script(world)
+    assert s["digest"] == "Heads up on the company: 2 tasks overdue, 1 blocked, 1 goal running late 👀"
+    assert s["digest"] in s["hello"]
+
+
+def test_the_digest_line_survives_the_ai_rewrite(world, monkeypatch):
+    world.db.tasks.insert_one({"title": "A", "priority": "medium", "due_date": "2020-01-01T00:00:00", "status": "pending", "organization_id": world.org})
+    past(world, 1, mood="good")
+
+    async def fake(prompt, **k):
+        return '{"hello": ["Morning boss", "Let us go"]}'
+
+    monkeypatch.setattr(ca, "llm_available", lambda: True)
+    monkeypatch.setattr(ai_client, "get_ai_response", fake)
+    s = script(world)
+    assert s["hello"][:2] == ["Morning boss", "Let us go"] and "1 task overdue" in s["hello"][-1]
+
+
+def test_ai_requests_are_limited_per_owner_per_hour(world, monkeypatch):
+    monkeypatch.setattr(dc, "AI_CALLS_PER_HOUR", 3)
+    dc._ai_calls.clear()
+    body = {"organization_id": world.org, "step": "goal", "text": "x"}
+    assert [world.c.post(f"{API}/react", json=body).status_code for _ in range(4)] == [200, 200, 200, 429]
+    assert world.c.post(f"{API}/suggestions", json={"organization_id": world.org}).status_code == 429     # the budget is shared
+    dc._ai_calls.clear()
+    assert world.c.post(f"{API}/react", json=body).status_code == 200
+
+
+def test_today_carries_this_weeks_goal(world):
+    assert world.today()["week_goal"] is None
+    world.save(weekly_goal="Land 3 clients")
+    assert world.today()["week_goal"] == "Land 3 clients"
+
+
+# ---------------------------------------------------------------- the AI remembers the owner's answers
+def test_the_memory_note_holds_the_owners_own_answers(world):
+    past(world, 1, mood="rough", mood_note="Lost a client", priorities=["Call Acme", "Hire"], weekly_goal="Win back Acme",
+         suggestion="Nudge me on approvals", open_question="What is one thing you keep putting off? 🫣", open_answer="Pricing")
+    past(world, 2, mood="good", priorities=["Call Acme"])
+    note = talk.owner_memory_block(world.db, world.org, OWNER[0])
+    for part in ("rough", "Lost a client", "Win back Acme", "Call Acme (on 2 days)", "Nudge me on approvals", "-> Pricing"):
+        assert part in note
+    assert talk.owner_memory_block(world.db, world.org, "somebody-else") == ""        # only their own
+
+
+def test_the_assistant_gets_the_note_for_the_owner_only(world):
+    import app.api.assistant as assistant
+    past(world, 1, mood="rough", weekly_goal="Win back Acme")
+    ask = "How should I plan the week ahead given everything?"
+
+    def get(uid, email, text=ask, ctx=None):
+        return asyncio.run(assistant._owner_checkin_block(world.db, world.org, uid, email, text, ctx))
+
+    assert "Win back Acme" in get(*OWNER)
+    assert get(*EMP) == ""                                                             # an employee never gets the owner's note
+    assert get(OWNER[0], OWNER[1], text="yes") == ""                                   # one-word answers need no memory
+    assert get(OWNER[0], OWNER[1], text="Please assign this task to Emma for Friday and remind her") == ""   # reaches other people
+    assert get(OWNER[0], OWNER[1], ctx={"pending_booking": True}) == ""
+    assert get(None, None) == ""
+
+
+# ================================================================ team view and "has your goal changed?"
+import app.core.team_watch as tw  # noqa: E402
+
+NEWBIE = "new@test.local"
+
+
+def task(world, who, status="pending", due_days=None, age=5, **extra):
+    """A task for `who`; due_days is how many days ago it was due (negative: due in the future)."""
+    now = datetime.utcnow()
+    doc = {"title": extra.pop("title", f"T{world.db.tasks.count_documents({})}"), "status": status, "organization_id": world.org,
+           "assignee_email": [who], "created_at": now - timedelta(days=age), "updated_at": now - timedelta(days=extra.pop("idle", 1)),
+           "priority": "medium", **extra}
+    if due_days is not None:
+        doc["due_date"] = (now - timedelta(days=due_days)).replace(microsecond=0).isoformat()
+    world.db.tasks.insert_one(doc)
+
+
+def named(world):
+    """Give the org chart people real names (the shared fixture leaves them empty)."""
+    world.db.org_chart_members.update_one({"email": EMP[1]}, {"$set": {"full_name": "Emma Employee"}})
+    world.db.org_chart_members.update_one({"email": MGR_EMAIL}, {"$set": {"full_name": "Mark Manager"}})
+
+
+def behind(world, who=EMP[1]):
+    """5 tasks: 1 done, 3 overdue (oldest 9 days), 1 blocked."""
+    task(world, who, "completed", due_days=2)
+    for d in (9, 5, 3):
+        task(world, who, due_days=d)
+    task(world, who, "blocked", due_days=-3)
+
+
+def team(world):
+    return world.c.get(f"{API}/team-watch", params={"organization_id": world.org}).json()
+
+
+def test_only_people_really_behind_are_listed_worst_first(world):
+    behind(world)                                                      # emp: 1 of 5 done, 3 overdue
+    for _ in range(4):
+        task(world, MGR_EMAIL, "completed", due_days=2)                # a manager doing fine
+    for d in (1, 2):
+        task(world, NEWBIE, due_days=d)                                # too few tasks to judge
+    task(world, OWNER[1], due_days=5)                                  # the owner is never listed
+    world.db.org_chart_members.insert_one({"organization_id": world.org, "email": NEWBIE, "full_name": "Nia New"})
+    people = tw.underperformers(world.db, world.org)
+    assert [p["email"] for p in people] == [EMP[1]]
+    p = people[0]
+    assert (p["assigned"], p["done"], p["overdue"], p["blocked"], p["oldest_overdue_days"]) == (5, 1, 3, 1, 9)
+
+
+def test_the_bots_own_tasks_never_count_against_anyone(world):
+    for d in (2, 3, 4, 5):
+        task(world, EMP[1], due_days=d, source="daily_checkin")
+    assert tw.underperformers(world.db, world.org) == []
+
+
+def test_the_list_has_reasons_a_plan_and_the_manager(world):
+    named(world)
+    behind(world)
+    r = team(world)
+    p = r["people"][0]
+    assert p["email"] == EMP[1] and p["manager_email"] == MGR_EMAIL and p["manager_name"] == "Mark Manager"
+    assert any("3 tasks overdue, the oldest 9 days late" in x for x in p["rca"]) and any("1 task blocked" in x for x in p["rca"])
+    assert p["pip"]["goal"].startswith("Finish at least 70%") and len(p["pip"]["steps"]) == 5 and p["ideas"]
+    assert {"email": MGR_EMAIL, "name": "Mark Manager"} in r["members"] and r["source"] == "rules"
+    assert world.db.daily_checkins.find_one({})["team_watch"]["people"][0]["email"] == EMP[1]     # saved for the day
+
+
+def test_the_ai_can_reword_the_reasons_from_the_same_numbers(world, monkeypatch):
+    behind(world)
+
+    async def fake(prompt, **k):
+        assert '"overdue": 3' in prompt
+        return '{"emp@test.local": {"rca": ["Work is piling up late", "A blocker is holding one task"], "ideas": ["Pair with a teammate"]}}'
+
+    monkeypatch.setattr(ca, "llm_available", lambda: True)
+    monkeypatch.setattr(ai_client, "get_ai_response", fake)
+    r = team(world)
+    assert r["source"] == "ai" and r["people"][0]["rca"] == ["Work is piling up late", "A blocker is holding one task"]
+    assert r["people"][0]["pip"]["steps"]                      # the plan still comes from the rules
+
+
+def notify(world, to="manager", who=EMP[1]):
+    return world.c.post(f"{API}/team-watch/notify", json={"organization_id": world.org, "employee_email": who, "to": to})
+
+
+def test_the_manager_gets_the_flag_and_no_task_is_touched(world):
+    behind(world)
+    team(world)
+    before = [dict(t) for t in world.db.tasks.find({})]
+    r = notify(world)
+    assert r.json() == {"sent": True, "already": False, "to": MGR_EMAIL}
+    n = world.db.notifications.find_one({"type": "performance_flag"})
+    assert n["user_id"] == "mgr-uid" and "may need a performance improvement plan" in n["title"]
+    for part in ("1 of 5 tasks finished", "3 overdue", "Likely causes", "Suggested plan (PIP)", "not a decision"):
+        assert part in n["message"]
+    assert [dict(t) for t in world.db.tasks.find({})] == before                     # nothing created, nothing changed
+    assert world.db.notifications.count_documents({}) == 1
+
+
+def test_the_same_flag_is_not_sent_twice(world):
+    behind(world)
+    team(world)
+    assert notify(world).json()["sent"] is True
+    assert notify(world).json() == {"sent": False, "already": True, "to": MGR_EMAIL}
+    assert world.db.notifications.count_documents({"type": "performance_flag"}) == 1
+    assert notify(world, to="employee").json()["sent"] is True                      # a different recipient is a different message
+
+
+def test_sending_needs_the_person_on_todays_list_and_the_owner(world):
+    assert notify(world).status_code == 404                                        # nothing listed yet
+    behind(world)
+    team(world)
+    assert notify(world, who="mgr@test.local").status_code == 404
+    world.login(EMP)
+    assert notify(world).status_code == 403
+    assert world.c.get(f"{API}/team-watch", params={"organization_id": world.org}).status_code == 403
+
+
+def test_no_manager_means_choose_message_them_assign_or_skip(world):
+    named(world)
+    behind(world)
+    world.db.org_chart_members.update_one({"email": EMP[1]}, {"$set": {"manager_email": None}})
+    p = team(world)["people"][0]
+    assert p["manager_email"] is None and p["manager_name"] is None
+    assert notify(world).status_code == 409                                         # the bot must offer the other choices
+    # choice 1: message the person directly, in a friendly voice
+    assert notify(world, to="employee").json()["to"] == EMP[1]
+    msg = world.db.notifications.find_one({"user_id": "emp-uid"})["message"]
+    assert "We want to help" in msg and "performance improvement plan" not in msg.lower()
+    # choice 2: assign a manager, then send to them
+    r = world.c.post(f"{API}/team-watch/assign-manager", json={"organization_id": world.org, "employee_email": EMP[1], "manager_email": MGR_EMAIL})
+    assert r.json() == {"assigned": True, "manager_name": "Mark Manager"}
+    assert world.db.org_chart_members.find_one({"email": EMP[1]})["manager_email"] == MGR_EMAIL
+    assert team(world)["people"][0]["manager_email"] == MGR_EMAIL
+    assert notify(world).json()["sent"] is True
+
+
+def test_assigning_a_manager_is_checked(world):
+    body = lambda e, m: {"organization_id": world.org, "employee_email": e, "manager_email": m}  # noqa: E731
+    url = f"{API}/team-watch/assign-manager"
+    assert world.c.post(url, json=body(EMP[1], EMP[1])).status_code == 422                       # not themselves
+    assert world.c.post(url, json=body(EMP[1], "ghost@test.local")).status_code == 404           # must be on the org chart
+    # emp reports to mgr, so mgr cannot be made to report to emp
+    assert world.c.post(url, json=body(MGR_EMAIL, EMP[1])).status_code == 422
+    world.login(EMP)
+    assert world.c.post(url, json=body(EMP[1], MGR_EMAIL)).status_code == 403
+
+
+MGR_EMAIL = "mgr@test.local"
+
+
+def test_new_tasks_with_no_goal_are_found(world):
+    named(world)
+    task(world, EMP[1], age=1, title="Random thing")
+    task(world, MGR_EMAIL, age=2, title="Another")
+    task(world, EMP[1], age=1, title="Has a goal", goal_id="g1")
+    task(world, EMP[1], age=20, title="Old one")                  # not new any more
+    task(world, EMP[1], "completed", age=1, title="Done")
+    task(world, EMP[1], age=1, title="Bot", source="daily_checkin")
+    g = tw.ungoaled(world.db, world.org)
+    assert g["count"] == 2 and [i["title"] for i in g["items"]] == ["Random thing", "Another"]
+    assert g["items"][0]["who"] == "Emma Employee"
+    assert "2 new tasks have no goal: Random thing (Emma Employee), Another (Mark Manager)." == tw.goal_check_line(g)
+
+
+def test_the_script_asks_about_goal_changes_and_the_team(world):
+    assert script(world)["goal_check"] is None and script(world)["team"] == {"count": 0}
+    world.db.daily_checkins.delete_many({})
+    task(world, EMP[1], age=1, title="Random thing")
+    behind(world)
+    s = script(world)
+    assert s["goal_check"]["count"] == 5 and s["goal_check"]["ask"] == "Has your goal changed, or are you working on something else?"
+    assert s["team"] == {"count": 1}
+
+
+def test_the_goal_check_answer_is_saved_and_remembered(world):
+    assert world.save(goal_check="other", goal_check_note="  Helping   a client with a launch ").status_code == 200
+    row = world.db.daily_checkins.find_one({})
+    assert row["goal_check"] == "other" and row["goal_check_note"] == "Helping a client with a launch"
+    assert world.save(goal_check="bogus").status_code == 422
+    assert "Helping a client with a launch" in talk.owner_memory_block(world.db, world.org, OWNER[0])
+
+
+def test_review_and_archived_tasks_are_not_held_against_anyone(world):
+    named(world)
+    task(world, EMP[1], "pending_review", due_days=4)                 # finished, waiting for a reviewer: not their delay
+    task(world, EMP[1], "completed", due_days=2)
+    task(world, EMP[1], "archived", due_days=9)                       # dropped work
+    for d in (6, 3):
+        task(world, EMP[1], due_days=d)
+    p = next(x for x in tw.people(world.db, world.org) if x["email"] == EMP[1])
+    assert (p["assigned"], p["done"], p["overdue"]) == (4, 2, 2)      # the archived one is not counted at all
+    assert tw.ungoaled(world.db, world.org)["count"] == 2             # archived and in-review tasks need no goal question
+
+
+def test_messy_real_world_data_does_not_break_the_team_view(world):
+    """Odd dates, odd statuses, shared tasks, people not on the org chart, capital letters: nothing may crash."""
+    named(world)
+    now = datetime.utcnow()
+    weird = [
+        {"title": "no dates at all", "status": "pending"},
+        {"title": "date only", "status": "Pending", "due_date": "2026-01-02"},
+        {"title": "bad date", "status": "pending", "due_date": "soon"},
+        {"title": "datetime obj", "status": "in_progress", "due_date": now - timedelta(days=3)},
+        {"title": "no status", "due_date": (now - timedelta(days=3)).isoformat()},
+        {"title": "upper email", "status": "pending", "assignee_email": "EMP@Test.Local", "due_date": (now - timedelta(days=3)).isoformat()},
+        {"title": "stranger", "status": "pending", "assignee_email": "ghost@elsewhere.com", "due_date": (now - timedelta(days=3)).isoformat()},
+        {"title": "unassigned", "status": "pending", "assignee_email": None, "due_date": (now - timedelta(days=3)).isoformat()},
+        {"title": "ids only", "status": "pending", "assignee_email": None, "assignee_id": [EMP[1]], "due_date": (now - timedelta(days=3)).isoformat()},
+    ]
+    for w in weird:
+        world.db.tasks.insert_one({"organization_id": world.org, "created_at": now - timedelta(days=5), "assignee_email": [EMP[1]], **w})
+    assert isinstance(tw.underperformers(world.db, world.org), list)
+    assert isinstance(tw.ungoaled(world.db, world.org)["count"], int)
+    assert team(world)["people"] is not None
+    assert world.c.get(f"{API}/script", params={"organization_id": world.org}).status_code == 200
+
+
+def test_a_big_company_is_fast_enough(world):
+    import time
+    now = datetime.utcnow()
+    emps = [f"p{i}@test.local" for i in range(120)]
+    world.db.org_chart_members.insert_many([{"organization_id": world.org, "email": e, "full_name": f"P{i}", "manager_email": MGR_EMAIL} for i, e in enumerate(emps)])
+    world.db.tasks.insert_many([{"title": f"t{i}", "organization_id": world.org, "assignee_email": emps[i % 120], "status": "completed" if i % 3 else "pending",
+                                 "created_at": now - timedelta(days=i % 25), "updated_at": now - timedelta(days=i % 9),
+                                 "due_date": (now - timedelta(days=i % 12)).isoformat()} for i in range(6000)])
+    start = time.time()
+    people = tw.underperformers(world.db, world.org)
+    tw.ungoaled(world.db, world.org)
+    assert len(people) <= 3 and time.time() - start < 8                            # mongomock is far slower than a real database
