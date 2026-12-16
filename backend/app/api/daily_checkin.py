@@ -51,12 +51,24 @@ class Progress(BaseModel):
     carried_over: list[str] | None = None                             # unfinished ones the owner moved to today
     goal_check: Literal["changed", "other", "same"] | None = None     # "has your goal changed / are you working on something else?"
     goal_check_note: str | None = Field(None, max_length=500)
+    # questions the owner was asked today and passed on (skipped, or nothing to answer): never asked again today, even after a refresh
+    focus_answer: str | None = Field(None, max_length=500)             # the answer to the one question the daily plan asked about a real item
+    seen: list[Literal["prios", "goal", "sug", "open", "team", "links", "focus"]] | None = None
 
 
 class React(BaseModel):
     organization_id: str
-    step: Literal["mood_note", "priorities", "goal", "suggestion", "open_answer"]
+    step: Literal["mood_note", "priorities", "goal", "suggestion", "open_answer", "focus_answer"]
     text: str = Field(..., max_length=1000)
+
+
+class ActionBody(BaseModel):
+    """One change the bot proposed and the owner said yes to. Everything is checked again here; nothing is trusted from the page."""
+    organization_id: str
+    kind: Literal["add_priority", "create_task", "reschedule"]
+    text: str | None = Field(None, max_length=200)
+    task_id: str | None = Field(None, max_length=40)
+    date: str | None = Field(None, max_length=10)
 
 
 class OrgOnly(BaseModel):
@@ -235,6 +247,8 @@ async def save_progress(body: Progress, current_user=Depends(get_current_user)):
         sets["carried_over"] = _clean_list(body.carried_over, MAX_PRIORITIES, 200)
     if body.goal_check is not None:
         sets["goal_check"] = body.goal_check
+    if body.focus_answer is not None:
+        sets["focus_answer"] = re.sub(r"[ \t]+", " ", body.focus_answer).strip()
     if body.goal_check_note is not None:
         sets["goal_check_note"] = re.sub(r"[ \t]+", " ", body.goal_check_note).strip()
     if body.engage is not None:
@@ -246,12 +260,11 @@ async def save_progress(body: Progress, current_user=Depends(get_current_user)):
         _save_prefs(db, uid, user_email(current_user), {"engage": body.engage, "days": days})
     now = datetime.utcnow()
     sets["updated_at"] = now
-    db.daily_checkins.update_one(
-        {"organization_id": body.organization_id, "user_id": uid, "date": today},
-        {"$set": sets, "$setOnInsert": {"email": user_email(current_user), "created_at": now, "completed": False,
-                                        "tasks_added": False, "goal_saved": False}},
-        upsert=True,
-    )
+    update: dict = {"$set": sets, "$setOnInsert": {"email": user_email(current_user), "created_at": now, "completed": False,
+                                                   "tasks_added": False, "goal_saved": False}}
+    if body.seen:
+        update["$addToSet"] = {"seen": {"$each": list(dict.fromkeys(body.seen))}}
+    db.daily_checkins.update_one({"organization_id": body.organization_id, "user_id": uid, "date": today}, update, upsert=True)
     return {"checkin": _public(_day_doc(db, body.organization_id, uid, today))}
 
 
@@ -333,8 +346,9 @@ async def todays_script(organization_id: str = Query(...), current_user=Depends(
     ctx = talk.build_context(db, organization_id, uid, today, _streak(db, organization_id, uid, today), prefs["engage_set"],
                              digest=talk.company_digest(db, organization_id, email),
                              goal_check=tw.ungoaled(db, organization_id), team_count=len(tw.underperformers(db, organization_id)),
-                             links_possible=gl.possible(db, organization_id))
+                             links_possible=gl.possible(db, organization_id), owner_email=email or "")
     script = talk.rule_script(ctx)
+    script = talk.apply_plan(script, await talk.ai_plan(ctx, script), ctx)      # which topics, in what order, with which chips (checked against real data)
     script = await talk.ai_script(ctx, script)
     # only the first request of the day saves; a second one at the same moment just reads it back
     db.daily_checkins.update_one(
@@ -353,8 +367,104 @@ async def react(body: React, current_user=Depends(get_current_user)):
     db = _db()
     uid = await _owner(db, body.organization_id, current_user)
     _ai_budget(uid)
-    line = await talk.ai_reaction(body.step, body.text)
-    return {"line": line, "source": "ai" if line else "rules"}
+    email = user_email(current_user)
+    if body.step not in talk.ACTION_STEPS:
+        line = await talk.ai_reaction(body.step, body.text)
+        return {"line": line, "action": None, "source": "ai" if line else "rules"}
+    # understand it with the owner's real work in view; a change is only proposed here, never made
+    out = await talk.ai_understand(body.step, body.text, {"company_right_now": talk.company_digest(db, body.organization_id, email)},
+                                   _my_open_tasks(db, body.organization_id, email), today_local())
+    return {"line": out["line"], "action": out["action"], "source": "ai" if (out["line"] or out["action"]) else "rules"}
+
+
+def _mine_query(org: str, email: str | None, with_bot_tasks: bool = False) -> dict:
+    """The owner's own open tasks (the bot's own are left out unless asked for)."""
+    e = (email or "").lower()
+    q = {"organization_id": org, "$or": [{"assignee_email": e}, {"assignee_id": e}],
+         "status": {"$nin": ["completed", "approved", "archived", "cancelled", "canceled", "done"]}}
+    if not with_bot_tasks:
+        q["source"] = {"$ne": SOURCE}
+    return q
+
+
+def _my_open_tasks(db, org: str, email: str | None, limit: int = 15) -> list[dict]:
+    if not email:
+        return []
+    return list(db.tasks.find(_mine_query(org, email), {"title": 1, "due_date": 1, "status": 1}).sort("due_date", 1).limit(limit))
+
+
+@router.post("/apply-action")
+async def apply_action(body: ActionBody, current_user=Depends(get_current_user)):
+    """Carry out ONE change the bot proposed and the owner confirmed. Only the owner's own list and tasks can change; nobody is notified."""
+    from ..core.deadline_history import record_change
+    from ..core.identity import canonical_assignee_payload
+    from .tasks import push_new_task_to_providers, sync_task_to_provider
+
+    db = _db()
+    uid = await _owner(db, body.organization_id, current_user)
+    org = body.organization_id
+    email = user_email(current_user)
+    today = today_local()
+    day = today.isoformat()
+    now = datetime.utcnow()
+    text = re.sub(r"\s+", " ", body.text or "").strip()
+
+    if body.kind == "add_priority":
+        if not text:
+            raise HTTPException(status_code=422, detail="Nothing to add")
+        have = _clean_list((_day_doc(db, org, uid, day) or {}).get("priorities"), MAX_PRIORITIES, 200)
+        if text.lower() in {h.lower() for h in have}:
+            return {"done": False, "message": "That is already on today's list 👍", "priorities": have}
+        if len(have) >= MAX_PRIORITIES:
+            return {"done": False, "message": f"Today's list is full ({MAX_PRIORITIES}).", "priorities": have}
+        have.append(text[:200])
+        db.daily_checkins.update_one({"organization_id": org, "user_id": uid, "date": day},
+                                     {"$set": {"priorities": have, "updated_at": now},
+                                      "$setOnInsert": {"email": email, "created_at": now, "completed": False, "tasks_added": False, "goal_saved": False}},
+                                     upsert=True)
+        return {"done": True, "message": "Added to today's priorities ✅", "priorities": have}
+
+    if body.kind == "create_task":
+        if not text:
+            raise HTTPException(status_code=422, detail="Give the task a title")
+        norm = text.lower()
+        if any(re.sub(r"\s+", " ", str(t.get("title") or "")).strip().lower() == norm
+               for t in db.tasks.find(_mine_query(org, email, True), {"title": 1})):
+            return {"done": False, "message": "You already have that task 👍"}
+        canon = canonical_assignee_payload(db, org, assignee_email=email)
+        task_doc = {
+            "title": text, "description": "Added from my daily check-in", "priority": "medium", "status": "pending",
+            "goal_id": None, "assignee_id": canon["assignee_id"], "assignee_email": canon["assignee_email"],
+            "department": None, "due_date": normalize_due_date(default_due_date()), "dependencies": [], "reviewers": [],
+            "organization_id": org, "created_by": uid, "created_at": now, "updated_at": now,
+            "escalation_level": 0, "owner_escalated": False, "owner_escalated_at": None, "source": SOURCE,
+        }
+        res = db.tasks.insert_one(task_doc)
+        task_doc["_id"] = str(res.inserted_id)
+        push_new_task_to_providers(db, task_doc, org)
+        return {"done": True, "message": "Task created for you ✅"}
+
+    # reschedule: only the owner's own open task, one person only, a date from today to 60 days ahead
+    try:
+        when = date.fromisoformat((body.date or "")[:10])
+        oid = ObjectId(body.task_id or "")
+    except Exception:
+        raise HTTPException(status_code=422, detail="That task or date is not valid")
+    if not (today <= when <= date.fromordinal(today.toordinal() + 60)):
+        raise HTTPException(status_code=422, detail="Pick a date from today to 60 days ahead")
+    task = db.tasks.find_one({"_id": oid, **_mine_query(org, email, True)})
+    if not task:
+        raise HTTPException(status_code=404, detail="I could not find that open task of yours")
+    ids = task.get("assignee_id")
+    if isinstance(ids, list) and len({str(i).lower() for i in ids if i}) > 1:
+        raise HTTPException(status_code=409, detail="This task is shared with others, so change its date from the Tasks page")
+    new_due = normalize_due_date(when.isoformat())
+    db.tasks.update_one({"_id": oid}, {"$set": {"due_date": new_due, "updated_at": now}})
+    record_change(db, oid, task.get("due_date"), new_due, by_name=_owner_name(db, uid, email), by_email=email or "", by_id=uid, source="yesboss")
+    fresh = db.tasks.find_one({"_id": oid})
+    fresh["_id"] = str(fresh["_id"])
+    asyncio.create_task(sync_task_to_provider(db, fresh, org, task))          # the same Google / Zoho update the Tasks page does
+    return {"done": True, "message": f"Moved to {when.strftime('%d %b')} ✅"}
 
 
 # ---------------------------------------------------------------- the team: who is falling behind
@@ -627,13 +737,6 @@ async def goal_links_dismiss(body: LinkDismiss, current_user=Depends(get_current
 
 
 # ---------------------------------------------------------------- suggestions (A, B, C)
-FALLBACK = [
-    "Send me a 2-line summary every morning",
-    "Nudge me about approvals that are waiting on me",
-    "Draft my weekly review on Friday evening",
-]
-
-
 def _parse_options(raw: str) -> list[str]:
     """Three short ideas out of whatever the AI returned (a JSON list, or one idea per line)."""
     text = (raw or "").strip()
@@ -655,7 +758,7 @@ async def suggestions(body: SuggestAsk, current_user=Depends(get_current_user)):
     uid = await _owner(db, body.organization_id, current_user)
     _ai_budget(uid)
     options: list[str] = []
-    source = "fallback"
+    source = "none"
     try:
         from ..core.ai_client import get_ai_response
         from ..core.capture_analysis import llm_available
@@ -677,11 +780,11 @@ async def suggestions(body: SuggestAsk, current_user=Depends(get_current_user)):
                 prompt, system_prompt="You are a concise, friendly assistant for a company owner.",
                 temperature=0.8, max_tokens=300), timeout=20)
             options = _parse_options(raw)
-            source = "ai" if len(options) == 3 else "fallback"
+            source = "ai" if len(options) == 3 else "none"
     except Exception as e:  # the AI being down must never break the check-in
-        logger.warning("daily check-in suggestions fell back: %s", e)
+        logger.warning("daily check-in suggestions unavailable: %s", e)
     if len(options) != 3:
-        options, source = FALLBACK, "fallback"
+        return {"options": [], "source": "none"}      # no made-up ideas: the bot tells the owner and lets them write their own
     return {"options": options, "source": source}
 
 
@@ -729,13 +832,21 @@ async def add_tasks(body: OrgOnly, current_user=Depends(get_current_user)):
         if (_day_doc(db, org, uid, day) or {}).get("tasks_added"):
             return {"created": 0, "already": True}
         raise HTTPException(status_code=409, detail="Your tasks are being added, please wait a moment")
-    created = 0
+    created = existing = 0
     try:
         have = set((_day_doc(db, org, uid, day) or {}).get("task_titles") or [])
         owner_email = user_email(current_user)
         canon = canonical_assignee_payload(db, org, assignee_email=owner_email)
+        # a priority that is already one of the owner's open tasks (a chip Roger offered from their real list) is not made twice
+        mine = {re.sub(r"\s+", " ", str(t.get("title") or "")).strip().lower() for t in db.tasks.find(
+            {"organization_id": org, "$or": [{"assignee_email": (owner_email or "").lower()}, {"assignee_id": (owner_email or "").lower()}],
+             "status": {"$nin": ["completed", "approved", "archived", "cancelled"]}}, {"title": 1})}
         for title in titles:
             if title in have:
+                continue
+            # "Finish: X" and "Unblock: X" are Roger's chips for a task that already exists
+            if re.sub(r"^(finish|unblock):\s*", "", re.sub(r"\s+", " ", title).strip().lower()) in mine:
+                existing += 1
                 continue
             now = datetime.utcnow()
             task_doc = {
@@ -756,7 +867,7 @@ async def add_tasks(body: OrgOnly, current_user=Depends(get_current_user)):
         _release(db, org, uid, day, "tasks_lock")        # what was made stays recorded; a retry makes the rest
         raise
     _release(db, org, uid, day, "tasks_lock", {"tasks_added": True, "updated_at": datetime.utcnow()})
-    return {"created": created, "already": False}
+    return {"created": created, "existing": existing, "already": False}
 
 
 @router.post("/save-goal")

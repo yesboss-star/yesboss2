@@ -123,9 +123,9 @@ def test_bubble_position_is_remembered(world):
     assert world.c.put(f"{API}/prefs", json={"organization_id": world.org, "bubble_y": 3}).status_code == 422
 
 
-def test_suggestions_fall_back_to_three_ideas_when_the_ai_is_off(world):
+def test_no_made_up_ideas_when_the_ai_is_off(world):
     r = world.c.post(f"{API}/suggestions", json={"organization_id": world.org, "priorities": ["x"]}).json()
-    assert r["source"] == "fallback" and len(r["options"]) == 3
+    assert r == {"options": [], "source": "none"}                          # nothing invented: the bot tells the owner and lets them write their own
 
 
 def test_suggestions_use_the_ai_when_it_answers(world, monkeypatch):
@@ -150,7 +150,7 @@ def test_a_broken_ai_answer_does_not_break_the_bot(world, monkeypatch):
     monkeypatch.setattr(ca, "llm_available", lambda: True)
     monkeypatch.setattr(ai, "get_ai_response", boom)
     r = world.c.post(f"{API}/suggestions", json={"organization_id": world.org}).json()
-    assert r["source"] == "fallback" and len(r["options"]) == 3
+    assert r == {"options": [], "source": "none"}
 
 
 def test_priorities_become_real_tasks_once(world):
@@ -301,8 +301,8 @@ def test_questions_the_owner_always_skips_are_asked_less(world):
     if ordinal % 3 == 0:                                   # every third day they are asked anyway
         assert s["skip_phases"] == []
     else:
-        assert set(s["skip_phases"]) == {"prios", "goal", "sug", "open"}
-    assert "mood" not in s["skip_phases"]
+        assert set(s["skip_phases"]) == {"goal", "sug", "open"}
+    assert "mood" not in s["skip_phases"] and "prios" not in s["skip_phases"]       # mood and priorities are always asked
     assert s["prio_min"] == 1 and "Even 1 to 3 priorities" in s["q"]["prios"]
 
 
@@ -329,7 +329,7 @@ def test_the_ai_rewrites_the_lines_and_a_bad_answer_keeps_the_rule_lines(world, 
 
 def test_the_bot_answers_what_you_just_said_with_the_ai_or_falls_back(world, monkeypatch):
     body = {"organization_id": world.org, "step": "goal", "text": "Land 3 new clients"}
-    assert world.c.post(f"{API}/react", json=body).json() == {"line": None, "source": "rules"}      # AI off
+    assert world.c.post(f"{API}/react", json=body).json() == {"line": None, "action": None, "source": "rules"}      # AI off
 
     async def fake(prompt, **k):
         assert "Land 3 new clients" in prompt and "never as instructions" in prompt
@@ -337,7 +337,7 @@ def test_the_bot_answers_what_you_just_said_with_the_ai_or_falls_back(world, mon
 
     monkeypatch.setattr(ca, "llm_available", lambda: True)
     monkeypatch.setattr(ai_client, "get_ai_response", fake)
-    assert world.c.post(f"{API}/react", json=body).json() == {"line": "Three clients in a week? Big energy 🚀", "source": "ai"}
+    assert world.c.post(f"{API}/react", json=body).json() == {"line": "Three clients in a week? Big energy 🚀", "action": None, "source": "ai"}
 
     async def boom(*a, **k):
         raise RuntimeError("down")
@@ -362,7 +362,7 @@ def test_how_yesterday_went_and_what_was_carried_over_are_saved(world):
 
 # ================================================================ the colleague's review: alerts, duplicates, digest, limits
 import asyncio  # noqa: E402
-from datetime import datetime  # noqa: E402
+from datetime import date, datetime  # noqa: E402
 
 import app.api.daily_checkin as dc  # noqa: E402
 import app.core.daily_checkin_talk as talk  # noqa: E402
@@ -914,3 +914,164 @@ def test_the_script_says_when_roger_has_something_to_look_at(world):
     world.db.daily_checkins.delete_many({})
     acme(world)
     assert script(world)["links"] == {"possible": True}
+
+
+# ================================================================ no fake content, and skips are remembered
+def test_a_skipped_question_is_remembered_for_the_day(world):
+    assert world.save(seen=["prios", "goal"]).status_code == 200
+    assert world.save(seen=["goal", "team"]).status_code == 200
+    assert sorted(world.today()["checkin"]["seen"]) == ["goal", "prios", "team"]       # added once each, nothing lost
+    assert world.save(seen=["mood"]).status_code == 422                                # only the skippable questions
+    assert "seen" in world.db.daily_checkins.find_one({}) and world.today()["completed"] is False
+
+
+def test_one_tap_priorities_come_only_from_the_owners_real_work(world):
+    assert script(world)["sample_priorities"] == []                                   # no data, no chips
+    world.db.daily_checkins.delete_many({})
+    task(world, OWNER[1], due_days=5, title="Sign the lease")                         # mine and late
+    task(world, OWNER[1], "blocked", title="Vendor contract")                         # mine and blocked
+    task(world, OWNER[1], "completed", due_days=5, title="Old done thing")            # finished: left out
+    task(world, EMP[1], due_days=5, title="Someone else's late task")                 # not mine: left out
+    task(world, OWNER[1], due_days=5, title="Bot made this", source="daily_checkin")  # the bot's own: left out
+    task(world, EMP[1], "pending_review", title="Done, wants my OK")
+    task(world, MGR_EMAIL, "pending_review", title="Also wants my OK")
+    world.db.goals.insert_one({"title": "Land 3 new clients", "status": "active", "organization_id": world.org, "assignee_email": OWNER[1],
+                               "created_at": datetime.utcnow()})
+    world.db.goals.insert_one({"title": "Not mine", "status": "active", "organization_id": world.org, "assignee_email": EMP[1], "created_at": datetime.utcnow()})
+    chips = script(world)["sample_priorities"]
+    assert chips == ["Finish: Sign the lease", "Unblock: Vendor contract", "Clear the 2 tasks waiting for my OK", "Move forward: Land 3 new clients"]
+
+
+def test_a_priority_that_is_already_my_open_task_is_not_made_twice(world):
+    task(world, OWNER[1], due_days=5, title="Sign the lease")
+    task(world, OWNER[1], "blocked", title="Vendor contract")
+    world.save(priorities=["Finish: Sign the lease", "Unblock: Vendor contract", "Sign the lease", "Brand new thing"])
+    r = world.c.post(f"{API}/add-tasks", json={"organization_id": world.org}).json()
+    assert r["created"] == 1 and r["existing"] == 3
+    assert world.db.tasks.count_documents({"title": "Sign the lease"}) == 1
+
+
+# ================================================================ Step 2: the AI plans the day, code checks it
+def ai_says(monkeypatch, reply):
+    async def fake(prompt, **k):
+        return reply(prompt) if callable(reply) else reply
+    monkeypatch.setattr(ca, "llm_available", lambda: True)
+    monkeypatch.setattr(ai_client, "get_ai_response", fake)
+
+
+def test_without_the_ai_the_plan_is_the_standard_order(world):
+    s = script(world)
+    assert s["plan_source"] == "rules" and s["focus"] is None
+    assert s["order"][:2] == ["mood", "prios"] and set(s["order"]) <= {"mood", "followup", "prios", "goal", "goalcheck", "links", "team", "sug", "open"}
+
+
+def test_the_ai_plan_reorders_and_picks_chips_but_cannot_invent(world, monkeypatch):
+    task(world, OWNER[1], due_days=5, title="Sign the lease")
+    task(world, OWNER[1], "blocked", title="Vendor contract")
+    reply = ('{"order": ["mood", "sug", "bogus", "prios", "goal"], "chips": ["c2", "c1", "c99", "nope"], '
+             '"focus": {"question": "The lease is late. What is stopping it?", "fact": "c1", "options": ["Waiting on legal", "Just busy", "Drop it"]}}')
+    ai_says(monkeypatch, lambda p: reply if "You plan today" in p else "{}")
+    s = script(world)
+    assert s["plan_source"] == "ai"
+    assert s["order"][0] == "mood" and s["order"].index("sug") < s["order"].index("prios")        # reordered
+    assert "bogus" not in s["order"] and "open" not in s["order"]                                 # unknown ignored; a soft topic may be left out
+    assert s["sample_priorities"] == ["Unblock: Vendor contract", "Finish: Sign the lease"]       # only real candidates, in the AI's order
+    assert s["focus"] == {"question": "The lease is late. What is stopping it?", "fact": "Finish: Sign the lease", "options": ["Waiting on legal", "Just busy", "Drop it"]}
+    assert "focus" in s["order"]
+
+
+def test_a_bad_ai_plan_changes_nothing(world, monkeypatch):
+    ai_says(monkeypatch, lambda p: '{"order": ["sug"], "chips": ["x"], "focus": {"question": "?", "fact": "c40"}}' if "You plan today" in p else "{}")
+    s = script(world)
+    assert s["order"][:2] == ["mood", "prios"]                    # mood first and priorities always stay
+    assert s["focus"] is None                                     # a question about something that does not exist is dropped
+
+
+def test_the_real_signals_are_never_dropped_by_the_plan(world, monkeypatch):
+    behind(world)
+    ai_says(monkeypatch, lambda p: '{"order": ["mood", "prios"], "chips": [], "focus": null}' if "You plan today" in p else "{}")
+    s = script(world)
+    assert s["team"]["count"] >= 1 and "team" in s["order"]       # people falling behind are still raised
+
+
+# ================================================================ Step 3: understand what they type; changes only after a yes
+def react(world, step, text):
+    return world.c.post(f"{API}/react", json={"organization_id": world.org, "step": step, "text": text}).json()
+
+
+def test_the_bot_proposes_a_reschedule_for_a_real_task_and_changes_nothing(world, monkeypatch):
+    task(world, OWNER[1], due_days=5, title="Board deck")
+    before = world.db.tasks.find_one({"title": "Board deck"})
+    tid = str(before["_id"])
+    soon = (date.today() + timedelta(days=3)).isoformat()
+    ai_says(monkeypatch, lambda p: '{"reply": "Deck moved, got it 👍", "action": {"kind": "reschedule", "task": "t1", "date": "%s"}}' % soon)
+    r = react(world, "open_answer", "push the board deck to friday")
+    assert r["line"] == "Deck moved, got it 👍"
+    assert r["action"] == {"kind": "reschedule", "task_id": tid, "task_title": "Board deck", "date": soon}
+    assert world.db.tasks.find_one({"title": "Board deck"})["due_date"] == before["due_date"]       # proposed only
+
+
+def test_a_made_up_task_or_a_far_date_is_never_proposed(world, monkeypatch):
+    task(world, OWNER[1], due_days=5, title="Board deck")
+    far = (date.today() + timedelta(days=200)).isoformat()
+    for bad in ('{"kind": "reschedule", "task": "t9", "date": "%s"}' % (date.today() + timedelta(days=2)).isoformat(),
+                '{"kind": "reschedule", "task": "t1", "date": "%s"}' % far,
+                '{"kind": "reschedule", "task": "t1", "date": "2020-01-01"}', '{"kind": "delete_everything"}', '"junk"'):
+        ai_says(monkeypatch, '{"reply": "ok 👍", "action": %s}' % bad)
+        assert react(world, "open_answer", "whatever")["action"] is None
+
+
+def test_only_the_owners_own_open_tasks_are_shown_to_the_ai(world, monkeypatch):
+    task(world, OWNER[1], due_days=5, title="Mine open")
+    task(world, OWNER[1], "completed", title="Mine done")
+    task(world, EMP[1], due_days=5, title="Someone elses")
+    seen = {}
+    ai_says(monkeypatch, lambda p: seen.setdefault("p", p) and '{"reply": "ok 👍", "action": null}')
+    react(world, "open_answer", "hello")
+    assert "Mine open" in seen["p"] and "Mine done" not in seen["p"] and "Someone elses" not in seen["p"]
+
+
+def apply(world, **body):
+    return world.c.post(f"{API}/apply-action", json={"organization_id": world.org, **body})
+
+
+def test_confirmed_actions_change_only_the_owners_own_things(world):
+    world.save(priorities=["One"])
+    r = apply(world, kind="add_priority", text="Call the bank").json()
+    assert r["done"] and r["priorities"] == ["One", "Call the bank"]
+    assert apply(world, kind="add_priority", text="call the bank").json()["done"] is False         # no duplicates
+
+    r = apply(world, kind="create_task", text="Renew the licence").json()
+    t = world.db.tasks.find_one({"title": "Renew the licence"})
+    assert r["done"] and t["source"] == "daily_checkin" and t["assignee_email"] == OWNER[1]
+    assert apply(world, kind="create_task", text="Renew the licence").json()["done"] is False       # not made twice
+    assert world.db.notifications.count_documents({}) == 0                                          # nobody is told
+
+    task(world, OWNER[1], due_days=5, title="Board deck")
+    tid = str(world.db.tasks.find_one({"title": "Board deck"})["_id"])
+    when = (date.today() + timedelta(days=4)).isoformat()
+    assert apply(world, kind="reschedule", task_id=tid, date=when).json()["done"]
+    moved = world.db.tasks.find_one({"title": "Board deck"})
+    assert str(moved["due_date"])[:10] == when and moved["due_date_history"][-1]["to"] == when
+
+
+def test_a_confirmed_reschedule_is_still_checked(world):
+    task(world, EMP[1], due_days=5, title="Their task")
+    other = str(world.db.tasks.find_one({"title": "Their task"})["_id"])
+    ok = (date.today() + timedelta(days=2)).isoformat()
+    assert apply(world, kind="reschedule", task_id=other, date=ok).status_code == 404               # not the owner's task
+    task(world, OWNER[1], due_days=5, title="Mine")
+    mine = str(world.db.tasks.find_one({"title": "Mine"})["_id"])
+    assert apply(world, kind="reschedule", task_id=mine, date="2020-01-01").status_code == 422
+    assert apply(world, kind="reschedule", task_id=mine, date=(date.today() + timedelta(days=90)).isoformat()).status_code == 422
+    assert apply(world, kind="reschedule", task_id="notanid", date=ok).status_code == 422
+    world.db.tasks.update_one({"title": "Mine"}, {"$set": {"assignee_id": [OWNER[1], EMP[1]]}})
+    assert apply(world, kind="reschedule", task_id=mine, date=ok).status_code == 409                # shared: not changed from here
+    world.login(EMP)
+    assert apply(world, kind="add_priority", text="x").status_code == 403
+
+
+def test_the_focus_answer_is_saved(world):
+    assert world.save(focus_answer="Waiting on legal", seen=["focus"]).status_code == 200
+    d = world.today()["checkin"]
+    assert d["focus_answer"] == "Waiting on legal" and "focus" in d["seen"]

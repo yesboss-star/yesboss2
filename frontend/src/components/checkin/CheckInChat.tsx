@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type LinkSuggestion, type SugSource, type TeamPerson, type TeamState } from "@/lib/checkin";
+import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type ProposedAction, type Script, type SnoozeMode, type LinkSuggestion, type SugSource, type TeamPerson, type TeamState } from "@/lib/checkin";
 
 /** The owner's daily 5-minute check-in: a short chat. Every answer is saved to the database as soon as it is given. */
 
@@ -11,9 +11,9 @@ type Step =
   | "" | "greet" | "engage" | "days" | "mood" | "moodText" | "followup" | "carry" | "prios" | "goal"
   | "sugAsk" | "sugWrite" | "sugPick" | "open" | "done" | "later"
   | "goalCheck" | "goalCheckText"
-  | "linkAsk" | "linkRename" | "linkConfirm"
+  | "linkAsk" | "linkRename" | "linkConfirm" | "focus" | "proposal"
   | "team" | "teamList" | "teamPerson" | "teamSend" | "teamNoMgr" | "teamConfirm" | "teamPickMgr";
-type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "goalcheck" | "links" | "team" | "sug" | "open";
+type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "goalcheck" | "links" | "team" | "sug" | "open" | "focus";
 interface Msg { id: number; from: "bot" | "me"; text: string }
 
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -25,7 +25,6 @@ const MOODS: { key: Mood; emoji: string; label: string; bg: string; line: string
   { key: "meh", emoji: "😐", label: "Meh", bg: "#FFD93D", line: "Fair enough 🫠 some days are just days." },
   { key: "rough", emoji: "😩", label: "Rough", bg: "#FF9FD2", line: "Ah, a rough one 😮‍💨 thanks for being honest. I'll keep things light." },
 ];
-const SAMPLES = ["Follow up on open proposals", "Review my team's pending tasks", "Plan next month's hiring", "Clear approvals waiting on me", "Update the investor note", "Prepare Friday's review"];
 const LETTER_BG: Record<string, string> = { A: "#FFD93D", B: "#B6F36B", C: "#7CC8FF", D: "#C9A7FF" };
 const OPEN_Q = "If I could take one thing off your plate this week, what would it be? 🧹";
 
@@ -36,6 +35,24 @@ const field =
   "w-full resize-none rounded-2xl border-[2.5px] border-outline bg-surface px-3 py-2.5 text-base font-semibold text-foreground outline-none placeholder:text-text-muted focus:shadow-[3px_3px_0_var(--shadow-hard)] disabled:opacity-50";
 // pastel fills stay light in both themes, so their text stays dark
 const pastel = "text-[#111]";
+
+// the conversation is kept in this browser for the day, so a refresh shows it again (the answers themselves live in the database)
+const chatKey = (org: string, date: string) => `yb_roger_chat_${org}_${date}`;
+function loadChat(org: string, date: string): Msg[] {
+  try {
+    const raw = typeof window === "undefined" ? null : window.localStorage.getItem(chatKey(org, date));
+    const list: Msg[] = (raw ? JSON.parse(raw) : []).filter((m: Msg) => m && typeof m.id === "number" && typeof m.text === "string" && (m.from === "bot" || m.from === "me"));
+    while (list.length && list[list.length - 1].from === "bot") list.pop();   // the question that was waiting is asked again, not shown twice
+    return list;
+  } catch { return []; }
+}
+function saveChat(org: string, date: string, msgs: Msg[]) {
+  try {
+    window.localStorage.setItem(chatKey(org, date), JSON.stringify(msgs.slice(-80)));
+    Object.keys(window.localStorage).filter((k) => k.startsWith("yb_roger_chat_") && k !== chatKey(org, date)).forEach((k) => window.localStorage.removeItem(k));   // older days
+  } catch { /* storage full or blocked: the bot still works */ }
+}
+function clearChat(org: string, date: string) { try { window.localStorage.removeItem(chatKey(org, date)); } catch { /* ignore */ } }
 
 function tidy(s: string) { return s.replace(/\s+/g, " ").trim(); }
 /** A random line from a list of ways to say the same thing (undefined if the list is empty or missing). */
@@ -55,10 +72,11 @@ interface Props {
 
 export default function CheckInChat({ orgId, state, onClose, onChanged, getScript }: Props) {
   const done0 = state.completed;
+  const [initial] = useState<Msg[]>(() => (done0 ? [] : loadChat(orgId, state.date)));
   const [msgs, setMsgs] = useState<Msg[]>(() => (done0 ? [
     { id: 1, from: "bot", text: "You are all done for today ✅" },
     { id: 2, from: "bot", text: "Nice work. See you tomorrow!" },
-  ] : []));
+  ] : initial));
   const [typing, setTyping] = useState(false);
   const [step, setStep] = useState<Step>(done0 ? "done" : "");
   const [draft, setDraft] = useState("");
@@ -83,6 +101,8 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const [sentTo, setSentTo] = useState<Record<string, string>>({});
   const [teamBusy, setTeamBusy] = useState(false);
   const teamDone = useRef(false);
+  const pendingAction = useRef<ProposedAction | null>(null);           // a change the bot understood from the last answer; asked about, never silently done
+  const [proposal, setProposal] = useState<{ action: ProposedAction; after: Phase } | null>(null);
   // Roger's goal suggestions: related tasks -> one goal, or one task -> an existing goal
   const [links, setLinks] = useState<LinkSuggestion[]>([]);
   const [linkIdx, setLinkIdx] = useState(0);
@@ -97,10 +117,11 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const pending = useRef<Record<string, unknown>>({});
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const threadRef = useRef<HTMLDivElement>(null);
-  const nextId = useRef(done0 ? 3 : 1);
+  const nextId = useRef(done0 ? 3 : initial.length ? Math.max(...initial.map((m) => m.id)) + 1 : 1);
 
   const later = (fn: () => void, ms: number) => { timers.current.push(setTimeout(fn, ms)); };
   useEffect(() => () => { timers.current.forEach(clearTimeout); }, []);
+  useEffect(() => { if (!done0) saveChat(orgId, state.date, msgs); }, [msgs, done0, orgId, state.date]);
   useEffect(() => { const el = threadRef.current; if (el) el.scrollTop = el.scrollHeight; }, [msgs, typing, step]);
 
   const push = (from: "bot" | "me", text: string) => setMsgs((m) => [...m, { id: nextId.current++, from, text }]);
@@ -131,6 +152,13 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     }
   };
   const retrySave = async () => { await persist({}); };
+  /** The owner was asked this and passed on it (skip, or nothing to answer): it is not asked again today, even after a refresh. */
+  const markSeen = (phase: "prios" | "goal" | "sug" | "open" | "team" | "links" | "focus") => {
+    const seen = Array.from(new Set([...(ans.current.seen || []), phase]));
+    remember({ seen });
+    void persist({ seen });
+  };
+  const close = (reset?: boolean) => { if (reset) clearChat(orgId, state.date); onClose(reset); };
   const remember = (fields: Partial<CheckIn>) => { ans.current = { ...ans.current, ...fields }; setAnswers(ans.current); };
 
   // ------------------------------------------------------------------ the order of questions
@@ -138,7 +166,9 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     const a = ans.current;
     if (p === "engage") return state.prefs.engage_set;
     const sc = scriptRef.current;
+    if (a.seen?.includes(p)) return true;
     if (p === "mood") return !!a.mood;
+    if (p === "focus") return !sc?.focus || !!a.focus_answer;
     if (p === "followup") return !!a.yesterday_result || !sc?.followup;
     // a question the owner keeps skipping is left out on most days (the backend decides which)
     if (sc?.skip_phases.includes(p)) return true;
@@ -150,7 +180,8 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     if (p === "sug") return !!a.suggestion;
     return !!a.open_answer;
   };
-  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "goalcheck", "links", "team", "sug", "open"];
+  // today's plan decides which topics are covered and in what order (the AI plans it from real data; the backend checks it)
+  const orderNow = (): Phase[] => ["engage", ...((scriptRef.current?.order || ["mood", "followup", "prios", "goal", "goalcheck", "links", "team", "sug", "open"]) as Phase[])];
   /** The question for a phase: today's personal wording if the backend sent it, else the built-in line. */
   const copy = (p: Phase): { lines: string[]; step: Step } => {
     const sc = scriptRef.current;
@@ -166,6 +197,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
         const n = sc?.team?.count || 0;
         return { lines: [`${n === 1 ? "One person looks" : `${n} people look`} like they are falling behind 👀 Want a quick look, with likely reasons and a plan?`], step: "team" };
       }
+      case "focus": return { lines: sc?.focus ? [`📌 ${sc.focus.fact}`, sc.focus.question] : [], step: "focus" };
       case "sug": return { lines: [sc?.q.sug || "Any suggestions for me? Things I should do more of, or differently?"], step: "sugAsk" };
       default: return { lines: ["One last one before you go…", sc?.q.open || OPEN_Q], step: "open" };
     }
@@ -173,16 +205,64 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const line = (key: string, fallback: string) => pick(scriptRef.current?.react[key]) || fallback;
 
   /** Ask the AI for a reply to what the owner just wrote (a few seconds at most); if it cannot, use one of today's prepared lines. */
-  const reactLine = async (step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer", text: string, key: string, fallback: string) => {
+  const reactLine = async (step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer" | "focus_answer", text: string, key: string, fallback: string) => {
     setTyping(true);
     setStep("");
     let ai: string | null = null;
-    try { ai = await Promise.race([checkinApi.react(orgId, step, text).then((r) => r.line), wait(6500, null)]); } catch { /* use a prepared line */ }
+    pendingAction.current = null;
+    try {
+      ai = await Promise.race([checkinApi.react(orgId, step, text).then((r) => { pendingAction.current = r.action; return r.line; }), wait(6500, null)]);
+    } catch { /* use a prepared line */ }
     return ai || line(key, fallback);
   };
 
+  /** Continue after a reply. If the bot understood a change the owner wants, it asks first and does nothing until they say yes. */
+  const proceed = (after: Phase, reply: string) => {
+    const act = pendingAction.current;
+    pendingAction.current = null;
+    if (!act) { goNext(after, [reply]); return; }
+    setProposal({ action: act, after });
+    const what = act.kind === "add_priority" ? `Add "${act.text}" to today's priorities`
+      : act.kind === "create_task" ? `Create a task for you: "${act.title}"`
+      : `Move "${act.task_title}" to ${new Date(`${act.date}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+    say([reply, `💡 ${what}?`, "I will only do it if you say yes."], "proposal");
+  };
+  const proposalYes = async () => {
+    if (!proposal) return;
+    const { action, after } = proposal;
+    setProposal(null);
+    me("Yes, do it ✅");
+    let msg = "I couldn't do that just now 🙏 Nothing was changed.";
+    try {
+      const r = await checkinApi.applyAction(orgId, action);
+      msg = r.message;
+      if (r.priorities) {
+        setPrios(r.priorities);
+        if (ans.current.priorities?.length) remember({ priorities: r.priorities });
+      }
+      if (r.done) onChanged();
+    } catch { /* told above */ }
+    goNext(after, [msg]);
+  };
+  const proposalNo = () => {
+    const after = proposal?.after;
+    setProposal(null);
+    me("No thanks");
+    if (after) goNext(after, ["No problem, nothing changed 👍"]);
+  };
+  const sendFocus = async (text: string) => {
+    const t = tidy(text);
+    if (!t) return;
+    me(t);
+    remember({ focus_answer: t });
+    void persist({ focus_answer: t });
+    proceed("focus", await reactLine("focus_answer", t, "open_answer", "Thanks, noted 📝"));
+  };
+  const skipFocus = () => { me("Skip"); markSeen("focus"); goNext("focus", [line("skip", "No worries 🙌")]); };
+
   /** Move on to the next question that has no answer yet (so a reload in the middle carries on where it stopped). */
   const goNext = (after: Phase | "start", prefix: string[] = []) => {
+    const ORDER = orderNow();
     const from = after === "start" ? -1 : ORDER.indexOf(after);
     const nxt = ORDER.slice(from + 1).find((p) => !asked(p));
     if (!nxt) { finish(prefix); return; }
@@ -217,8 +297,9 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
         void persist({ yesterday_result: sc.yesterday_auto });
       }
       const a = ans.current;
-      const resumed = !!(a.mood || a.priorities?.length || a.weekly_goal || a.suggestion || a.open_answer);   // real answers only, not skipped questions
+      const resumed = !!(a.mood || a.priorities?.length || a.weekly_goal || a.suggestion || a.open_answer || a.seen?.length);
       if (resumed) goNext("start", ["Welcome back 👋 Let's pick up where we left off."]);
+      else if (initial.length) goNext("start");   // a refresh before the first answer: the greeting is already on screen
       else say(sc?.hello?.length ? sc.hello : state.prefs.engage_set ? ["Hey boss! 👋", "Your 5-minute check-in is here. Ready?"] : ["Hey boss! 👋", "Got 5 minutes? I'd love to know you a little better so I can actually be useful to you."], "greet");
     }, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -255,7 +336,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     me(t);
     remember({ mood_note: t });
     void persist({ mood_note: t });
-    goNext("mood", [await reactLine("mood_note", t, "mood_note", "Got it, thanks for sharing 🙏")]);
+    proceed("mood", await reactLine("mood_note", t, "mood_note", "Got it, thanks for sharing 🙏"));
   };
   const skipMoodText = () => { me("Skip"); goNext("mood", [line("skip", "Got it, thanks 🙏")]); };
 
@@ -291,7 +372,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     void persist({ priorities: prios });
     goNext("prios", [await reactLine("priorities", prios.join("; "), "priorities", "Nice list! 🔥 That gives me a clear picture.")]);
   };
-  const prioSkip = () => { setPrios([]); me("Skip for now"); goNext("prios", ["No stress, we'll do it next time 🙂"]); };
+  const prioSkip = () => { setPrios([]); me("Skip for now"); markSeen("prios"); goNext("prios", ["No stress, we'll do it next time 🙂"]); };
 
   const sendGoal = async () => {
     const t = tidy(draft);
@@ -299,9 +380,9 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     me(t);
     remember({ weekly_goal: t });
     void persist({ weekly_goal: t });
-    goNext("goal", [await reactLine("goal", t, "goal", "Love it 💪")]);
+    proceed("goal", await reactLine("goal", t, "goal", "Love it 💪"));
   };
-  const skipGoal = () => { me("Skip"); goNext("goal", [line("skip", "All good 👍")]); };
+  const skipGoal = () => { me("Skip"); markSeen("goal"); goNext("goal", [line("skip", "All good 👍")]); };
 
   // has the owner's goal changed? (asked when new tasks belong to no goal)
   const goalCheckPick = (v: "changed" | "other" | "same", label: string) => {
@@ -338,13 +419,13 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     setStep("");
     let list: LinkSuggestion[] = [];
     try { list = (await Promise.race([checkinApi.goalLinks(orgId).then((r) => r.suggestions), wait(20000, [] as LinkSuggestion[])])) || []; } catch { /* skip quietly */ }
-    if (!list.length) { goNext("links", prefix); return; }
+    if (!list.length) { markSeen("links"); goNext("links", prefix); return; }
     showLink(list, 0, prefix);
   }
   useEffect(() => { linksFn.current = (p) => { void linksStart(p); }; });
   const nextLink = (reply: string) => {
     if (linkIdx + 1 < links.length) showLink(links, linkIdx + 1, [reply]);
-    else goNext("links", [reply]);
+    else { markSeen("links"); goNext("links", [reply]); }
   };
   const cur = links[linkIdx];
   const linkYes = () => {
@@ -360,7 +441,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     void checkinApi.goalLinkDismiss(orgId, cur.id).catch(() => undefined);
     nextLink("Okay, I won't suggest that again 👍");
   };
-  const linkSkipAll = () => { me("Skip the rest"); goNext("links", ["Okay, maybe later 👍"]); };
+  const linkSkipAll = () => { me("Skip the rest"); markSeen("links"); goNext("links", ["Okay, maybe later 👍"]); };
   const linkRenameGo = () => {
     const t = tidy(linkTitle);
     if (!t) return;
@@ -388,7 +469,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
 
   // the team: who is falling behind, why, and what to do (suggestions only; nothing is created or changed)
   const bullets = (xs: string[]) => xs.map((x) => `• ${x}`).join("\n");
-  const teamSkip = () => { me("Skip"); teamDone.current = true; goNext("team", ["Okay, maybe later 👍"]); };
+  const teamSkip = () => { me("Skip"); teamDone.current = true; markSeen("team"); goNext("team", ["Okay, maybe later 👍"]); };
   const teamShow = async () => {
     me("Show me 👀");
     setTyping(true);
@@ -396,11 +477,11 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     let t: TeamState | null = null;
     try { t = await checkinApi.team(orgId); } catch { /* said below */ }
     setTeam(t);
-    if (!t) { teamDone.current = true; goNext("team", ["I couldn't load the team just now 🙏 We'll try again tomorrow."]); return; }
-    if (!t.people.length) { teamDone.current = true; goNext("team", ["Good news: nobody is falling behind right now 🎉"]); return; }
+    if (!t) { teamDone.current = true; markSeen("team"); goNext("team", ["I couldn't load the team just now 🙏 We'll try again tomorrow."]); return; }
+    if (!t.people.length) { teamDone.current = true; markSeen("team"); goNext("team", ["Good news: nobody is falling behind right now 🎉"]); return; }
     say(["Here are the people who need a look, the most behind first 👇", "Tap one to see why."], "teamList");
   };
-  const teamFinish = () => { me("Done with the team"); teamDone.current = true; goNext("team", ["Okay 👍 I haven't changed anything."]); };
+  const teamFinish = () => { me("Done with the team"); teamDone.current = true; markSeen("team"); goNext("team", ["Okay 👍 I haven't changed anything."]); };
   const teamOpen = (p: TeamPerson) => {
     me(p.name);
     setWho(p.email);
@@ -458,7 +539,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   };
 
   const sugYes = () => { me("Yes, I have some 💡"); say(["Ooh, go on 👂", "Type your idea, or hit Generate and I will suggest a few ✨"], "sugWrite"); };
-  const sugNo = () => { me("Nope, all good 👍"); goNext("sug", ["All good! We'll discuss it next time 🙂"]); };
+  const sugNo = () => { me("Nope, all good 👍"); markSeen("sug"); goNext("sug", ["All good! We'll discuss it next time 🙂"]); };
   const saveSuggestion = async (text: string, source: SugSource, shown: string, ai: boolean) => {
     me(shown);
     remember({ suggestion: text, suggestion_source: source });
@@ -466,7 +547,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     setOtherOpen(false);
     // an idea the owner wrote gets a reply to its content; a pick from the list just gets a prepared line
     const reply = ai ? await reactLine("suggestion", text, "suggestion", "Noted 📝 thank you!") : line("suggestion", "Noted 📝 thank you!");
-    goNext("sug", [reply]);
+    proceed("sug", reply);
   };
   const addSug = () => { const t = tidy(draft); if (t) void saveSuggestion(t, "own", t, true); };
   const genSug = async () => {
@@ -477,11 +558,10 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
         mood: ans.current.mood, priorities: ans.current.priorities || prios, weekly_goal: ans.current.weekly_goal, idea: tidy(draft) || undefined,
       });
       options = r.options;
-    } catch {
-      options = ["Send me a 2-line summary every morning", "Nudge me about approvals that are waiting on me", "Draft my weekly review on Friday evening"];
-    }
-    setSugOptions(options);
+    } catch { /* told below: no made-up ideas */ }
     setSugLoading(false);
+    if (options.length < 3) { say(["I couldn't think of good ideas just now 🙏 You can type your own instead."], "sugWrite"); return; }
+    setSugOptions(options);
     say(["Here are 3 ideas based on what you told me 👇", "Pick one, or choose Other and write your own."], "sugPick");
   };
   const pickSug = (i: number) => {
@@ -496,9 +576,9 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     me(t);
     remember({ open_answer: t });
     void persist({ open_answer: t });
-    goNext("open", [await reactLine("open_answer", t, "open_answer", "Ha, noted 😄 I will see what I can do.")]);
+    proceed("open", await reactLine("open_answer", t, "open_answer", "Ha, noted 😄 I will see what I can do."));
   };
-  const skipOpen = () => { me("Skip"); goNext("open", [line("skip", "No worries 🙌")]); };
+  const skipOpen = () => { me("Skip"); markSeen("open"); goNext("open", [line("skip", "No worries 🙌")]); };
 
   const doSnooze = async (mode: SnoozeMode, text: string, reply: string) => {
     setMenu(false);
@@ -521,7 +601,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const a = answers;
   const draftEmpty = tidy(draft) === "";
   const prioMin = script?.prio_min ?? 5;
-  const sampleList = [...(script?.sample_priorities || []), ...SAMPLES].filter((x, i, all) => all.indexOf(x) === i && !prios.includes(x)).slice(0, 5);
+  const sampleList = (script?.sample_priorities || []).filter((x, i, all) => all.indexOf(x) === i && !prios.includes(x)).slice(0, 6);   // only from the owner's real work
   const summary = [
     { k: "Check-in", v: state.prefs.engage === "custom" ? `${state.prefs.days.join(", ") || "Custom days"}` : "Every day" },
     ...(a.yesterday_result ? [{ k: "Yesterday", v: { all: "All done 🎉", some: "Some of it", none: "Not really" }[a.yesterday_result] }] : []),
@@ -543,7 +623,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
           <div className="text-xs font-semibold leading-tight opacity-75">5-min daily check-in{streak > 0 ? ` · Day ${streak} 🔥` : ""}</div>
         </div>
         <button type="button" onClick={() => setMenu((v) => !v)} aria-haspopup="true" aria-expanded={menu} className={cn(chip, smallChip, pastel, "!bg-white")}>Later</button>
-        <button type="button" onClick={() => onClose(step === "later")} aria-label="Close check-in" className={cn(chip, "!h-9 !min-h-9 !w-9 !px-0", pastel, "!bg-white")}><X className="h-4 w-4" strokeWidth={3} /></button>
+        <button type="button" onClick={() => close(step === "later")} aria-label="Close check-in" className={cn(chip, "!h-9 !min-h-9 !w-9 !px-0", pastel, "!bg-white")}><X className="h-4 w-4" strokeWidth={3} /></button>
       </div>
 
       {menu && (
@@ -682,7 +762,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
               </div>
               {prios.length < 10 && sampleList.length > 0 && (
                 <>
-                  <div className="text-xs font-bold text-text-muted">{script?.sample_priorities.length ? "From yesterday and lately, tap to add:" : "Tap to add:"}</div>
+                  <div className="text-xs font-bold text-text-muted">From your open work and recent days, tap to add:</div>
                   <div className="flex flex-wrap gap-1.5">
                     {sampleList.map((s) => (
                       <button key={s} type="button" className={cn(chip, smallChip)} onClick={() => addPrio(s)}>{s}</button>
@@ -862,6 +942,28 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
             </>
           )}
 
+          {step === "focus" && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {(script?.focus?.options || []).map((o) => (
+                  <button key={o} type="button" className={cn(chip, pastel, "!bg-[#7CC8FF]")} onClick={() => void sendFocus(o)}>{o}</button>
+                ))}
+              </div>
+              <textarea className={field} rows={2} maxLength={500} placeholder="Or write your own…" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Your answer" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={skipFocus}>Skip</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={() => void sendFocus(draft)}>Send</button>
+              </div>
+            </>
+          )}
+
+          {step === "proposal" && (
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className={chip} onClick={proposalNo}>No thanks</button>
+              <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} onClick={() => void proposalYes()}>Yes, do it ✅</button>
+            </div>
+          )}
+
           {step === "open" && (
             <>
               <textarea className={field} rows={2} maxLength={1000} placeholder="Anything goes…" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Your answer" />
@@ -899,7 +1001,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
             </>
           )}
 
-          {step === "later" && <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => onClose(true)}>Okay 👍</button>}
+          {step === "later" && <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={() => close(true)}>Okay 👍</button>}
         </div>
       )}
     </div>

@@ -27,7 +27,7 @@ The bot asks the questions in this order. A question is skipped if it is already
 | 2 | **How often** | Asked only the first time: every day, or custom days. |
 | 3 | **Mood** | Great / Good / Meh / Rough, then an optional note about why. The reply can compare with yesterday. |
 | 4 | **Yesterday's follow-up** | If you set priorities yesterday: "All done / Some of it / Not really", using the real task status. Unfinished ones can be carried over to today. |
-| 5 | **Priorities** | Add 1 to 10. First day needs at least 5. Tap-to-add ideas come from yesterday and lately. |
+| 5 | **Priorities** | Always asked. Add 1 to 10 (first day at least 5). The tap-to-add chips come only from the owner's real work (late and blocked tasks, the pile waiting for their OK, their active goals, yesterday's unfinished items). No data means no chips. |
 | 6 | **Weekly goal** | One line is enough. |
 | 7 | **"Has your goal changed?"** | Only if there are new tasks (last 7 days) that belong to no goal. See section 4. |
 | 8 | **Roger's goal suggestions** | Only if related tasks or goals are found. See section 4b. |
@@ -38,9 +38,15 @@ The bot asks the questions in this order. A question is skipped if it is already
 
 Also available any time: **Later** (remind in 1 hour / tomorrow / skip today) and **Close**.
 
+### Refresh-safe
+- Every answer is saved as it is given. A question you **skip** is saved too, so it is not asked again today, even after a refresh.
+- The conversation itself is kept in the browser for the day, so a refresh shows the earlier messages and carries on at the next unanswered question.
+- No made-up content: if the AI cannot think of ideas, Roger says so and lets the owner type their own, instead of showing fixed examples.
+- A priority that is already one of the owner's open tasks (a "Finish: ..." or "Unblock: ..." chip) is not created a second time by "Add priorities as tasks".
+
 ### It learns and does not repeat itself
 - Wording changes every day. The script is built once a day from your history.
-- Questions you keep skipping come back only every 3rd day. Mood is never dropped.
+- Questions you keep skipping (goal, suggestions, open question) come back only every 3rd day. **Mood and priorities are always asked.**
 - If you skipped priorities 3 times in the last 5 check-ins, it asks for just 1.
 - It notices patterns: the same priority 3 days out of 5, 3 heavy days in a row, rising mood, and streak milestones (3, 7, 14, 21, 30, 50, 100 days).
 - It adds one line about the company: "N tasks overdue, N blocked, N goals running late".
@@ -113,6 +119,12 @@ Roger looks at every open company task that belongs to **no goal** (created in t
 - API: `GET goal-links`, `POST goal-links/apply`, `POST goal-links/dismiss`. Code: `backend/app/core/goal_links.py`.
 
 ---
+
+### 4c. Plans the day from real data, and understands what you type
+- **Daily plan (one AI call a day).** The AI looks at the owner's real data (yesterday, late and blocked tasks, the pile waiting for their OK, new tasks without a goal, people falling behind, what they keep skipping) and decides: which topics to cover today, in what order, which priority chips to offer, and, when something deserves it, one direct question about a real item (for example "The lease is late. What is stopping it?").
+- **Code checks the plan.** The AI can only pick from real items (it names them by id, so it cannot invent one). Mood always comes first and priorities are always asked. It may leave out goal, suggestions and the open question on a busy day, but it can never drop follow-up, goal check, grouping or the people-falling-behind step, only reorder them. If the AI is down or answers nonsense, the standard order is used.
+- **Understands what you type.** Answers to the mood note, goal, suggestion, open question and the focus question are read by the AI with the owner's open tasks in view. It replies in one line and may propose **one** change: add a priority, create a task for the owner, or move one of the owner's own tasks to a new date (today to 60 days ahead).
+- **It always asks first.** A proposed change shows as "Move 'X' to 19 Dec? I will only do it if you say yes" with **Yes, do it** and **No thanks**. Nothing changes until Yes. The server checks it again: only the owner's own open tasks, never a task shared with others, nobody is notified, and the deadline history records the move.
 
 ## 5. The two buttons at the end
 

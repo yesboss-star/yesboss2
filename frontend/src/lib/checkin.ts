@@ -22,6 +22,9 @@ export interface CheckIn {
   carried_over?: string[];
   goal_check?: "changed" | "other" | "same";
   goal_check_note?: string;
+  focus_answer?: string;
+  /** Questions asked and passed on today (skipped or nothing to answer): not asked again today. */
+  seen?: string[];
   completed?: boolean;
   tasks_added?: boolean;
   goal_saved?: boolean;
@@ -45,6 +48,12 @@ export interface CheckInState {
 }
 
 /** What the bot says today, built by the backend from the owner's own history. Any part can be missing: the bot then uses its built-in line. */
+/** A change the bot proposes. Nothing happens until the owner says yes. */
+export type ProposedAction =
+  | { kind: "add_priority"; text: string }
+  | { kind: "create_task"; title: string }
+  | { kind: "reschedule"; task_id: string; task_title: string; date: string };
+
 export interface Script {
   source: "ai" | "rules";
   hello: string[];
@@ -52,6 +61,11 @@ export interface Script {
   /** Yesterday's priorities and the ones still open; null when there is nothing to follow up. */
   followup: { intro: string; ask: string; items: string[] } | null;
   yesterday_auto: "all" | null;
+  /** Today's plan: the topics to cover and their order (planned by the AI from real data, or the standard order). */
+  order?: string[];
+  /** One direct question about a real item or the company numbers, when the data gives a reason. */
+  focus?: { question: string; fact: string; options: string[] } | null;
+  plan_source?: "ai" | "rules";
   mood_react: Record<string, string[]>;
   react: Record<string, string[]>;
   sample_priorities: string[];
@@ -122,9 +136,16 @@ export const checkinApi = {
   suggestions: (org: string, body: { mood?: string; priorities?: string[]; weekly_goal?: string; idea?: string }) =>
     call<{ options: string[]; source: "ai" | "fallback" }>("/suggestions", send("POST", { organization_id: org, ...body })),
   script: (org: string) => call<{ script: Script }>(`/script?organization_id=${encodeURIComponent(org)}`).then((r) => r.script),
-  react: (org: string, step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer", text: string) =>
-    call<{ line: string | null }>("/react", send("POST", { organization_id: org, step, text })),
-  addTasks: (org: string) => call<{ created: number; already: boolean }>("/add-tasks", send("POST", { organization_id: org })),
+  react: (org: string, step: "mood_note" | "priorities" | "goal" | "suggestion" | "open_answer" | "focus_answer", text: string) =>
+    call<{ line: string | null; action: ProposedAction | null }>("/react", send("POST", { organization_id: org, step, text })),
+  /** Carry out ONE change the owner said yes to (the backend checks it all again). */
+  applyAction: (org: string, a: ProposedAction) =>
+    call<{ done: boolean; message: string; priorities?: string[] }>("/apply-action", send("POST", {
+      organization_id: org, kind: a.kind,
+      text: a.kind === "add_priority" ? a.text : a.kind === "create_task" ? a.title : undefined,
+      task_id: a.kind === "reschedule" ? a.task_id : undefined, date: a.kind === "reschedule" ? a.date : undefined,
+    })),
+  addTasks: (org: string) => call<{ created: number; existing?: number; already: boolean }>("/add-tasks", send("POST", { organization_id: org })),
   team: (org: string) => call<TeamState>(`/team-watch?organization_id=${encodeURIComponent(org)}`),
   teamNotify: (org: string, employee_email: string, to: "manager" | "employee") =>
     call<{ sent: boolean; already: boolean; to: string }>("/team-watch/notify", send("POST", { organization_id: org, employee_email, to })),
