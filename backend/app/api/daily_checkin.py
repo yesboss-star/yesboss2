@@ -127,7 +127,7 @@ def _day_doc(db, org: str, uid: str, day: str) -> dict | None:
 def _public(doc: dict | None) -> dict | None:
     if not doc:
         return None
-    out = {k: v for k, v in doc.items() if k not in ("_id", "script")}
+    out = {k: v for k, v in doc.items() if k not in ("_id", "script", "team_watch", "team_watch_sent", "link_suggestions")}
     for key in ("created_at", "updated_at", "completed_at"):
         if isinstance(out.get(key), datetime):
             out[key] = out[key].isoformat() + "Z"
@@ -327,11 +327,13 @@ async def todays_script(organization_id: str = Query(...), current_user=Depends(
     if doc.get("script"):
         return {"script": doc["script"]}
     prefs = _prefs(db, uid, email)
+    from ..core import goal_links as gl
     from ..core import team_watch as tw
 
     ctx = talk.build_context(db, organization_id, uid, today, _streak(db, organization_id, uid, today), prefs["engage_set"],
                              digest=talk.company_digest(db, organization_id, email),
-                             goal_check=tw.ungoaled(db, organization_id), team_count=len(tw.underperformers(db, organization_id)))
+                             goal_check=tw.ungoaled(db, organization_id), team_count=len(tw.underperformers(db, organization_id)),
+                             links_possible=gl.possible(db, organization_id))
     script = talk.rule_script(ctx)
     script = await talk.ai_script(ctx, script)
     # only the first request of the day saves; a second one at the same moment just reads it back
@@ -472,6 +474,156 @@ async def team_watch_assign_manager(body: AssignManager, current_user=Depends(ge
         up = str((members.get(up) or {}).get("manager_email") or "").strip().lower()
     db.org_chart_members.update_one({"_id": members[emp]["_id"]}, {"$set": {"manager_email": mgr, "updated_at": datetime.utcnow()}})
     return {"assigned": True, "manager_name": tw._name(members[mgr], mgr)}
+
+
+# ---------------------------------------------------------------- Roger: related tasks -> one goal, or merge into a goal
+LINK_SOURCE = "roger_group"          # goals Roger creates are real company work, so (unlike the bot's own) they stay in digests
+MAX_DISMISSED = 300
+
+
+class LinkApply(BaseModel):
+    organization_id: str
+    suggestion_id: str
+    title: str | None = Field(None, max_length=120)
+
+
+class LinkDismiss(BaseModel):
+    organization_id: str
+    suggestion_id: str
+
+
+def _dismissed(db, uid: str, email: str | None) -> set[str]:
+    row = db.users.find_one({"uid": uid}, {"daily_checkin": 1}) or (db.users.find_one({"email": email}, {"daily_checkin": 1}) if email else None)
+    return set(((row or {}).get("daily_checkin") or {}).get("link_dismissed") or [])
+
+
+def _set_link_state(db, org: str, uid: str, day: str, sid: str, frm: str, to: str, extra: dict | None = None):
+    sets = {"link_suggestions.items.$.state": to, **{f"link_suggestions.items.$.{k}": v for k, v in (extra or {}).items()}}
+    return db.daily_checkins.update_one(
+        {"organization_id": org, "user_id": uid, "date": day, "link_suggestions.items": {"$elemMatch": {"id": sid, "state": frm}}}, {"$set": sets})
+
+
+def _still_free(db, org: str, items: list[dict]) -> list[dict]:
+    """Keep the open suggestions that are still true: their tasks still have no goal (and the goal is still there)."""
+    out = []
+    for it in items:
+        if it.get("state") != "open":
+            continue
+        oids = [ObjectId(i) for i in it["task_ids"] if ObjectId.is_valid(i)]
+        free = db.tasks.count_documents({"_id": {"$in": oids}, "organization_id": org, "goal_id": {"$in": [None, ""]}})
+        if free < (2 if it["kind"] == "group" else 1):
+            continue
+        if it["kind"] == "merge" and not db.goals.find_one({"_id": ObjectId(it["goal_id"]), "organization_id": org}):
+            continue
+        out.append({k: it[k] for k in ("id", "kind", "title", "goal_title", "reason", "tasks")})
+    return out
+
+
+@router.get("/goal-links")
+async def goal_links(organization_id: str = Query(...), current_user=Depends(get_current_user)):
+    """Roger's suggestions for today: groups of related tasks (one new goal) and tasks that fit an existing goal. Built once a day."""
+    from ..core import capture_analysis as ca
+    from ..core import goal_links as gl
+    from ..core import team_watch as tw
+
+    db = _db()
+    uid = await _owner(db, organization_id, current_user)
+    email = user_email(current_user)
+    day = today_local().isoformat()
+    _ensure_day(db, organization_id, uid, email, day)
+    cached = (_day_doc(db, organization_id, uid, day) or {}).get("link_suggestions")
+    if cached is None:
+        tasks, goals = gl.free_tasks(db, organization_id), gl.active_goals(db, organization_id)
+        members, dismissed = tw._members(db, organization_id), _dismissed(db, uid, email)
+        items, source = [], "rules"
+        if ca.llm_available() and tasks:
+            _ai_budget(uid)
+            found = await gl.ai_find(tasks, goals, members)
+            items = gl.build(found, tasks, goals, members, dismissed) if found else []
+            source = "ai" if items else "rules"
+        if not items and tasks:
+            items = gl.build(gl.rule_find(tasks, goals), tasks, goals, members, dismissed)
+        db.daily_checkins.update_one(
+            {"organization_id": organization_id, "user_id": uid, "date": day, "link_suggestions": {"$exists": False}},
+            {"$set": {"link_suggestions": {"items": items, "source": source, "built_at": datetime.utcnow()}}})
+        cached = (_day_doc(db, organization_id, uid, day) or {}).get("link_suggestions") or {"items": items, "source": source}
+    return {"suggestions": _still_free(db, organization_id, cached["items"]), "source": cached.get("source", "rules")}
+
+
+@router.post("/goal-links/apply")
+async def goal_links_apply(body: LinkApply, current_user=Depends(get_current_user)):
+    """The owner said yes. A group becomes one new goal (owned by the owner) with the tasks linked to it; a merge links one task to
+    an existing goal. Only the goal link of a task changes. Nobody is notified. The suggestion comes from the saved list, never from the page."""
+    db = _db()
+    uid = await _owner(db, body.organization_id, current_user)
+    org, email = body.organization_id, user_email(current_user)
+    day = today_local().isoformat()
+    items = ((_day_doc(db, org, uid, day) or {}).get("link_suggestions") or {}).get("items") or []
+    item = next((i for i in items if i["id"] == body.suggestion_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="That suggestion is not on today's list")
+    if item["state"] == "done":
+        return {"applied": 0, "already": True}
+    if not _set_link_state(db, org, uid, day, item["id"], "open", "applying").modified_count:
+        raise HTTPException(status_code=409, detail="That suggestion is being applied or was dismissed")
+    try:
+        oids = [ObjectId(i) for i in item["task_ids"] if ObjectId.is_valid(i)]
+        free = list(db.tasks.find({"_id": {"$in": oids}, "organization_id": org, "goal_id": {"$in": [None, ""]}}))
+        goal_id, goal_title = item.get("goal_id"), item.get("goal_title") or item["title"]
+        if item["kind"] == "merge":
+            if not db.goals.find_one({"_id": ObjectId(goal_id), "organization_id": org}):
+                raise HTTPException(status_code=409, detail="That goal no longer exists")
+        elif len(free) >= 2:
+            goal_id, goal_title = _make_group_goal(db, org, uid, email, free, (body.title or "").strip() or item["title"])
+        if not free or (item["kind"] == "group" and len(free) < 2):
+            _set_link_state(db, org, uid, day, item["id"], "applying", "done", {"gone": True})
+            return {"applied": 0, "already": False, "gone": True}
+        now = datetime.utcnow()
+        db.tasks.update_many({"_id": {"$in": [t["_id"] for t in free]}, "goal_id": {"$in": [None, ""]}}, {"$set": {"goal_id": goal_id, "updated_at": now}})
+    except Exception:
+        _set_link_state(db, org, uid, day, item["id"], "applying", "open")
+        raise
+    _set_link_state(db, org, uid, day, item["id"], "applying", "done", {"goal_id": goal_id})
+    return {"applied": len(free), "already": False, "goal_id": goal_id, "goal_title": goal_title}
+
+
+def _make_group_goal(db, org: str, uid: str, email: str | None, tasks: list[dict], title: str) -> tuple[str, str]:
+    """One new goal for a group of tasks. Written directly (no notifications, no provider sync): the owner owns it, the tasks keep their assignees."""
+    from ..core.identity import canonical_assignee_payload
+    from ..core.owner_alerts import as_naive_utc
+
+    title = re.sub(r"\s+", " ", title).strip()[:120] or "Related tasks"
+    canon = canonical_assignee_payload(db, org, assignee_email=email)
+    rank = {"urgent": 3, "high": 2, "medium": 1, "low": 0}
+    top = max(tasks, key=lambda t: rank.get(str(t.get("priority") or "medium").lower(), 1))
+    depts = [t.get("department") for t in tasks if t.get("department")]
+    dues = [d for d in (as_naive_utc(t.get("due_date")) for t in tasks) if d]
+    now = datetime.utcnow()
+    doc = {"title": title, "description": f"Grouped by Roger from {len(tasks)} related tasks.", "priority": str(top.get("priority") or "medium").lower(),
+           "timeline": None, "due_date": max(dues).date().isoformat() if dues else None,
+           "department": max(set(depts), key=depts.count) if depts else None,
+           "assignee_id": canon["assignee_id"], "assignee_name": canon["assignee_name"], "assignee_email": canon["assignee_email"],
+           "reviewer_id": [], "reviewer_name": [], "organization_id": org, "created_by": uid, "status": "active", "goal_type": "short_term",
+           "duration": "one_time", "end_date": None, "parent_goal_id": None, "sub_goal_ids": [], "is_default": False, "industry": "",
+           "micro_vertical": "", "source": LINK_SOURCE, "created_at": now, "updated_at": now}
+    return str(db.goals.insert_one(doc).inserted_id), title
+
+
+@router.post("/goal-links/dismiss")
+async def goal_links_dismiss(body: LinkDismiss, current_user=Depends(get_current_user)):
+    """The owner said no. Roger remembers and does not suggest the same thing again."""
+    db = _db()
+    uid = await _owner(db, body.organization_id, current_user)
+    org, email = body.organization_id, user_email(current_user)
+    day = today_local().isoformat()
+    items = ((_day_doc(db, org, uid, day) or {}).get("link_suggestions") or {}).get("items") or []
+    item = next((i for i in items if i["id"] == body.suggestion_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="That suggestion is not on today's list")
+    _set_link_state(db, org, uid, day, item["id"], "open", "dismissed")
+    kept = (list(_dismissed(db, uid, email)) + [item["key"]])[-MAX_DISMISSED:]
+    _save_prefs(db, uid, email, {"link_dismissed": list(dict.fromkeys(kept))})
+    return {"dismissed": True}
 
 
 # ---------------------------------------------------------------- suggestions (A, B, C)

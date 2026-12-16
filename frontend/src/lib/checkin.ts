@@ -63,6 +63,19 @@ export interface Script {
   goal_check: { count: number; intro: string; ask: string } | null;
   /** How many people look like they are falling behind (the names come from `team`). */
   team: { count: number };
+  /** Whether Roger has related tasks or goals worth looking at (the suggestions themselves come from `goalLinks`). */
+  links: { possible: boolean };
+}
+
+/** Roger's idea: group related tasks into one new goal, or merge one task into an existing goal. */
+export interface LinkSuggestion {
+  id: string;
+  kind: "group" | "merge";
+  /** The proposed name of the new goal (group) or the title of the existing goal (merge). */
+  title: string;
+  goal_title: string | null;
+  reason: string;
+  tasks: { id: string; title: string; who: string }[];
 }
 
 export interface TeamPerson {
@@ -117,5 +130,9 @@ export const checkinApi = {
     call<{ sent: boolean; already: boolean; to: string }>("/team-watch/notify", send("POST", { organization_id: org, employee_email, to })),
   teamAssignManager: (org: string, employee_email: string, manager_email: string) =>
     call<{ assigned: boolean; manager_name: string }>("/team-watch/assign-manager", send("POST", { organization_id: org, employee_email, manager_email })),
+  goalLinks: (org: string) => call<{ suggestions: LinkSuggestion[]; source: "ai" | "rules" }>(`/goal-links?organization_id=${encodeURIComponent(org)}`),
+  goalLinkApply: (org: string, suggestion_id: string, title?: string) =>
+    call<{ applied: number; already: boolean; gone?: boolean; goal_id?: string; goal_title?: string }>("/goal-links/apply", send("POST", { organization_id: org, suggestion_id, title })),
+  goalLinkDismiss: (org: string, suggestion_id: string) => call<{ dismissed: boolean }>("/goal-links/dismiss", send("POST", { organization_id: org, suggestion_id })),
   saveGoal: (org: string) => call<{ saved: boolean; already: boolean }>("/save-goal", send("POST", { organization_id: org })),
 };

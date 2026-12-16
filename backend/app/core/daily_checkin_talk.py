@@ -107,7 +107,7 @@ def _clean(text) -> str:
 
 
 def build_context(db, org: str, uid: str, today: date, streak: int, engage_set: bool, digest: dict | None = None,
-                  goal_check: dict | None = None, team_count: int = 0) -> dict:
+                  goal_check: dict | None = None, team_count: int = 0, links_possible: bool = False) -> dict:
     """The facts the script is built from. Only the owner's own data, nothing guessed."""
     today_iso = today.isoformat()
     docs = list(db.daily_checkins.find({"organization_id": org, "user_id": uid}).sort("date", -1).limit(LOOKBACK))
@@ -174,6 +174,7 @@ def build_context(db, org: str, uid: str, today: date, streak: int, engage_set: 
         "digest": digest or {},
         "goal_check": goal_check or {},
         "team_count": team_count,
+        "links_possible": links_possible,
     }
 
 
@@ -380,6 +381,7 @@ def rule_script(ctx: dict) -> dict:
         "digest": dline,
         "goal_check": _goal_check(ctx),
         "team": {"count": ctx["team_count"]},
+        "links": {"possible": bool(ctx.get("links_possible"))},
         "source": "rules",
     }
 

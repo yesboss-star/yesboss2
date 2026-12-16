@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type SugSource, type TeamPerson, type TeamState } from "@/lib/checkin";
+import { checkinApi, type CheckIn, type CheckInState, type Engage, type Mood, type Script, type SnoozeMode, type LinkSuggestion, type SugSource, type TeamPerson, type TeamState } from "@/lib/checkin";
 
 /** The owner's daily 5-minute check-in: a short chat. Every answer is saved to the database as soon as it is given. */
 
@@ -11,8 +11,9 @@ type Step =
   | "" | "greet" | "engage" | "days" | "mood" | "moodText" | "followup" | "carry" | "prios" | "goal"
   | "sugAsk" | "sugWrite" | "sugPick" | "open" | "done" | "later"
   | "goalCheck" | "goalCheckText"
+  | "linkAsk" | "linkRename" | "linkConfirm"
   | "team" | "teamList" | "teamPerson" | "teamSend" | "teamNoMgr" | "teamConfirm" | "teamPickMgr";
-type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "goalcheck" | "team" | "sug" | "open";
+type Phase = "engage" | "mood" | "followup" | "prios" | "goal" | "goalcheck" | "links" | "team" | "sug" | "open";
 interface Msg { id: number; from: "bot" | "me"; text: string }
 
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -82,6 +83,13 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
   const [sentTo, setSentTo] = useState<Record<string, string>>({});
   const [teamBusy, setTeamBusy] = useState(false);
   const teamDone = useRef(false);
+  // Roger's goal suggestions: related tasks -> one goal, or one task -> an existing goal
+  const [links, setLinks] = useState<LinkSuggestion[]>([]);
+  const [linkIdx, setLinkIdx] = useState(0);
+  const [linkTitle, setLinkTitle] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const linksDone = useRef(false);
+  const linksFn = useRef<(prefix: string[]) => void>(() => undefined);   // goNext and linksStart call each other; this breaks the loop
 
   // everything answered today; the ref is always current inside timers
   const ans = useRef<CheckIn>({ ...(state.checkin || {}) });
@@ -137,11 +145,12 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     if (p === "prios") return !!a.priorities?.length;
     if (p === "goal") return !!a.weekly_goal;
     if (p === "goalcheck") return !sc?.goal_check || !!a.goal_check;
+    if (p === "links") return !sc?.links?.possible || linksDone.current;
     if (p === "team") return !sc?.team?.count || teamDone.current;
     if (p === "sug") return !!a.suggestion;
     return !!a.open_answer;
   };
-  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "goalcheck", "team", "sug", "open"];
+  const ORDER: Phase[] = ["engage", "mood", "followup", "prios", "goal", "goalcheck", "links", "team", "sug", "open"];
   /** The question for a phase: today's personal wording if the backend sent it, else the built-in line. */
   const copy = (p: Phase): { lines: string[]; step: Step } => {
     const sc = scriptRef.current;
@@ -152,6 +161,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
       case "prios": return { lines: [sc?.q.prios || "Now the big one: what are your top 5 to 10 priorities right now? 🎯"], step: "prios" };
       case "goal": return { lines: [sc?.q.goal || "Now your weekly goal. Just a line, or even half a line, is fine ✍️"], step: "goal" };
       case "goalcheck": return { lines: sc?.goal_check ? [sc.goal_check.intro, sc.goal_check.ask] : [], step: "goalCheck" };
+      case "links": return { lines: [], step: "linkAsk" };   // never shown as is: goNext fetches Roger's suggestions first
       case "team": {
         const n = sc?.team?.count || 0;
         return { lines: [`${n === 1 ? "One person looks" : `${n} people look`} like they are falling behind 👀 Want a quick look, with likely reasons and a plan?`], step: "team" };
@@ -176,6 +186,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     const from = after === "start" ? -1 : ORDER.indexOf(after);
     const nxt = ORDER.slice(from + 1).find((p) => !asked(p));
     if (!nxt) { finish(prefix); return; }
+    if (nxt === "links") { linksFn.current(prefix); return; }
     const c = copy(nxt);
     say([...prefix, ...c.lines], c.step);
   };
@@ -309,6 +320,71 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
     goNext("goalcheck", ["Noted 📝 I'll keep that in mind."]);
   };
   const goalCheckSkip = () => { me("Skip"); goNext("goalcheck", ["All good 👍"]); };
+
+  // Roger's suggestions: tasks that belong together. Nothing changes until the owner says yes and confirms.
+  const linkLines = (s: LinkSuggestion) => s.kind === "group"
+    ? [`These ${s.tasks.length} tasks look related 🔗\n${s.tasks.map((t) => `• ${t.title} (${t.who})`).join("\n")}${s.reason ? `\n\nWhy: ${s.reason}` : ""}`,
+       `Make them one goal called “${s.title}”?`]
+    : [`“${s.tasks[0].title}” (${s.tasks[0].who}) looks related to your goal “${s.title}” 🎯${s.reason ? `\n\nWhy: ${s.reason}` : ""}`, "Merge them?"];
+  const showLink = (list: LinkSuggestion[], i: number, prefix: string[] = []) => {
+    setLinks(list);
+    setLinkIdx(i);
+    setLinkTitle(list[i].title);
+    say([...prefix, ...(i === 0 ? [`Roger here 🔗 I found ${list.length === 1 ? "something that belongs together" : `${list.length} things that belong together`}.`] : []), ...linkLines(list[i])], "linkAsk");
+  };
+  async function linksStart(prefix: string[]) {
+    linksDone.current = true;
+    setTyping(true);
+    setStep("");
+    let list: LinkSuggestion[] = [];
+    try { list = (await Promise.race([checkinApi.goalLinks(orgId).then((r) => r.suggestions), wait(20000, [] as LinkSuggestion[])])) || []; } catch { /* skip quietly */ }
+    if (!list.length) { goNext("links", prefix); return; }
+    showLink(list, 0, prefix);
+  }
+  useEffect(() => { linksFn.current = (p) => { void linksStart(p); }; });
+  const nextLink = (reply: string) => {
+    if (linkIdx + 1 < links.length) showLink(links, linkIdx + 1, [reply]);
+    else goNext("links", [reply]);
+  };
+  const cur = links[linkIdx];
+  const linkYes = () => {
+    if (!cur) return;
+    me(cur.kind === "group" ? "Yes, create the goal" : "Yes, merge");
+    say([cur.kind === "group"
+      ? `Are you sure? I'll create the goal “${linkTitle}” (owned by you) and link these ${cur.tasks.length} tasks to it. The tasks keep their people, and nobody is notified.`
+      : `Are you sure? I'll link “${cur.tasks[0].title}” to the goal “${cur.title}”. Nothing else changes, and nobody is notified.`], "linkConfirm");
+  };
+  const linkNo = () => {
+    if (!cur) return;
+    me(cur.kind === "group" ? "Not these" : "No");
+    void checkinApi.goalLinkDismiss(orgId, cur.id).catch(() => undefined);
+    nextLink("Okay, I won't suggest that again 👍");
+  };
+  const linkSkipAll = () => { me("Skip the rest"); goNext("links", ["Okay, maybe later 👍"]); };
+  const linkRenameGo = () => {
+    const t = tidy(linkTitle);
+    if (!t) return;
+    me(t);
+    setLinkTitle(t);
+    say([`Okay, “${t}”. Create it with these ${cur?.tasks.length} tasks?`], "linkAsk");
+  };
+  const linkDo = async () => {
+    if (!cur) return;
+    me("Yes, do it");
+    setLinkBusy(true);
+    setStep("");
+    try {
+      const r = await checkinApi.goalLinkApply(orgId, cur.id, cur.kind === "group" ? tidy(linkTitle) : undefined);
+      const reply = r.gone || !r.applied
+        ? "Those tasks changed in the meantime, so I did nothing 👍"
+        : cur.kind === "group" ? `Done ✅ “${r.goal_title}” is now a goal with ${r.applied} tasks.` : `Done ✅ Linked to “${cur.title}”.`;
+      setLinkBusy(false);
+      nextLink(reply);
+    } catch {
+      setLinkBusy(false);
+      say(["I couldn't do that just now 🙏 Try again?"], "linkConfirm");
+    }
+  };
 
   // the team: who is falling behind, why, and what to do (suggestions only; nothing is created or changed)
   const bullets = (xs: string[]) => xs.map((x) => `• ${x}`).join("\n");
@@ -463,7 +539,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
       <div className="flex items-center gap-2.5 border-b-[2.5px] border-outline bg-[#FFD93D] px-3 py-2.5 text-[#111]">
         <div className="grid h-10 w-10 flex-none place-items-center rounded-2xl border-[2.5px] border-[#111] bg-white"><Bot className="h-6 w-6" /></div>
         <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-extrabold leading-tight">YesBoss Bot</div>
+          <div className="text-[15px] font-extrabold leading-tight">Roger</div>
           <div className="text-xs font-semibold leading-tight opacity-75">5-min daily check-in{streak > 0 ? ` · Day ${streak} 🔥` : ""}</div>
         </div>
         <button type="button" onClick={() => setMenu((v) => !v)} aria-haspopup="true" aria-expanded={menu} className={cn(chip, smallChip, pastel, "!bg-white")}>Later</button>
@@ -648,6 +724,33 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
                 <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={draftEmpty} onClick={goalCheckSend}>Send</button>
               </div>
             </>
+          )}
+
+          {step === "linkAsk" && cur && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} onClick={linkYes}>{cur.kind === "group" ? "Yes, create goal" : "Yes, merge"}</button>
+              {cur.kind === "group" && <button type="button" className={cn(chip, pastel, "!bg-[#C9A7FF]")} onClick={() => { me("Change the name"); say(["What should the goal be called?"], "linkRename"); }}>✏️ Change name</button>}
+              <button type="button" className={chip} onClick={linkNo}>{cur.kind === "group" ? "Not these" : "No"}</button>
+              {links.length > linkIdx + 1 && <button type="button" className={chip} onClick={linkSkipAll}>Skip the rest</button>}
+            </div>
+          )}
+
+          {step === "linkRename" && cur && (
+            <>
+              <input className={field} type="text" maxLength={120} value={linkTitle} autoFocus onChange={(e) => setLinkTitle(e.target.value)}
+                onKeyDown={(e) => enterKey(e, linkRenameGo)} aria-label="Goal name" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className={chip} onClick={() => { me("Cancel"); setLinkTitle(cur.title); say(["No problem 👍"], "linkAsk"); }}>Cancel</button>
+                <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} disabled={!tidy(linkTitle)} onClick={linkRenameGo}>Use this name</button>
+              </div>
+            </>
+          )}
+
+          {step === "linkConfirm" && cur && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={cn(chip, pastel, "!bg-[#B6F36B]")} disabled={linkBusy} onClick={linkDo}>Yes, do it</button>
+              <button type="button" className={chip} onClick={() => { me("Cancel"); say(["Okay, nothing changed 👍"], "linkAsk"); }}>Cancel</button>
+            </div>
           )}
 
           {step === "team" && (

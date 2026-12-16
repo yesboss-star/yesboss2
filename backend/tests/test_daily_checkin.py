@@ -745,3 +745,172 @@ def test_a_big_company_is_fast_enough(world):
     people = tw.underperformers(world.db, world.org)
     tw.ungoaled(world.db, world.org)
     assert len(people) <= 3 and time.time() - start < 8                            # mongomock is far slower than a real database
+
+
+# ================================================================ Roger: related tasks -> one goal, or merge into a goal
+import json as _json  # noqa: E402
+
+import app.core.goal_links as gl  # noqa: E402
+
+
+def goal(world, title, status="active", **extra):
+    world.db.goals.insert_one({"title": title, "status": status, "organization_id": world.org, "created_at": datetime.utcnow(), **extra})
+    return str(world.db.goals.find_one({"title": title})["_id"])
+
+
+def acme(world):
+    """Three related tasks of two people, plus one unrelated."""
+    named(world)
+    task(world, EMP[1], age=1, title="Acme renewal proposal draft", priority="high", department="Sales")
+    task(world, MGR_EMAIL, age=2, title="Acme renewal contract review", department="Sales")
+    task(world, EMP[1], age=3, title="Prepare Acme renewal pricing", department="Sales")
+    task(world, EMP[1], age=4, title="Book office plants")
+
+
+def links(world):
+    return world.c.get(f"{API}/goal-links", params={"organization_id": world.org}).json()
+
+
+def link_apply(world, sid, **extra):
+    return world.c.post(f"{API}/goal-links/apply", json={"organization_id": world.org, "suggestion_id": sid, **extra})
+
+
+def link_dismiss(world, sid):
+    return world.c.post(f"{API}/goal-links/dismiss", json={"organization_id": world.org, "suggestion_id": sid})
+
+
+def test_rules_group_related_tasks_and_leave_the_unrelated_alone(world):
+    acme(world)
+    r = links(world)
+    assert r["source"] == "rules" and len(r["suggestions"]) == 1
+    s = r["suggestions"][0]
+    assert s["kind"] == "group" and sorted(t["title"] for t in s["tasks"]) == [
+        "Acme renewal contract review", "Acme renewal proposal draft", "Prepare Acme renewal pricing"]
+    assert s["title"] and s["reason"] and {t["who"] for t in s["tasks"]} == {"Emma Employee", "Mark Manager"}
+
+
+def test_rules_suggest_merging_a_task_into_a_matching_goal(world):
+    acme(world)
+    gid = goal(world, "Acme renewal programme")
+    s = next(x for x in links(world)["suggestions"] if x["kind"] == "merge" or x["kind"] == "group")
+    kinds = {x["kind"] for x in links(world)["suggestions"]}
+    assert "merge" in kinds and s is not None
+    m = next(x for x in links(world)["suggestions"] if x["kind"] == "merge")
+    assert m["goal_title"] == "Acme renewal programme" and gid
+
+
+def test_yes_creates_one_goal_owned_by_the_owner_and_links_the_tasks_quietly(world):
+    acme(world)
+    s = links(world)["suggestions"][0]
+    before_notifs = world.db.notifications.count_documents({})
+    r = link_apply(world, s["id"], title="  Acme   renewal  push ").json()
+    assert r["applied"] == 3 and r["goal_title"] == "Acme renewal push"
+    g = world.db.goals.find_one({"title": "Acme renewal push"})
+    assert g["source"] == "roger_group" and g["status"] == "active" and g["assignee_email"] == OWNER[1] and g["priority"] == "high"
+    assert g["department"] == "Sales" and g["organization_id"] == world.org
+    linked = list(world.db.tasks.find({"goal_id": str(g["_id"])}))
+    assert len(linked) == 3 and {t["assignee_email"][0] if isinstance(t["assignee_email"], list) else t["assignee_email"] for t in linked} == {EMP[1], MGR_EMAIL}
+    assert world.db.tasks.find_one({"title": "Book office plants"}).get("goal_id") is None
+    assert world.db.notifications.count_documents({}) == before_notifs                 # nobody is told
+    assert link_apply(world, s["id"]).json() == {"applied": 0, "already": True}         # a second tap changes nothing
+    assert world.db.goals.count_documents({"source": "roger_group"}) == 1
+    assert links(world)["suggestions"] == []
+
+
+def test_yes_on_a_merge_only_sets_the_goal_link(world):
+    acme(world)
+    gid = goal(world, "Acme renewal programme")
+    m = next(x for x in links(world)["suggestions"] if x["kind"] == "merge")
+    goals_before = world.db.goals.count_documents({})
+    r = link_apply(world, m["id"]).json()
+    assert r["applied"] == 1 and r["goal_id"] == gid and world.db.goals.count_documents({}) == goals_before
+    assert world.db.tasks.count_documents({"goal_id": gid}) == 1
+
+
+def test_no_is_remembered_and_not_suggested_again(world):
+    acme(world)
+    s = links(world)["suggestions"][0]
+    assert link_dismiss(world, s["id"]).json() == {"dismissed": True}
+    assert links(world)["suggestions"] == []
+    assert link_apply(world, s["id"]).status_code == 409                               # a dismissed one cannot be applied
+    world.db.daily_checkins.delete_many({})                                            # tomorrow: the list is built again
+    assert links(world)["suggestions"] == []                                           # but the same group does not come back
+
+
+def test_tasks_that_got_a_goal_meanwhile_drop_out(world):
+    acme(world)
+    links(world)
+    one = world.db.tasks.find_one({"title": "Acme renewal contract review"})
+    world.db.tasks.update_one({"_id": one["_id"]}, {"$set": {"goal_id": "g-other"}})
+    r = links(world)["suggestions"]
+    assert len(r) == 1 and len(r[0]["tasks"]) == 3                                     # still 2 free: listed, but ...
+    s = r[0]
+    done = link_apply(world, s["id"]).json()
+    assert done["applied"] == 2 and world.db.tasks.find_one({"_id": one["_id"]})["goal_id"] == "g-other"   # the task that moved is untouched
+
+
+def test_only_the_owner_and_only_todays_saved_suggestions(world):
+    acme(world)
+    s = links(world)["suggestions"][0]
+    assert link_apply(world, "s9").status_code == 404
+    world.login(EMP)
+    assert world.c.get(f"{API}/goal-links", params={"organization_id": world.org}).status_code == 403
+    assert link_apply(world, s["id"]).status_code == 403
+    assert link_dismiss(world, s["id"]).status_code == 403
+    world.login(OWNER)
+    assert world.db.goals.count_documents({"source": "roger_group"}) == 0
+
+
+def test_the_ai_finds_groups_and_merges_and_made_up_ids_are_ignored(world, monkeypatch):
+    acme(world)
+    gid = goal(world, "Grow revenue")
+
+    async def fake(prompt, **k):
+        tasks = _json.loads(prompt.split("TASKS: ")[1].split("\nGOALS:")[0])
+        goals = _json.loads(prompt.split("GOALS: ")[1].split("\n\n")[0])
+        by = {t["title"]: t["id"] for t in tasks}
+        return _json.dumps({
+            "merges": [{"task": by["Prepare Acme renewal pricing"], "goal": goals[0]["id"], "reason": "Pricing drives revenue"},
+                       {"task": "t99", "goal": "g99", "reason": "made up"}],
+            "groups": [{"title": "Acme renewal", "tasks": [by["Acme renewal proposal draft"], by["Acme renewal contract review"], "t98"], "reason": "Same client"}]})
+
+    monkeypatch.setattr(ca, "llm_available", lambda: True)
+    monkeypatch.setattr(ai_client, "get_ai_response", fake)
+    r = links(world)
+    assert r["source"] == "ai"
+    kinds = sorted(s["kind"] for s in r["suggestions"])
+    assert kinds == ["group", "merge"]
+    group = next(s for s in r["suggestions"] if s["kind"] == "group")
+    assert group["title"] == "Acme renewal" and len(group["tasks"]) == 2               # the made-up t98 was dropped
+    merge = next(s for s in r["suggestions"] if s["kind"] == "merge")
+    assert merge["goal_title"] == "Grow revenue" and merge["tasks"][0]["title"] == "Prepare Acme renewal pricing" and gid
+
+
+def test_when_the_ai_is_down_or_talks_nonsense_the_rules_take_over(world, monkeypatch):
+    acme(world)
+
+    async def junk(prompt, **k):
+        return "sorry, I cannot do that"
+
+    monkeypatch.setattr(ca, "llm_available", lambda: True)
+    monkeypatch.setattr(ai_client, "get_ai_response", junk)
+    r = links(world)
+    assert r["source"] == "rules" and r["suggestions"] and r["suggestions"][0]["kind"] == "group"
+
+
+def test_at_most_three_suggestions_and_the_owners_own_list_is_left_out(world):
+    named(world)
+    for topic in ("zebra stripes", "comet orbit", "maple syrup", "river delta"):
+        for n in ("first", "second"):
+            task(world, EMP[1], title=f"{topic} {n}")
+    for i in (1, 2):
+        task(world, EMP[1], title="zulu rollout checklist", source="daily_checkin")
+    r = links(world)["suggestions"]
+    assert len(r) == 3 and all("zulu" not in t["title"] for s in r for t in s["tasks"])
+
+
+def test_the_script_says_when_roger_has_something_to_look_at(world):
+    assert script(world)["links"] == {"possible": False}
+    world.db.daily_checkins.delete_many({})
+    acme(world)
+    assert script(world)["links"] == {"possible": True}
