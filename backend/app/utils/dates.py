@@ -32,6 +32,21 @@ def normalize_due_date(value):
     return v
 
 
+def google_due_change(current_due, google_due):
+    """The new due date to store when someone moved a task's deadline in Google Tasks, else None.
+
+    Google keeps a date only (midnight UTC), so only the calendar date is compared: a task due
+    "2026-12-22T17:00:00" in YesBoss that Google shows as 2026-12-22 has not changed. A task with no
+    due date in Google is left alone, since it may simply never have been pushed with one.
+    """
+    new_day = str(google_due or "").strip()[:10]
+    if not _DATE_ONLY.match(new_day):
+        return None
+    if str(current_due or "").strip()[:10] == new_day:
+        return None
+    return normalize_due_date(new_day)
+
+
 DEFAULT_DUE_WORKING_DAYS = 3
 
 

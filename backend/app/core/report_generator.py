@@ -399,6 +399,139 @@ def generate_cliq_rollup(db: Any, org_id: str, reports: list[dict]) -> dict[str,
     }
 
 
+def pulse_flowables(pulse: dict | None, styles: dict) -> list:
+    """The "This week at a glance" block for a report PDF: five tiles and what needs the owner (empty without a pulse).
+    `styles` holds the report's own 'section', 'name', 'body' and 'muted' paragraph styles."""
+    from reportlab.lib import colors
+    from reportlab.lib.units import inch
+    from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
+
+    tiles = (pulse or {}).get("tiles") or []
+    if not tiles:
+        return []
+
+    def esc(text: Any) -> str:
+        # the PDF's built-in font has no rupee sign (it would print as a black box), so it is written "Rs "
+        return str(text or "").replace("₹", "Rs ").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    tone_color = {"good": "#16a34a", "warn": "#d97706", "bad": "#dc2626", "neutral": "#64748b"}
+    out: list = [Paragraph("This week at a glance", styles["section"])]
+    rows, marks = [], []
+    for i, t in enumerate(tiles):
+        color = tone_color.get(t.get("tone"), tone_color["neutral"])
+        change = t.get("change")
+        move = ""
+        if change:
+            arrow = {1: "&#9650; ", -1: "&#9660; "}.get(change.get("direction"), "")
+            move = f'<br/><font size="7" color="{tone_color.get(change.get("tone"), tone_color["neutral"])}">{arrow}{esc(change["text"])}</font>'
+        rows.append([
+            Paragraph(f"<b>{esc(t['label'])}</b>", styles["body"]),
+            Paragraph(f'<font color="{color}"><b>{esc(t["display"])}</b></font>{move}', styles["body"]),
+            Paragraph(esc(t.get("detail")), styles["body"]),
+        ])
+        marks.append(("LINEBEFORE", (0, i), (0, i), 3, colors.HexColor(color)))
+    tbl = Table(rows, colWidths=[1.45 * inch, 1.45 * inch, 3.2 * inch])
+    tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4), ("LINEBELOW", (0, 0), (-1, -2), 0.4, colors.HexColor("#e2e8f0")), *marks,
+    ]))
+    out.append(tbl)
+    if pulse.get("needs_you"):
+        out.append(Paragraph("Needs you this week", styles["name"]))
+        for line in pulse["needs_you"]:
+            out.append(Paragraph(f"&bull; {esc(line)}", styles["body"]))
+    for line in pulse.get("notes") or []:
+        out.append(Paragraph(f"<i>{esc(line)}</i>", styles["muted"]))
+    out.append(Spacer(1, 10))
+    out.extend(_money_flowables((pulse.get("sections") or {}).get("money"), styles, esc, tone_color))
+    out.extend(_goals_flowables((pulse.get("sections") or {}).get("goals"), styles, esc, tone_color))
+    return out
+
+
+def _money_flowables(money: dict | None, styles: dict, esc, tone_color: dict) -> list:
+    """The "Money" block: the month's figures, who owes most and any expense that jumped."""
+    from reportlab.platypus import Paragraph, Spacer
+
+    if not money or money.get("error"):
+        return []
+    out: list = [Paragraph("Money", styles["section"])]
+    if not money.get("available"):
+        out.append(Paragraph(esc(money.get("why") or "Zoho Books is not connected."), styles["body"]))
+        out.append(Spacer(1, 10))
+        return out
+    for ln in money.get("lines") or []:
+        color = tone_color.get(ln.get("tone"), tone_color["neutral"])
+        out.append(Paragraph(f'<b>{esc(ln["label"])}:</b> <font color="{color}"><b>{esc(ln["display"])}</b></font><br/>'
+                             f'<font size="8" color="#64748b">{esc(ln.get("detail"))}</font>', styles["body"]))
+    if money.get("unpaid"):
+        out.append(Paragraph("Customers with the most overdue", styles["name"]))
+        for u in money["unpaid"]:
+            out.append(Paragraph(f"&bull; {esc(u['customer'])}: {esc(u['display'])}", styles["body"]))
+    out.append(Paragraph("Expenses that jumped", styles["name"]))
+    if money.get("jumps"):
+        for j in money["jumps"]:
+            out.append(Paragraph(f"&bull; {esc(j['label'])}: {esc(j['display'])}", styles["body"]))
+    else:
+        out.append(Paragraph(esc(money.get("jumps_note") or "None."), styles["body"]))
+    for line in money.get("notes") or []:
+        out.append(Paragraph(f"<i>{esc(line)}</i>", styles["muted"]))
+    out.append(Spacer(1, 10))
+    return out
+
+
+def _goals_flowables(goals: dict | None, styles: dict, esc, tone_color: dict) -> list:
+    """The "Goals" block: how far along each open goal is, days left, a forecast and the blocker."""
+    from reportlab.platypus import Paragraph, Spacer
+
+    if not goals or goals.get("error"):
+        return []
+    out: list = [Paragraph("Goals", styles["section"])]
+    if not goals.get("goals"):
+        out.append(Paragraph("There are no open goals yet.", styles["body"]))
+        out.append(Spacer(1, 10))
+        return out
+    for g in goals["goals"]:
+        color = tone_color.get(g.get("tone"), tone_color["neutral"])
+        progress = f"{g['percent']}% done ({g['done']} of {g['total']} tasks)" if g.get("percent") is not None else "No tasks yet"
+        left = ""
+        if g.get("days_left") is not None:
+            left = f" &middot; {g['days_left']} days left" if g["days_left"] >= 0 else f" &middot; {-g['days_left']} days past its date"
+        out.append(Paragraph(f'<font color="{color}"><b>{esc(g["title"])}</b></font>', styles["name"]))
+        out.append(Paragraph(f"{esc(progress)}{left}. {esc(g.get('status_line'))}", styles["body"]))
+        if g.get("forecast"):
+            out.append(Paragraph(f"<b>Forecast:</b> {esc(g['forecast'])}", styles["body"]))
+        if g.get("blocker"):
+            out.append(Paragraph(f"<b>In the way:</b> {esc(g['blocker'])}", styles["body"]))
+    if goals.get("more"):
+        out.append(Paragraph(f"and {goals['more']} more open goals", styles["body"]))
+    if goals.get("note"):
+        out.append(Paragraph(f"<i>{esc(goals['note'])}</i>", styles["muted"]))
+    out.append(Spacer(1, 10))
+    return out
+
+
+def owner_list_flowables(pulse: dict | None, styles: dict) -> list:
+    """The "Waiting on you" block (empty without a pulse)."""
+    from reportlab.platypus import Paragraph, Spacer
+
+    owner = ((pulse or {}).get("sections") or {}).get("owner_list")
+    if not owner or owner.get("error"):
+        return []
+
+    def esc(text: Any) -> str:
+        return str(text or "").replace("₹", "Rs ").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    out: list = [Paragraph("Waiting on you", styles["section"])]
+    if not owner.get("groups"):
+        out.append(Paragraph("Nothing is waiting on you right now.", styles["body"]))
+    for g in owner["groups"]:
+        out.append(Paragraph(f"{esc(g['label'])} ({g['count']})", styles["name"]))
+        for item in g["items"]:
+            out.append(Paragraph(f"&bull; {esc(item)}", styles["body"]))
+    out.append(Spacer(1, 10))
+    return out
+
+
 def watch_flowables(watch: dict | None, styles: dict) -> list:
     """The "Needs attention this week" block for a report PDF (an empty list when there is no watch).
     `styles` holds the report's own 'section', 'name', 'body' and 'muted' paragraph styles."""
@@ -435,9 +568,11 @@ def watch_flowables(watch: dict | None, styles: dict) -> list:
     return out
 
 
-def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss", watch: dict | None = None) -> bytes:
+def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss", watch: dict | None = None,
+                             pulse: dict | None = None) -> bytes:
     """Build a single department-wise PDF from a list of employee report dicts.
-    `watch` (core/performance_watch.py) adds a "Needs attention this week" block on the first page."""
+    `pulse` (core/weekly_pulse.py) adds a "This week at a glance" block and `watch` (core/performance_watch.py) a
+    "Needs attention this week" block on the first page."""
     import io
 
     from reportlab.lib import colors
@@ -469,10 +604,13 @@ def generate_weekly_dept_pdf(reports: list[dict], org_name: str = "YesBoss", wat
     story = []
     story.append(Paragraph(org_name, title_style))
     story.append(Paragraph("Weekly Performance Report — Department-wise", subtitle_style))
-    story.extend(watch_flowables(watch, {
+    first_page_styles = {
         "section": dept_style, "name": name_style, "body": body_style,
         "muted": ParagraphStyle('Muted', parent=body_style, fontSize=8, textColor=muted),
-    }))
+    }
+    story.extend(pulse_flowables(pulse, first_page_styles))
+    story.extend(watch_flowables(watch, first_page_styles))
+    story.extend(owner_list_flowables(pulse, first_page_styles))
 
     # Group by department (sorted), preserving insertion order within each.
     depts: dict[str, list[dict]] = {}

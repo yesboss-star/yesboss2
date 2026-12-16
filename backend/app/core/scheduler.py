@@ -5,7 +5,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from ..utils.dates import normalize_due_date
+from ..core.deadline_history import record_change
+from ..utils.dates import google_due_change, normalize_due_date
 from ..utils.dates import parse_meeting_dt as _parse_meeting_dt
 
 logger = logging.getLogger("yesboss.scheduler")
@@ -812,9 +813,13 @@ async def send_auto_reports():
                     continue
 
                 from ..core.performance_watch import performance_watch, summary_line
+                from ..core.weekly_pulse import build_pulse, save_values
+                from ..core.weekly_pulse import summary_line as pulse_line
 
                 watch = performance_watch(db, org_id)
-                pdf_bytes = generate_weekly_dept_pdf(reports, org_name, watch)
+                pulse = build_pulse(db, org_id, watch=watch)
+                save_values(db, org_id, datetime.utcnow(), pulse)    # so next Monday can show how each number moved
+                pdf_bytes = generate_weekly_dept_pdf(reports, org_name, watch, pulse)
                 rollup = generate_cliq_rollup(db, org_id, reports)
 
                 await create_and_deliver(
@@ -823,7 +828,7 @@ async def send_auto_reports():
                     type="report_weekly",
                     title="Weekly Performance Report",
                     message=(
-                        f"{summary_line(watch)} "
+                        f"{pulse_line(pulse)} {summary_line(watch)} "
                         f"{len(reports)} employee report(s) attached, grouped department-wise. "
                         f"Cliq: {rollup['at_risk_count']} at-risk thread(s), "
                         f"{len(rollup['escalations'])} escalation(s)."
@@ -832,6 +837,7 @@ async def send_auto_reports():
                     email=recipient_email,
                     attachments=[("Weekly-Performance-Report.pdf", pdf_bytes, "application/pdf")],
                     metadata={
+                        "pulse": {"tiles": pulse.get("tiles"), "needs_you": pulse.get("needs_you")},
                         "needs_attention": [
                             {"name": n["name"], "email": n["email"], "reasons": n["reasons"], "actions": n["actions"]}
                             for n in watch.get("needs_attention", [])
@@ -1062,9 +1068,19 @@ async def sync_google_tasks():
                     new_title = gt.get("title", "")
                     if new_title and new_title != existing.get("title"):
                         updates["title"] = new_title
+                    # A deadline moved in Google Tasks. Skipped while a change made in YesBoss is still waiting to be
+                    # pushed (pending / error), or this pull would put the old date back over it.
+                    if existing.get("google_sync_status") not in ("pending", "error"):
+                        new_due = google_due_change(existing.get("due_date"), gt.get("due"))
+                        if new_due:
+                            updates["due_date"] = new_due
                     if updates:
                         updates["updated_at"] = datetime.utcnow()
                         db.tasks.update_one({"_id": existing["_id"]}, {"$set": updates})
+                        if "due_date" in updates:
+                            # Google cannot say who moved it, only whose list the task sits in
+                            record_change(db, existing["_id"], existing.get("due_date"), updates["due_date"],
+                                          by_email=token_doc.get("email") or user_id, source="google_tasks")
                 else:
                     # Only pull in tasks created directly in Google Tasks (not pushed by yesboss).
                     notes = gt.get("notes", "") or ""

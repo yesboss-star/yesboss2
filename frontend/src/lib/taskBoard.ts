@@ -1,8 +1,8 @@
-import type { Task } from "@/stores/taskStore";
+import type { DeadlineMove, Task } from "@/stores/taskStore";
 import { daysUntil, firstAssignee, isFinished } from "@/components/TaskBoardCard";
 
-/** Tabs above the board. Owners get Everyone / Mine / Shared; employees get Mine / Shared (and My team when they manage people). */
-export type TabId = "everyone" | "mine" | "shared" | "team";
+/** Tabs above the board. Owners get Everyone / Mine / Assigned by me / Shared; employees get Mine / Assigned by me / Shared (and My team when they manage people). */
+export type TabId = "everyone" | "mine" | "assigned" | "shared" | "team";
 
 /** One filter at a time. */
 export type FilterId = "all" | "approve" | "unassigned" | "high" | "late";
@@ -22,6 +22,19 @@ export function assigneeEmails(task: Task): string[] {
 }
 
 export const isAssignedTo = (task: Task, email: string) => !!email && assigneeEmails(task).includes(lower(email));
+
+/** Who made the task. The task form stores the creator's user id, Let's Talk and the meeting tools store their email, so either counts. */
+export function isCreatedBy(task: Task, userId: string, email: string): boolean {
+  const by = lower(task.created_by);
+  return !!by && (by === lower(userId) || by === lower(email));
+}
+
+/** Tasks this person created for someone else. Tasks they made only for themselves stay under Mine. */
+export function isAssignedByMe(task: Task, userId: string, email: string): boolean {
+  if (!isCreatedBy(task, userId, email)) return false;
+  const me = lower(email);
+  return assigneeEmails(task).some((e) => e !== me);
+}
 
 /** The people a task is shared with. They can see it, comment on it and ask Task AI about it, but not change it. */
 export const reviewersOf = (task: Task): string[] => (task.reviewers || []).map(lower).filter(Boolean);
@@ -104,4 +117,24 @@ export function sharedLabel(task: Task, myEmail: string, firstNameOf: (email: st
   const others = people.filter((e) => e !== me);
   if (people.includes(me)) return others.length ? `You and ${others.length} more review` : "You review this";
   return `Shared with ${firstNameOf(others[0])}${others.length > 1 ? ` +${others.length - 1}` : ""}`;
+}
+
+/** How many times a deadline was moved from one date to another (setting a first date, or removing it, is not a move). */
+export const deadlineMoveCount = (task: Task): number => (task.due_date_history || []).filter((h) => h.from && h.to).length;
+
+const dayLabel = (day: string | null): string => {
+  if (!day) return "no date";
+  const d = new Date(`${day}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return day;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+};
+
+/** One line of the deadline history, e.g. "22 Dec → 30 Dec" with who moved it and where it was done. */
+export function describeMove(move: DeadlineMove, nameOf: (email: string) => string): { change: string; by: string; when: string } {
+  const change = !move.from ? `Set to ${dayLabel(move.to)}` : !move.to ? `Removed (was ${dayLabel(move.from)})` : `${dayLabel(move.from)} → ${dayLabel(move.to)}`;
+  const person = move.by_name || (move.by_email ? nameOf(move.by_email) : "");
+  const by = move.source === "google_tasks" ? `Changed in Google Tasks${person ? `, in ${person}'s list` : ""}` : person ? `By ${person}` : "By someone";
+  const at = new Date(`${move.at}Z`);
+  const when = Number.isNaN(at.getTime()) ? "" : at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return { change, by, when };
 }

@@ -18,6 +18,8 @@ export interface Task {
   assignee_email?: string;
   department?: string;
   due_date?: string;
+  /** Oldest first. Only moves made after this was introduced are here. */
+  due_date_history?: DeadlineMove[];
   dependencies: string[];
   /** The people this task is shared with (emails). */
   reviewers: string[];
@@ -30,6 +32,18 @@ export interface Task {
   zoho_group_task_id?: string;
   google_sync_status?: string;
   google_sync_error?: string;
+}
+
+/** One move of a task's deadline. `from` / `to` are calendar days (YYYY-MM-DD); null means there was no date. */
+export interface DeadlineMove {
+  from: string | null;
+  to: string | null;
+  by_name?: string | null;
+  by_email?: string | null;
+  /** "yesboss" for a change made here, "google_tasks" for one pulled in from the assignee's Google Tasks list */
+  source?: "yesboss" | "google_tasks";
+  /** UTC, without a trailing Z */
+  at: string;
 }
 
 export interface TaskComment {

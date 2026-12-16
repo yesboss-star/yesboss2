@@ -45,7 +45,9 @@ class _FakeTaskColl:
     def update_one(self, query, update, *a, **k):
         for t in self._items:
             if all(t.get(k) == v for k, v in query.items()):
-                t.update(update["$set"])
+                t.update(update.get("$set", {}))
+                for field, spec in update.get("$push", {}).items():
+                    t.setdefault(field, []).extend(spec["$each"])
                 return SimpleNamespace(matched_count=1)
         return SimpleNamespace(matched_count=0)
 
@@ -176,6 +178,74 @@ def test_google_completion_matches_per_assignee_map(monkeypatch):
     asyncio.run(scheduler.sync_google_tasks())
 
     assert db.tasks._items[0]["status"] == "completed"
+
+
+def _run_google_due(monkeypatch, task, google_due):
+    db = _FakeDB([task], "google_tokens", [{"user_id": "user-1", "org_id": "org-1", "scope": "tasks"}])
+    external = [{"id": "g1", "title": "task", "status": "needsAction", "due": google_due}]
+    _patch_google(monkeypatch, db, external)
+    asyncio.run(scheduler.sync_google_tasks())
+    return db.tasks._items[0]
+
+
+def test_deadline_moved_in_google_updates_yesboss(monkeypatch):
+    task = _run_google_due(
+        monkeypatch,
+        _make_task(google_task_id="g1", due_date="2026-12-22T23:59:59", google_sync_status="synced"),
+        "2026-12-30T00:00:00.000Z",
+    )
+    assert task["due_date"] == "2026-12-30T23:59:59"
+    assert task["updated_at"]
+    (line,) = task["due_date_history"]
+    assert (line["from"], line["to"], line["source"], line["by_email"]) == ("2026-12-22", "2026-12-30", "google_tasks", "user-1")
+
+
+def test_a_google_pull_that_changes_nothing_adds_no_history(monkeypatch):
+    task = _run_google_due(
+        monkeypatch,
+        _make_task(google_task_id="g1", due_date="2026-12-22T17:00:00", google_sync_status="synced"),
+        "2026-12-22T00:00:00.000Z",
+    )
+    assert "due_date_history" not in task
+
+
+def test_same_day_in_google_keeps_the_time_yesboss_has(monkeypatch):
+    task = _run_google_due(
+        monkeypatch,
+        _make_task(google_task_id="g1", due_date="2026-12-22T17:00:00", google_sync_status="synced"),
+        "2026-12-22T00:00:00.000Z",
+    )
+    assert task["due_date"] == "2026-12-22T17:00:00"
+
+
+def test_no_due_date_in_google_does_not_clear_yesboss(monkeypatch):
+    task = _run_google_due(
+        monkeypatch,
+        _make_task(google_task_id="g1", due_date="2026-12-22T23:59:59", google_sync_status="synced"),
+        None,
+    )
+    assert task["due_date"] == "2026-12-22T23:59:59"
+
+
+def test_deadline_changed_in_yesboss_and_not_yet_pushed_is_not_overwritten(monkeypatch):
+    for waiting in ("pending", "error"):
+        task = _run_google_due(
+            monkeypatch,
+            _make_task(google_task_id="g1", due_date="2026-12-28T23:59:59", google_sync_status=waiting),
+            "2026-12-22T00:00:00.000Z",
+        )
+        assert task["due_date"] == "2026-12-28T23:59:59"
+
+
+def test_google_due_change_helper():
+    from app.utils.dates import google_due_change
+
+    assert google_due_change("2026-12-22T23:59:59", "2026-12-30T00:00:00Z") == "2026-12-30T23:59:59"
+    assert google_due_change(None, "2026-12-30T00:00:00Z") == "2026-12-30T23:59:59"
+    assert google_due_change("2026-12-22", "2026-12-22T00:00:00Z") is None
+    assert google_due_change("2026-12-22T23:59:59", None) is None
+    assert google_due_change("2026-12-22T23:59:59", "") is None
+    assert google_due_change("2026-12-22T23:59:59", "not a date") is None
 
 
 # --------------------------------------------------------------------------- #

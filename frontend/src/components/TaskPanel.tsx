@@ -7,7 +7,7 @@ import type { OrgMember } from "@/stores/orgChartStore";
 import FollowupThread from "@/components/FollowupThread";
 import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { cn, getAuthHeaders } from "@/lib/utils";
-import { assigneeEmails, isSharedWith, reviewersOf } from "@/lib/taskBoard";
+import { assigneeEmails, describeMove, isCreatedBy, isSharedWith, reviewersOf } from "@/lib/taskBoard";
 import { firstAssignee } from "@/components/TaskBoardCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
@@ -136,7 +136,8 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
   const status: Status = (STEPS as string[]).includes(task.status) ? (task.status as Status) : "pending";
   const assignees = assigneeEmails(task);
   const mine = !!userEmail && assignees.includes(userEmail.toLowerCase());
-  const createdByMe = !!userId && task.created_by === userId;
+  const createdByMe = isCreatedBy(task, userId, userEmail);
+  const history = task.due_date_history || [];
   const canEdit = isOwner || mine || createdByMe; // title, department, notes, sharing, delete
   const canMove = isOwner || ((mine || createdByMe) && (status === "pending" || status === "in_progress"));
   const canApprove = isOwner; // approving is the owner's decision (the server enforces this too)
@@ -335,6 +336,28 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
           <p className="mt-1 text-xs text-text-muted">A shared task also carries the department of each person it is shared with.</p>
         </div>
       </div>
+
+      {history.length > 0 && (
+        <section aria-label="Deadline history">
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-bold">
+            <Clock className="h-4 w-4" /> Deadline history <span className="rounded-full border-2 border-outline px-2 text-[11px]">{history.length}</span>
+          </h3>
+          <ol className="space-y-2">
+            {[...history].reverse().map((move, i) => {
+              const line = describeMove(move, nameOf);
+              return (
+                <li key={`${move.at}-${i}`} className="rounded-xl border-2 border-outline bg-surface px-3 py-2">
+                  <p className="text-sm font-bold">{line.change}</p>
+                  <p className="text-xs text-text-muted">
+                    {line.by}
+                    {line.when && <> · {line.when}</>}
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
 
       <section aria-label="Shared with">
         <h3 className="mb-2 flex items-center gap-2 text-sm font-bold">

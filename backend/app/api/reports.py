@@ -194,6 +194,17 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
     story.append(Paragraph("<hr/>", body_style))
     story.append(Spacer(1, 6))
 
+    # the owner's pulse opens the report (present only when an owner is the one reading it)
+    from ..core.report_generator import owner_list_flowables, pulse_flowables, watch_flowables
+
+    owner_styles = {
+        "section": section_style,
+        "name": ParagraphStyle('WatchName', parent=styles['Heading3'], fontSize=11, textColor=dark, spaceBefore=6, spaceAfter=3),
+        "body": body_style,
+        "muted": ParagraphStyle('WatchMuted', parent=body_style, fontSize=8, textColor=muted),
+    }
+    story.extend(pulse_flowables(content.get("pulse"), owner_styles))
+
     summary = content["summary"]
 
     story.append(Paragraph("Executive Summary", section_style))
@@ -231,14 +242,8 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
     story.append(Spacer(1, 12))
 
     # who needs the owner's attention (present only when an owner is the one reading the report)
-    from ..core.report_generator import watch_flowables
-
-    story.extend(watch_flowables(content.get("performance_watch"), {
-        "section": section_style,
-        "name": ParagraphStyle('WatchName', parent=styles['Heading3'], fontSize=11, textColor=dark, spaceBefore=6, spaceAfter=3),
-        "body": body_style,
-        "muted": ParagraphStyle('WatchMuted', parent=body_style, fontSize=8, textColor=muted),
-    }))
+    story.extend(watch_flowables(content.get("performance_watch"), owner_styles))
+    story.extend(owner_list_flowables(content.get("pulse"), owner_styles))
 
     goals = content.get("goals", [])
     if goals:
@@ -247,10 +252,10 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
         goal_rows = [goal_header]
         for g in goals:
             goal_rows.append([
-                Paragraph(g.get("title", "-")[:55], cell_style),
-                Paragraph(g.get("status", "-"), cell_style),
-                Paragraph(g.get("priority", "-"), cell_style),
-                Paragraph(g.get("department", "-"), cell_style),
+                Paragraph(str(g.get("title") or "-")[:55], cell_style),
+                Paragraph(str(g.get("status") or "-"), cell_style),
+                Paragraph(str(g.get("priority") or "-"), cell_style),
+                Paragraph(str(g.get("department") or "-"), cell_style),
             ])
         tbl = Table(goal_rows, colWidths=[3*inch, 0.9*inch, 0.8*inch, 1*inch])
         tbl.setStyle(TableStyle([
@@ -276,9 +281,9 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
         task_rows = [task_header]
         for t in tasks:
             task_rows.append([
-                Paragraph(t.get("title", "-")[:55], cell_style),
-                Paragraph(t.get("status", "-"), cell_style),
-                Paragraph(t.get("priority", "-"), cell_style),
+                Paragraph(str(t.get("title") or "-")[:55], cell_style),
+                Paragraph(str(t.get("status") or "-"), cell_style),
+                Paragraph(str(t.get("priority") or "-"), cell_style),
             ])
         tbl = Table(task_rows, colWidths=[3.8*inch, 1*inch, 1*inch])
         tbl.setStyle(TableStyle([
@@ -334,10 +339,10 @@ def generate_pdf(content: dict[str, Any], org_name: str = "YesBoss") -> bytes:
             else:
                 assignee_val = str(assignee_val) if assignee_val is not None else "-"
             tb_rows.append([
-                Paragraph(t.get("title", "-"), cell_style),
-                Paragraph(t.get("status", "-"), cell_style),
+                Paragraph(str(t.get("title") or "-"), cell_style),
+                Paragraph(str(t.get("status") or "-"), cell_style),
                 Paragraph(assignee_val[:30], cell_style),
-                Paragraph(t.get("priority", "-"), cell_style),
+                Paragraph(str(t.get("priority") or "-"), cell_style),
                 Paragraph(str(t.get("days_open", 0)), cell_style),
             ])
         tbl = Table(tb_rows, colWidths=[2.4*inch, 0.8*inch, 1.2*inch, 0.7*inch, 0.5*inch])
@@ -463,12 +468,15 @@ async def generate_report(
 
     # Who needs attention is for the owner's eyes only. Any member may download a report, so it is kept apart from the
     # shared content and added back only when an owner downloads it.
-    watch = None
+    watch = pulse = None
     if await is_org_owner(db, org_id, current_user):
         from ..core.performance_watch import performance_watch
+        from ..core.weekly_pulse import build_pulse, save_values
 
         watch = performance_watch(db, org_id)
-        report_doc["owner_only"] = {"performance_watch": watch}
+        pulse = build_pulse(db, org_id, watch=watch)
+        save_values(db, org_id, datetime.utcnow(), pulse)    # so next week can show how each number moved
+        report_doc["owner_only"] = {"performance_watch": watch, "pulse": pulse}
 
     result = db.reports.insert_one(report_doc)
     report_doc["_id"] = str(result.inserted_id)
@@ -479,6 +487,7 @@ async def generate_report(
             "period": request.period,
             "generated_at": content["generated_at"],
             **({"performance_watch": watch} if watch else {}),
+            **({"pulse": pulse} if pulse else {}),
             "summary": content["summary"],
             "departments": content["departments"],
             "goals": content.get("goals", []),
@@ -503,6 +512,23 @@ async def get_performance_watch(
     from ..core.performance_watch import performance_watch
 
     return {"watch": performance_watch(db, organization_id)}
+
+
+@router.get("/pulse")
+async def get_pulse(
+    organization_id: str = Query(...),
+    current_user = Depends(get_current_user_optional)
+):
+    """"This week at a glance", live: cash runway, money owed, sales, goals at risk, people. Owner only: it holds the
+    company's finances and names people. Reading it saves nothing."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+    await assert_org_owner(db, organization_id, current_user)
+
+    from ..core.weekly_pulse import build_pulse
+
+    return {"pulse": build_pulse(db, organization_id)}
 
 
 @router.get("/history")

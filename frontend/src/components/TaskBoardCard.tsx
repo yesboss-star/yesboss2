@@ -87,6 +87,7 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
   const approved = task.status === "approved";
   const started = task.status === "in_progress";
   const chip = dueChip(task);
+  const moves = (task.due_date_history || []).filter((h) => h.from && h.to).length; // deadline moved from one date to another
   const colour = AVATAR_COLOURS[(assignee.charCodeAt(0) || 0) % AVATAR_COLOURS.length];
   const deps = task.dependencies?.length || 0;
   const current = firstAssignee(task);
@@ -295,6 +296,14 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
             )}
           >
             {chip.label}
+          </span>
+        )}
+        {moves >= 2 && (
+          <span
+            title={`The deadline has been moved ${moves} times`}
+            className="rounded-full border-2 border-outline bg-surface px-2 py-0.5 text-xs font-extrabold text-foreground"
+          >
+            Moved {moves}×
           </span>
         )}
         {/* on a phone the action shares this row, so the card is one row shorter */}

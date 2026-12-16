@@ -846,6 +846,15 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
         {"$set": update_data}
     )
 
+    # the deadline history: what it was, what it is now, and who moved it
+    if "due_date" in update_data:
+        from ..core.deadline_history import record_change
+        from ..core.task_notifications import actor_of
+
+        actor_email, actor_id, actor_name = actor_of(db, current_user)
+        record_change(db, old_obj["_id"], old_obj.get("due_date"), update_data["due_date"],
+                      by_name=actor_name, by_email=actor_email, by_id=actor_id, source="yesboss")
+
     task_obj = db.tasks.find_one({"_id": ObjectId(task_id)})
     task_obj["_id"] = str(task_obj["_id"])
     raw = task_obj.get("assignee_id")

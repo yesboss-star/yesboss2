@@ -20,12 +20,13 @@ import { Button, Input } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useIsPhone } from "@/hooks/useIsPhone";
 import { useScrollDown } from "@/hooks/useScrollDown";
-import { buildColumns, isAssignedTo, isInShared, matchesFilter, sharedLabel, taskDepartments, type ColumnKey, type FilterId, type TabId } from "@/lib/taskBoard";
-import { ArrowRight, CheckCheck, Clock, Flag, Layers, ListFilter, Plus, Search, Share2, Target, User, UserX, Users, Zap, Filter } from "lucide-react";
+import { buildColumns, isAssignedByMe, isAssignedTo, isInShared, matchesFilter, sharedLabel, taskDepartments, type ColumnKey, type FilterId, type TabId } from "@/lib/taskBoard";
+import { ArrowRight, CheckCheck, Clock, Flag, Layers, ListFilter, Plus, Search, Send, Share2, Target, User, UserX, Users, Zap, Filter } from "lucide-react";
 
 const TAB_META: Record<TabId, { label: string; icon: typeof User }> = {
   everyone: { label: "Everyone", icon: Layers },
   mine: { label: "Mine", icon: User },
+  assigned: { label: "Assigned by me", icon: Send },
   shared: { label: "Shared", icon: Share2 },
   team: { label: "My team", icon: Users },
 };
@@ -231,23 +232,24 @@ function TaskPageContent() {
     window.history.replaceState(null, "", window.location.pathname);
   }, []);
 
-  const tabs: TabId[] = isOwner ? ["everyone", "mine", "shared"] : directReports.length > 0 ? ["mine", "shared", "team"] : ["mine", "shared"];
+  const tabs: TabId[] = isOwner ? ["everyone", "mine", "assigned", "shared"] : directReports.length > 0 ? ["mine", "assigned", "shared", "team"] : ["mine", "assigned", "shared"];
   const tab: TabId = tabChoice && tabs.includes(tabChoice) ? tabChoice : tabs[0];
 
   const inTab = useCallback(
     (t: (typeof tasks)[number], which: TabId) => {
       if (which === "everyone") return true;
       if (which === "mine") return isAssignedTo(t, userEmail);
+      if (which === "assigned") return isAssignedByMe(t, userId, userEmail);
       if (which === "shared") return isInShared(t, userEmail, isOwner);
       const reports = directReportEmails;
       return [...(t.assignee_id || []), t.assignee_email || ""].some((e) => reports.has(String(e).toLowerCase()));
     },
-    [userEmail, isOwner, directReportEmails]
+    [userEmail, userId, isOwner, directReportEmails]
   );
 
   const tabCounts = useMemo(() => {
     const out = {} as Record<TabId, number>;
-    (["everyone", "mine", "shared", "team"] as TabId[]).forEach((k) => {
+    (["everyone", "mine", "assigned", "shared", "team"] as TabId[]).forEach((k) => {
       out[k] = tasks.filter((t) => inTab(t, k)).length;
     });
     return out;
@@ -347,6 +349,7 @@ function TaskPageContent() {
   const captions: Record<TabId, string> = {
     everyone: "Everything your team is working on, in one place.",
     mine: "Tasks assigned to you.",
+    assigned: "Tasks you created and gave to someone else.",
     shared: "Tasks that have a reviewer, or that you share with someone.",
     team: `Tasks from your ${directReports.length} direct report${directReports.length !== 1 ? "s" : ""}.`,
   };
