@@ -44,6 +44,7 @@ router = APIRouter()
 
 class ChatContext(BaseModel):
     user_email: str | None = None
+    user_name: str | None = None      # the signed-in person's own name, so "Krisha" in minutes can be them even when they are not on the team list
     organization_id: str | None = None
     organization_name: str | None = None
     document_summary: str | None = ""
@@ -2371,6 +2372,7 @@ async def _build_ask_prompt(
             if decisions:
                 line += f" | decisions: {'; '.join(decisions[:2])}"
             doc_block += line + "\n"
+        doc_block += _mom_prompt_blocks(docs)
 
     rag_block = ""
     if db is not None and org_id:
@@ -2783,7 +2785,9 @@ async def assistant_chat(request: ChatRequest, current_user = Depends(get_curren
             doc_block = (
                 f"Documents ({docs.get('analyzed_documents', 0)} analyzed of {docs.get('total_documents', 0)}):\n"
                 + "\n".join(doc_lines)
-                + "\n\n"
+                + "\n"
+                + _mom_prompt_blocks(docs)
+                + "\n"
             )
 
     goals_block = ""
@@ -3411,6 +3415,10 @@ class ActionItem(BaseModel):
     assignee_name: str | None = None
     assignee_email: str | None = None
     due_date: str | None = None   # YYYY-MM-DD; when empty the task gets the default deadline (3 working days)
+    no_due: bool = False          # a task with no date on purpose (an "ongoing" item in a MOM): no default deadline either
+    # the people already chosen on the card, [{name, email, display?, remember?}]. When present it is used as given: a team
+    # member, someone picked from two matches, or an outside email address typed in. Without it the name above is looked up.
+    assignees: list[dict[str, Any]] | None = None
 
 
 class BulkCreateTasksRequest(BaseModel):
@@ -3432,6 +3440,163 @@ class AskResponse(BaseModel):
     suggestions: list[dict[str, str]] | None = None  # [{"label": "...", "action": "..."}]
     delegate_params: dict[str, Any] | None = None  # pre-filled DelegateRequest fields for confirmation
     generated_sub_tasks: list[dict[str, Any]] | None = None  # AI-suggested sub-tasks awaiting selection
+
+
+# ---------------------------------------------------------------- meeting minutes (MOM) -> one task per action item
+_MOM_VERB = re.compile(r"\b(assign|create|make|turn|convert|pull|add|give|delegate|allot|allocate|distribute|split|build)\b", re.I)
+_MOM_STRONG = re.compile(r"\b(mom|minutes|meeting\s+notes?)\b", re.I)
+_MOM_WEAK = re.compile(r"\b(action|open)\s+items?\b.*\bfrom\b", re.I)
+_MOM_TO = re.compile(r"\b(?:assign|give|allot|allocate|delegate)\b.*?\bto\s+(?P<who>[^.?!]+?)\s*[.?!]?\s*$", re.I)
+_MOM_DAY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\b")
+
+
+def _wants_mom_tasks(text: str) -> bool:
+    """Asking for tasks out of meeting minutes, not just talking about them."""
+    return bool(_MOM_VERB.search(text) and (_MOM_STRONG.search(text) or _MOM_WEAK.search(text)))
+
+
+def _mom_prompt_blocks(docs: dict[str, Any] | None) -> str:
+    """Every action item of each uploaded MOM, whole, so the assistant never has to guess or shorten the list."""
+    from ..core.mom_parser import prompt_block
+
+    blocks = [prompt_block(d["mom"], d.get("filename") or "") for d in ((docs or {}).get("documents") or [])[:6] if d.get("mom")][:2]
+    if not blocks:
+        return ""
+    return ("\n" + "\n\n".join(blocks)
+            + "\nUse these MOM lists exactly as written when asked about a MOM: never shorten, merge or invent items, "
+              "and keep each item's owner and date.\n")
+
+
+def _person_name(p: dict[str, Any]) -> str:
+    return p.get("full_name") or p.get("name") or (p.get("email") or "").split("@")[0]
+
+
+def _name_candidates(db, org_id: str, name: str, me: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Everyone a name in the minutes could be, as [{name, email}]. A pick made before (and remembered) wins, then an exact
+    full name; otherwise every team member the name fits, so "Prince" with two Princes is two answers, not a guess."""
+    raw = re.sub(r"\s+", " ", name or "").strip()
+    if not raw:
+        return []
+    key = raw.lower()
+    try:
+        alias = db.owner_aliases.find_one({"organization_id": org_id, "key": key})
+    except Exception:
+        alias = None
+    if alias and alias.get("email"):
+        return [{"name": alias.get("name") or alias["email"], "email": alias["email"], "remembered": True}]
+    first = raw.split()[0]
+    flt = {"organization_id": org_id, "$or": [
+        {"full_name": {"$regex": re.escape(raw), "$options": "i"}},
+        {"email": {"$regex": re.escape(raw), "$options": "i"}},
+        {"full_name": {"$regex": r"\b" + re.escape(first) + r"\b", "$options": "i"}},
+    ]}
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for col in ("employees", "org_chart_members"):
+        for m in db[col].find(flt):
+            email = (m.get("email") or "").strip().lower()
+            if not email or email in seen:           # someone with no email cannot be given a task
+                continue
+            seen.add(email)
+            found.append({"name": _person_name(m), "email": email})
+    if me and me.get("email") and me["email"] not in seen:
+        # the person asking is a candidate too, even when the team list has no record of them (an owner often has none):
+        # "Krisha" is them when every word of it is a word of their own name
+        mine = set(re.findall(r"\w+", (me.get("name") or me["email"].split("@")[0]).lower()))
+        said = set(re.findall(r"\w+", key))
+        if said and said <= mine:
+            found.append({"name": me.get("name") or me["email"].split("@")[0], "email": me["email"], "me": True})
+    exact = [p for p in found if p["name"].lower() == key or p["email"] == key]
+    return exact[:1] if exact else found
+
+
+def _owner_entries(db, org_id: str, names: list[str], cache: dict[str, list[dict[str, Any]]],
+                   me: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """One entry per owner named on an item: found (ok), several people fit (choose), or nobody fits (missing)."""
+    out = []
+    for nm in names:
+        if nm not in cache:
+            cache[nm] = _name_candidates(db, org_id, nm, me)
+        c = cache[nm]
+        if len(c) == 1:
+            out.append({"name": nm, "display": c[0]["name"], "email": c[0]["email"], "status": "ok"})
+        elif c:
+            out.append({"name": nm, "display": nm, "email": None, "status": "choose", "options": c})
+        else:
+            out.append({"name": nm, "display": nm, "email": None, "status": "missing"})
+    return out
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+async def _mom_task_cards(db, org_id: str, user_id: str | None, user_email: str | None, text: str,
+                          user_name: str | None = None) -> dict[str, Any] | None:
+    """The reply to "make tasks from the MOM": one card per action item with the owner and date written in the MOM.
+    Nothing is created here; the person ticks what they want and presses the button. None when there is no MOM."""
+    from ..core import mom_parser as mp
+    from ..core.file_processor import get_org_document_context
+
+    scope = await _document_scope(db, org_id, user_id, user_email)
+    ctx = await get_org_document_context(org_id, max_docs=20, user_id=scope)
+    moms = [(d["mom"], d.get("filename") or "") for d in ctx.get("documents") or [] if d.get("mom")]
+    if not moms:
+        return None
+    chosen = moms[0]                     # newest upload first
+    named = _MOM_DAY.search(text)
+    if named and mp._month(named.group(2)):
+        for mom, name in moms:
+            held = (mom.get("date") or "")[5:]
+            if held == f"{mp._month(named.group(2)):02d}-{int(named.group(1)):02d}":
+                chosen = (mom, name)
+                break
+    mom, filename = chosen
+
+    override: list[dict[str, Any]] = []
+    m = _MOM_TO.search(text)
+    if m:                                # "assign all of them to Asha and Ravi" means exactly that
+        found, unresolved = _resolve_assignees(db, org_id, assignee_name=m.group("who"))
+        if found and not unresolved:
+            override = found
+
+    cards = mp.cards(mom, filename)
+    missing_names: list[str] = []
+    unsure: dict[str, list[dict[str, Any]]] = {}
+    per_person: dict[str, list[int]] = {}
+    cache: dict[str, list[dict[str, Any]]] = {}
+    for card in cards:
+        if override:
+            owners = [{"name": _person_name(p), "display": _person_name(p), "email": (p.get("email") or "").lower(), "status": "ok"} for p in override]
+        else:
+            owners = _owner_entries(db, org_id, card.pop("owner_names", []), cache,
+                                    {"name": (user_name or "").strip(), "email": (user_email or "").strip().lower()} if user_email else None)
+        card.pop("owner_names", None)
+        for o in owners:
+            if o["status"] == "missing" and o["name"] not in missing_names:
+                missing_names.append(o["name"])
+            elif o["status"] == "choose":
+                unsure[o["name"]] = o["options"]
+        card["owners"] = owners
+        card["assignee_name"] = ", ".join(o["display"] for o in owners) or None
+        for o in owners:
+            per_person.setdefault(o["display"], []).append(len(owners))      # more than one person on the item: it is shared
+
+    label = mom.get("title") or filename or "the MOM"
+    held = f" ({mom['date']})" if mom.get("date") else ""
+    lines = [f"I found **{len(cards)} action items** in **{label}**{held}. "
+             + ("Each one goes to the person you named." if override else "Each one is set for the owner and the date written in the MOM.")]
+    for name, sizes in per_person.items():
+        shared = sum(1 for s in sizes if s > 1)
+        lines.append(f"• **{name}**: {len(sizes)} task{'s' if len(sizes) != 1 else ''}" + (f" ({shared} shared)" if shared else ""))
+    for name in missing_names:
+        lines.append(f"⚠️ **{name}** is not on your team. On their cards, pick a team member or type an email address and the task goes to them.")
+    for name, options in unsure.items():
+        lines.append(f"⚠️ **{name}** could be {' or '.join(o['name'] for o in options[:4])}. Pick the right one on their cards.")
+    kept = len(mom.get("decisions") or []) + len(mom.get("open_points") or [])
+    if kept:
+        lines.append(f"The {kept} decisions and open points are not tasks, so I left them out.")
+    lines.append(f"Untick any you don't want, then press **Create {len(cards)} Tasks**. Nothing is created until you do.")
+    return {"answer": "\n\n".join(lines[:1]) + "\n\n" + "\n".join(lines[1:-1]) + "\n\n" + lines[-1], "action_items": cards}
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -3466,6 +3631,15 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
             booking_params=BookingParams(**det_bp) if det_bp else None,
             session_id=request.session_id,
         )
+    if not journal_mode and db is not None and org_id and _wants_mom_tasks(text):
+        try:
+            mom_reply = await _mom_task_cards(db, org_id, user_id, user_email, text, ctx.user_name)
+        except Exception as e:
+            logger.warning("MOM task cards failed: %s", e)
+            mom_reply = None
+        if mom_reply:
+            return AskResponse(type="answer", answer=mom_reply["answer"], action_items=mom_reply["action_items"],
+                               session_id=request.session_id)
     prompt, system, snap = await _build_ask_prompt(
         text=text,
         ctx=ctx,
@@ -3906,6 +4080,19 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
             yield "event: done\ndata: [DONE]\n\n"
 
         return StreamingResponse(det_stream(), media_type="text/event-stream")
+    if not journal_mode and db is not None and org_id and _wants_mom_tasks(text):
+        try:
+            mom_reply = await _mom_task_cards(db, org_id, user_id, user_email, text, ctx.user_name)
+        except Exception as e:
+            logger.warning("MOM task cards failed: %s", e)
+            mom_reply = None
+        if mom_reply:
+            async def mom_stream():
+                meta = {"type": "answer", "answer": mom_reply["answer"], "action_items": mom_reply["action_items"]}
+                yield f"event: metadata\ndata: {json.dumps(meta)}\n\n"
+                yield "event: done\ndata: [DONE]\n\n"
+
+            return StreamingResponse(mom_stream(), media_type="text/event-stream")
     prompt, system, snap = await _build_ask_prompt(
         text=text,
         ctx=ctx,
@@ -4247,6 +4434,7 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
     created = []
     failed = []
     unassigned: list[str] = []   # tasks saved with nobody on them, so the person is told instead of it being silent
+    not_found: list[str] = []    # "title: Name": a task made for the others, with this one not on the team
     now = datetime.utcnow()
 
     for item in request.action_items:
@@ -4262,12 +4450,44 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
             given_email = (item.assignee_email or "").strip()
             if not given_email and "@" in (item.assignee_name or ""):
                 given_email = item.assignee_name.strip()
-            emp = None
-            if item.assignee_name or given_email:
-                emp = _resolve_assignee(db, org_id, given_email, item.assignee_name)
-            raw_id = str(emp["_id"]) if emp else (given_email or None)
-            raw_email = (emp.get("email") if emp else None) or given_email
-            canon = canonical_assignee_payload(db, org_id, assignee_id=raw_id, assignee_email=raw_email, assignee_name=item.assignee_name)
+            if item.assignees is not None:
+                picked: list[tuple[str, str, bool, str]] = []
+                lost: list[str] = []
+                for a in item.assignees:
+                    a = a or {}
+                    email = str(a.get("email") or "").strip().lower()
+                    nm = str(a.get("name") or "").strip()
+                    if _EMAIL_RE.match(email):
+                        picked.append((nm, email, bool(a.get("remember")), str(a.get("display") or nm or email)))
+                    elif nm:
+                        lost.append(nm)
+                if lost:
+                    not_found.append(f"{title}: {', '.join(lost)}")
+                canon = canonical_assignee_payload(
+                    db, org_id, assignee_id=[e for _, e, _, _ in picked], assignee_email=[e for _, e, _, _ in picked],
+                    assignee_name=[d for _, _, _, d in picked],
+                )
+                for nm, email, remember, display in picked:     # next time the same name goes to the same person
+                    if remember and nm:
+                        db.owner_aliases.update_one({"organization_id": org_id, "key": nm.lower()},
+                                                    {"$set": {"name": display, "email": email, "updated_at": now}}, upsert=True)
+            elif len(_parse_assignee_names(item.assignee_name)) > 1 and not given_email:
+                # "Asha + Ravi": one task for both. Whoever is not on the team is named in the reply, not dropped silently.
+                people, missing = _resolve_assignees(db, org_id, assignee_name=item.assignee_name)
+                if missing:
+                    not_found.append(f"{title}: {', '.join(missing)}")
+                canon = canonical_assignee_payload(
+                    db, org_id, assignee_id=[str(p["_id"]) for p in people],
+                    assignee_email=[p.get("email") for p in people if p.get("email")],
+                    assignee_name=[p.get("full_name") or p.get("name") or p.get("email") for p in people],
+                )
+            else:
+                emp = None
+                if item.assignee_name or given_email:
+                    emp = _resolve_assignee(db, org_id, given_email, item.assignee_name)
+                raw_id = str(emp["_id"]) if emp else (given_email or None)
+                raw_email = (emp.get("email") if emp else None) or given_email
+                canon = canonical_assignee_payload(db, org_id, assignee_id=raw_id, assignee_email=raw_email, assignee_name=item.assignee_name)
             assignee_emails = canon["assignee_id"]
             assignee_email = assignee_emails[0] if assignee_emails else None
             assignee_name = canon["assignee_name"][0] if canon["assignee_name"] else item.assignee_name
@@ -4282,7 +4502,8 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
                 "assignee_email": assignee_email,
                 "assignee_name": canon["assignee_name"] or [assignee_name] if assignee_name else [],
                 # a date and a creator, so the task shows a due date in the To-Do and its creator hears about comments
-                "due_date": _action_item_due(item.due_date),
+                # "Ongoing" in a MOM has no date; everything else gets the one it was given, else the default
+                "due_date": None if (item.no_due and not item.due_date) else _action_item_due(item.due_date),
                 "created_by": (request.context.user_email if request.context else None),
                 "source": "ai_action_item",
                 "created_at": now,
@@ -4308,14 +4529,14 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
                 except Exception as e:
                     logger.warning(f"Provider sync failed for action item: {e}")
 
-            if assignee_email:
+            for who in assignee_emails:      # everyone on the task hears about it, not only the first person
                 try:
                     asyncio.create_task(create_notification(
-                        user_id=assignee_email, org_id=org_id, type="task_assigned",
+                        user_id=who, org_id=org_id, type="task_assigned",
                         title="New Task from AI Analysis",
                         message=f"Action item created: {title}",
                         link=f"/tasks/{task_doc['_id']}",
-                        email=assignee_email,
+                        email=who,
                     ))
                 except Exception as e:
                     logger.warning(f"Notification failed for action item: {e}")
@@ -4337,6 +4558,7 @@ async def bulk_create_tasks(request: BulkCreateTasksRequest):
         "created": [{"id": t["_id"], "title": t["title"]} for t in created],
         "failed": failed,
         "unassigned": unassigned,
+        "not_found": not_found,
     }
 
 

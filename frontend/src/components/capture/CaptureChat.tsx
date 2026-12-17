@@ -301,6 +301,9 @@ type SessionLike = { id: string; context: Record<string, string> };
 /** A module-level clock, so event handlers do not call Date.now() inside the component body. */
 const nowMs = () => Date.now();
 
+const ownerKey = (name: string) => name.trim().toLowerCase();
+const isEmail = (v: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((v || "").trim());
+
 /** "2026-12-09" -> "9 Dec 2026" */
 function dueLabel(value: string): string {
   const d = new Date(`${value.slice(0, 10)}T00:00:00`);
@@ -435,6 +438,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   const [selectedActionIndices, setSelectedActionIndices] = useState<Set<number>>(new Set());
   const [actionItemsCreating, setActionItemsCreating] = useState(false);
   const [actionItemsCreated, setActionItemsCreated] = useState(false);
+  /** Who the person picked for an owner the minutes named but we could not pin down, by the name in the minutes. The pick
+   *  counts for every card with that name. `email` is what was chosen or typed; `mode` says which control is showing. */
+  const [ownerPicks, setOwnerPicks] = useState<Record<string, { mode: "" | "member" | "email"; email: string; display: string }>>({});
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
   const [suggestions, setSuggestions] = useState<any[] | null>(null);
@@ -618,6 +624,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       session_context: enrichedCtx,
       context: {
         user_email: user?.email,
+        user_name: user?.displayName || "",
         organization_id: organization?.id,
         organization_name: organization?.name,
         role: role || "owner",
@@ -655,6 +662,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       session_context: enrichedCtx,
       context: {
         user_email: user?.email,
+        user_name: user?.displayName || "",
         organization_id: organization?.id,
         organization_name: organization?.name,
         role: role || "owner",
@@ -1547,9 +1555,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         setMessages([...updated, answerMsg]);
         addMessage(s.id, answerMsg);
         if (data.action_items && Array.isArray(data.action_items) && data.action_items.length > 0) {
-          const capped = data.action_items.slice(0, 5);
-          setActionItems(capped);
-          setSelectedActionIndices(new Set(capped.map((_: any, i: number) => i)));
+          const all = data.action_items;      // every item, however many: a meeting can have a dozen
+          setActionItems(all);
+          setSelectedActionIndices(new Set(all.map((_: any, i: number) => i)));
           setActionItemsCreated(false);
         }
         if (data.missing_data && data.missing_data.doc_type && data.missing_data.reason) {
@@ -1662,9 +1670,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         setMessages([...updated, answerMsg]);
         addMessage(s.id, answerMsg);
         if (data.action_items && Array.isArray(data.action_items) && data.action_items.length > 0) {
-          const capped = data.action_items.slice(0, 5);
-          setActionItems(capped);
-          setSelectedActionIndices(new Set(capped.map((_: any, i: number) => i)));
+          const all = data.action_items;      // every item, however many: a meeting can have a dozen
+          setActionItems(all);
+          setSelectedActionIndices(new Set(all.map((_: any, i: number) => i)));
           setActionItemsCreated(false);
         }
         if (data.missing_data && data.missing_data.doc_type && data.missing_data.reason) {
@@ -2061,9 +2069,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             addMessage(session.id, answerMsg);
           }
           if (reData.action_items && Array.isArray(reData.action_items) && reData.action_items.length > 0) {
-            const capped = reData.action_items.slice(0, 5);
-            setActionItems(capped);
-            setSelectedActionIndices(new Set(capped.map((_: any, i: number) => i)));
+            const all = reData.action_items;
+            setActionItems(all);
+            setSelectedActionIndices(new Set(all.map((_: any, i: number) => i)));
             setActionItemsCreated(false);
           }
         } else {
@@ -2214,6 +2222,13 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             assignee_name: item.assignee_name || null,
             assignee_email: item.assignee_email || null,
             due_date: item.due_date || null,
+            no_due: !!item.no_due,
+            // owners the minutes named: sent as chosen, so a team member, one of two matches or a typed email all work
+            ...(Array.isArray(item.owners) ? { assignees: item.owners.map((o: any) => {
+              if (o.status === "ok") return { name: o.name, display: o.display, email: o.email };
+              const p = ownerPicks[ownerKey(o.name)];
+              return p && isEmail(p.email) ? { name: o.name, display: p.display || o.name, email: p.email.trim(), remember: true } : { name: o.name, email: "" };
+            }) } : {}),
           })),
           context: { organization_id: organization.id, user_email: user?.email },
         }),
@@ -2221,9 +2236,10 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       if (!res.ok) throw new Error("Bulk create failed");
       const data = await res.json();
       const loose: string[] = Array.isArray(data.unassigned) ? data.unassigned : [];
+      const lost: string[] = Array.isArray(data.not_found) ? data.not_found : [];
       const resultMsg: SessionMessage = {
         role: "assistant",
-        content: `✅ **${data.created_count} action item${data.created_count !== 1 ? "s" : ""} turned into tasks**${data.failed_count > 0 ? ` (${data.failed_count} failed)` : ""}.${loose.length > 0 ? `\n\n⚠️ ${loose.length === 1 ? "This one has" : `${loose.length} of them have`} nobody assigned yet, so no one has been told: ${loose.map((t) => `"${t}"`).join(", ")}. Open the task to pick a person.` : ""}`,
+        content: `✅ **${data.created_count} action item${data.created_count !== 1 ? "s" : ""} turned into tasks**${data.failed_count > 0 ? ` (${data.failed_count} failed)` : ""}.${loose.length > 0 ? `\n\n⚠️ ${loose.length === 1 ? "This one has" : `${loose.length} of them have`} nobody assigned yet, so no one has been told: ${loose.map((t) => `"${t}"`).join(", ")}. Open the task to pick a person.` : ""}${lost.length > 0 ? `\n\n⚠️ Left off, because no person or email was chosen for them: ${lost.join("; ")}.` : ""}`,
         timestamp: Date.now(),
       };
       const session = activeSession || sessions[0];
@@ -2252,6 +2268,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     setActionItems(null);
     setSelectedActionIndices(new Set());
     setActionItemsCreated(false);
+    setOwnerPicks({});
   };
 
   const handleNewSession = async () => {
@@ -2765,11 +2782,11 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                     key={i}
                     role="checkbox"
                     aria-checked={selectedActionIndices.has(i)}
-                    aria-label={`${item.title} (${item.priority} priority${item.assignee_name ? `, assignee: ${item.assignee_name}` : ""})`}
+                    aria-label={`${item.title} (${item.priority} priority${item.assignee_name ? `, assignee: ${item.assignee_name}` : ""}${item.due_date ? `, due ${item.due_date}` : ""})`}
                     tabIndex={0}
                     onClick={() => toggleActionSelection(i)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleActionSelection(i); } }}
-                    className={`flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                    className={`flex flex-wrap items-center gap-x-2 gap-y-1 p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
                       selectedActionIndices.has(i)
                         ? "bg-background border-border/50"
                         : "bg-surface/30 border-border/20 opacity-60"
@@ -2784,9 +2801,12 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                         <Check className="w-3 h-3" />
                       )}
                     </div>
-                    <span className="flex-1 truncate font-medium">{item.title}</span>
+                    <span className="flex-1 min-w-[10rem] break-words font-medium" title={item.title}>{item.title}</span>
                     {item.assignee_name && (
-                      <span className="text-text-muted truncate max-w-[120px]">{item.assignee_name}</span>
+                      <span className="text-text-muted break-words max-w-[14rem]" title={item.assignee_name}>{item.assignee_name}</span>
+                    )}
+                    {(item.due_date || item.no_due) && (
+                      <span className="text-text-muted flex-shrink-0 whitespace-nowrap">{item.due_date ? dueLabel(item.due_date) : "No date"}</span>
                     )}
                     <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full capitalize flex-shrink-0 ${
                       item.priority === "high" ? "bg-rose-500/10 text-rose-400" :
@@ -2795,6 +2815,53 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                     }`}>
                       {item.priority}
                     </span>
+                    {Array.isArray(item.owners) && item.owners.filter((o: any) => o.status !== "ok").map((o: any) => {
+                      const pick = ownerPicks[ownerKey(o.name)] || { mode: "", email: "", display: "" };
+                      const set = (next: Partial<typeof pick>) => setOwnerPicks((prev) => ({ ...prev, [ownerKey(o.name)]: { ...pick, ...next } }));
+                      const people: { name: string; email: string }[] = o.status === "choose"
+                        ? o.options
+                        : [
+                          ...(members || []).filter((m: any) => m.email).map((m: any) => ({ name: m.full_name || m.email, email: m.email })),
+                          // the person asking may have no team record (an owner often has none) and can still be given a task
+                          ...(user?.email && !(members || []).some((m: any) => (m.email || "").toLowerCase() === user.email!.toLowerCase())
+                            ? [{ name: `${user.displayName || user.email} (me)`, email: user.email }] : []),
+                        ];
+                      const value = pick.mode === "email" ? "__email" : pick.email;
+                      const ok = isEmail(pick.email);
+                      return (
+                        // the card toggles on click, so the pickers must not
+                        <div key={o.name} className="basis-full flex flex-wrap items-center gap-2 pl-7" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                          <span className="text-amber-400">{o.status === "choose" ? `${o.name} could be:` : `${o.name} is not on your team:`}</span>
+                          <select
+                            aria-label={`Who is ${o.name}?`}
+                            value={value}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === "__email") set({ mode: "email", email: "", display: "" });
+                              else if (!v) set({ mode: "", email: "", display: "" });
+                              else set({ mode: "member", email: v, display: people.find((p) => p.email === v)?.name || "" });
+                            }}
+                            className="rounded-md border border-border bg-background px-1.5 py-1 text-xs"
+                          >
+                            <option value="">Choose a person…</option>
+                            {people.map((p) => <option key={p.email} value={p.email}>{p.name} ({p.email})</option>)}
+                            <option value="__email">Someone else: type an email…</option>
+                          </select>
+                          {pick.mode === "email" && (
+                            <input
+                              type="email"
+                              aria-label={`Email address for ${o.name}`}
+                              placeholder="name@company.com"
+                              value={pick.email}
+                              onChange={(e) => set({ email: e.target.value, display: o.name })}
+                              className="rounded-md border border-border bg-background px-1.5 py-1 text-xs w-44"
+                            />
+                          )}
+                          {ok && <span className="text-emerald-400">✓ {pick.display || pick.email}</span>}
+                          {pick.mode === "email" && pick.email && !ok && <span className="text-rose-400">Not a valid email yet</span>}
+                        </div>
+                      );
+                    })}
                   </div>
                 ))}
               </div>

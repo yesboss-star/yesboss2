@@ -87,7 +87,7 @@ def connect_mongodb():
 
 def _ensure_collections(db: Database):
     collections = db.list_collection_names()
-    required = ["users", "organizations", "employees", "goals", "tasks", "workflows", "task_outcomes", "bottlenecks", "learning_patterns", "documents", "conversations", "uploads", "org_chart_members", "reports", "user_patterns", "notifications", "notification_preferences", "push_subscriptions", "team_updates", "meetings", "zoho_tokens", "google_tokens", "calendar_events", "check_ins", "employee_frequencies", "goal_outcomes", "industry_intelligence", "assistant_sessions", "strategy_chat_sessions", "market_trends", "market_impacts", "files", "approval_requests", "password_reset_codes", "signup_otps", "role_registry", "journal_entries", "journal_checkins", "journal_decisions", "journal_ideas", "journal_recaps", "journal_patterns", "journal_reminders", "financial_metrics", "task_followups", "captures", "commitments", "report_metrics", "weekly_review_sent", "business_profiles", "daily_checkins", "pulse_history"]
+    required = ["users", "organizations", "employees", "goals", "tasks", "workflows", "task_outcomes", "bottlenecks", "learning_patterns", "documents", "conversations", "uploads", "org_chart_members", "reports", "user_patterns", "notifications", "notification_preferences", "push_subscriptions", "team_updates", "meetings", "zoho_tokens", "google_tokens", "calendar_events", "check_ins", "employee_frequencies", "goal_outcomes", "industry_intelligence", "assistant_sessions", "strategy_chat_sessions", "market_trends", "market_impacts", "files", "approval_requests", "password_reset_codes", "signup_otps", "role_registry", "journal_entries", "journal_checkins", "journal_decisions", "journal_ideas", "journal_recaps", "journal_patterns", "journal_reminders", "financial_metrics", "task_followups", "captures", "commitments", "report_metrics", "weekly_review_sent", "business_profiles", "daily_checkins", "pulse_history", "owner_aliases"]
     for col in required:
         if col not in collections:
             db.create_collection(col)
@@ -206,6 +206,7 @@ def _ensure_indexes(db: Database):
         db.business_profiles.create_index("org_id", unique=True)
         # the weekly pulse numbers, one row per company per week, so next week can show how each moved
         db.pulse_history.create_index([("organization_id", 1), ("week", 1)], unique=True)
+        db.owner_aliases.create_index([("organization_id", 1), ("key", 1)], unique=True)
         db.journal_checkins.create_index([("user_id", 1), ("org_id", 1), ("date", -1)], unique=True)
         db.journal_decisions.create_index([("user_id", 1), ("org_id", 1), ("created_at", -1)])
         db.journal_ideas.create_index([("user_id", 1), ("org_id", 1), ("created_at", -1)])

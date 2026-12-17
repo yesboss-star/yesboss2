@@ -103,16 +103,27 @@ def extract_text_from_image(file_bytes: bytes, file_type: str) -> str:
 def extract_text_from_word(file_bytes: bytes) -> str:
     try:
         from docx import Document
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
         doc = Document(io.BytesIO(file_bytes))
-        text = ""
-        for para in doc.paragraphs:
-            text += para.text + "\n"
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    text += cell.text + " "
-                text += "\n"
-        return text.strip()
+        lines: list[str] = []
+        # in the order the document has them, and a table row as one line with its cells told apart ("1 | Fix it | Asha |
+        # 21 Dec"), so a meeting's action table keeps which cell is the owner and which is the date
+        for child in doc.element.body.iterchildren():
+            if child.tag.endswith("}p"):
+                lines.append(Paragraph(child, doc).text)
+            elif child.tag.endswith("}tbl"):
+                for row in Table(child, doc).rows:
+                    cells: list[str] = []
+                    last = None
+                    for cell in row.cells:
+                        if cell._tc is last:        # a merged cell is returned once per column it spans
+                            continue
+                        last = cell._tc
+                        cells.append(re.sub(r"\s+", " ", cell.text).strip())
+                    lines.append(" | ".join(cells))
+        return "\n".join(lines).strip()
     except Exception as e:
         logger.error(f"Word extraction failed: {e}")
         return ""
@@ -447,6 +458,14 @@ async def _run_deep_analysis(
             industry=industry,
             micro_vertical=micro_vertical,
         )
+        try:    # meeting minutes: the real action items, with their owners and dates, instead of five loose sentences
+            from .mom_parser import merge_into_insights, parse_mom
+
+            mom = parse_mom(text)
+            if mom:
+                insights = merge_into_insights(insights, mom)
+        except Exception as e:
+            logger.warning(f"MOM reading failed for {filename}: {e}")
 
         db = get_database()
         if db is not None:
@@ -538,7 +557,18 @@ async def get_org_document_context(
         if raw_summary:
             summaries_for_brief.append(f"- {d.get('filename')}: {raw_summary}")
 
+        mom = insights.get("mom")
+        if not mom and raw_text:      # a MOM uploaded before the MOM reader existed is read now, from its stored text
+            try:
+                from .mom_parser import looks_like_mom, parse_mom
+
+                mom = parse_mom(raw_text) if looks_like_mom(raw_text) else None
+            except Exception as e:
+                logger.warning(f"MOM reading failed for {d.get('filename')}: {e}")
+                mom = None
+
         out_docs.append({
+            "mom": mom,
             "file_id": d.get("file_id"),
             "filename": d.get("filename"),
             "file_type": d.get("file_type"),
