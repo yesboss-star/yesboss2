@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { getAuthHeaders } from "@/lib/utils";
 import BooksFinancials, { startBooksConnect, type BooksView } from "@/components/owners/BooksFinancials";
 import FinancialMetricsCard from "@/components/owners/FinancialMetricsCard";
+import NeedAttention from "@/components/owners/NeedAttention";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -62,15 +63,30 @@ export default function FinancialSection({ organizationId }: { organizationId: s
     );
   }
 
+  // "Need attention" sits at the top of Financial Metrics, whichever source the figures come from
+  const attention = (
+    <div className="px-6 pt-6 empty:hidden">
+      <NeedAttention organizationId={organizationId} snapshot={view?.snapshot ?? null} />
+    </div>
+  );
+
   if (view && (view.connected || view.needs_org_choice || view.needs_reconnect)) {
-    return <BooksFinancials organizationId={organizationId} view={view} reload={load} />;
+    return (
+      <>
+        {attention}
+        <BooksFinancials organizationId={organizationId} view={view} reload={load} />
+      </>
+    );
   }
 
   return (
-    <FinancialMetricsCard
-      organizationId={organizationId}
-      onConnectBooks={view?.configured ? () => startBooksConnect(organizationId, () => { polls.current = 0; load(); }, setNotice) : undefined}
-      booksNotice={notice}
-    />
+    <>
+      {attention}
+      <FinancialMetricsCard
+        organizationId={organizationId}
+        onConnectBooks={view?.configured ? () => startBooksConnect(organizationId, () => { polls.current = 0; load(); }, setNotice) : undefined}
+        booksNotice={notice}
+      />
+    </>
   );
 }

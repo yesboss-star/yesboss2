@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Link2, Loader2, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import { Button } from "@/components/ui";
 import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { changePct, formatExact, formatMoney } from "@/lib/money";
 import { getAuthHeaders } from "@/lib/utils";
 import FinanceCards from "@/components/owners/FinanceCards";
+import { openInLetsTalk, type DashboardTalk } from "@/lib/dashboardTalk";
+import { AskMark, ASK_BOX, askProps } from "@/components/owners/askBox";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -92,15 +95,16 @@ function Change({ now, before, good }: { now: number; before: number; good: "up"
   );
 }
 
-function Tile({ label, value, exact, sub, extra, tone }: { label: string; value: string; exact?: string; sub?: string; extra?: React.ReactNode; tone?: "bad" }) {
+function Tile({ label, value, exact, sub, extra, tone, talk }: { label: string; value: string; exact?: string; sub?: string; extra?: React.ReactNode; tone?: "bad"; talk?: () => void }) {
   return (
-    <div className="rounded-2xl border border-border bg-surface-light p-3 min-w-0">
+    <div className={`rounded-2xl border border-border bg-surface-light p-3 min-w-0 ${talk ? ASK_BOX : ""}`} {...(talk ? askProps(talk, label) : {})}>
       <p className="text-[10px] uppercase tracking-wider text-text-muted">{label}</p>
       <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
         <span className="text-base font-semibold" title={exact}>{value}</span>
         {extra}
       </div>
       {sub && <p className={`mt-0.5 truncate text-[11px] ${tone === "bad" ? "font-semibold text-rose-400" : "text-text-muted"}`}>{sub}</p>}
+      {talk && <AskMark />}
     </div>
   );
 }
@@ -125,23 +129,28 @@ export function BooksFigures({ s, org }: { s: BooksSnapshot; org: string }) {
   const agingTotal = Object.values(s.receivables.aging).reduce((a, b) => a + Math.max(b, 0), 0);
   const peak = Math.max(1, ...s.series.flatMap((x) => [x.invoiced, x.costs]));
   const bank = s.cash.accounts.filter((a) => a.type === "bank" || a.type === "cash").length;
+  const router = useRouter();
+  const talk = (title: string, ask: string, facts: string[]) => () => openInLetsTalk(router, { title, ask, facts } as DashboardTalk);
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Tile label="Cash" value={money(s.cash.total)} exact={exact(s.cash.total)} sub={bank ? `${bank} bank/cash account${bank > 1 ? "s" : ""}` : "No bank accounts found"} />
+        <Tile label="Cash" value={money(s.cash.total)} exact={exact(s.cash.total)} sub={bank ? `${bank} bank/cash account${bank > 1 ? "s" : ""}` : "No bank accounts found"}
+          talk={talk("Cash", `My cash is ${money(s.cash.total)}. What is going on, and what should I do about it?`, [`Cash now: ${money(s.cash.total)}`, ...s.cash.accounts.slice(0, 4).map((a) => `${a.name}: ${money(a.balance)}`)])} />
         <Tile
           label="Customers owe you"
           value={money(s.receivables.total)}
           exact={exact(s.receivables.total)}
           sub={s.receivables.overdue_count ? `${money(s.receivables.overdue_total)} overdue (${s.receivables.overdue_count})` : "Nothing overdue"}
           tone={s.receivables.overdue_count ? "bad" : undefined}
+          talk={talk("Customers owe you", `Customers owe me ${money(s.receivables.total)}${s.receivables.overdue_count ? ` and ${money(s.receivables.overdue_total)} is overdue` : ""}. Who should I chase first, and how?`, [`Customers owe you: ${money(s.receivables.total)} (${s.receivables.open_count} open invoices)`, `Overdue: ${money(s.receivables.overdue_total)} (${s.receivables.overdue_count})`, ...s.receivables.top_overdue.slice(0, 3).map((t) => `${t.customer}: ${money(t.amount)}`)])}
         />
         <Tile
           label="You owe suppliers"
           value={money(s.payables.total)}
           exact={exact(s.payables.total)}
           sub={s.payables.overdue_count ? `${money(s.payables.overdue_total)} overdue (${s.payables.overdue_count})` : "Nothing overdue"}
+          talk={talk("You owe suppliers", `I owe suppliers ${money(s.payables.total)}${s.payables.overdue_count ? ` and ${money(s.payables.overdue_total)} is overdue` : ""}. How should I plan paying them?`, [`You owe suppliers: ${money(s.payables.total)} (${s.payables.open_count} open bills)`, `Overdue: ${money(s.payables.overdue_total)} (${s.payables.overdue_count})`, `Cash now: ${money(s.cash.total)}`])}
         />
         <Tile
           label="Profit this month (approx.)"
@@ -149,15 +158,21 @@ export function BooksFigures({ s, org }: { s: BooksSnapshot; org: string }) {
           exact={exact(s.profit.this_month)}
           extra={<Change now={s.profit.this_month} before={s.profit.last_month} good="up" />}
           sub={`This year ${money(s.profit.this_fy)}`}
+          talk={talk("Profit this month", `Profit this month is ${money(s.profit.this_month)}. What changed, and how do I improve it?`, [`Profit this month (approx.): ${money(s.profit.this_month)} (last month ${money(s.profit.last_month)})`, `Sales invoiced: ${money(s.sales.this_month)}`, `Spent: ${money(s.expenses.this_month)}`, `Profit this year: ${money(s.profit.this_fy)}`])}
         />
-        <Tile label="Sales invoiced this month" value={money(s.sales.this_month)} exact={exact(s.sales.this_month)} extra={<Change now={s.sales.this_month} before={s.sales.last_month} good="up" />} sub={`This year ${money(s.sales.this_fy)}`} />
-        <Tile label="Money received this month" value={money(s.collections.this_month)} exact={exact(s.collections.this_month)} extra={<Change now={s.collections.this_month} before={s.collections.last_month} good="up" />} sub={`Last month ${money(s.collections.last_month)}`} />
-        <Tile label="Spent this month" value={money(s.expenses.this_month)} exact={exact(s.expenses.this_month)} extra={<Change now={s.expenses.this_month} before={s.expenses.last_month} good="down" />} sub="Expenses and supplier bills" />
-        <Tile label="Open invoices" value={String(s.receivables.open_count)} sub={`${s.payables.open_count} open supplier bill${s.payables.open_count === 1 ? "" : "s"}`} />
+        <Tile label="Sales invoiced this month" value={money(s.sales.this_month)} exact={exact(s.sales.this_month)} extra={<Change now={s.sales.this_month} before={s.sales.last_month} good="up" />} sub={`This year ${money(s.sales.this_fy)}`}
+          talk={talk("Sales invoiced", `Sales invoiced this month are ${money(s.sales.this_month)} (last month ${money(s.sales.last_month)}). How do I grow them next month?`, [`Sales invoiced this month so far: ${money(s.sales.this_month)}`, `Last month: ${money(s.sales.last_month)}`, `This year: ${money(s.sales.this_fy)}`, `Open invoices: ${s.receivables.open_count}`])} />
+        <Tile label="Money received this month" value={money(s.collections.this_month)} exact={exact(s.collections.this_month)} extra={<Change now={s.collections.this_month} before={s.collections.last_month} good="up" />} sub={`Last month ${money(s.collections.last_month)}`}
+          talk={talk("Money received", `Money received this month is ${money(s.collections.this_month)} against ${money(s.collections.last_month)} last month. Why, and how do I collect faster?`, [`Received this month: ${money(s.collections.this_month)}`, `Last month: ${money(s.collections.last_month)}`, `Customers owe you: ${money(s.receivables.total)} (${money(s.receivables.overdue_total)} overdue)`])} />
+        <Tile label="Spent this month" value={money(s.expenses.this_month)} exact={exact(s.expenses.this_month)} extra={<Change now={s.expenses.this_month} before={s.expenses.last_month} good="down" />} sub="Expenses and supplier bills"
+          talk={talk("Spent this month", `I spent ${money(s.expenses.this_month)} this month. Where can I cut without hurting the business?`, [`Spent this month: ${money(s.expenses.this_month)} (last month ${money(s.expenses.last_month)})`, ...s.expenses.top_categories_this_month.slice(0, 5).map((e) => `${e.category}: ${money(e.amount)}`)])} />
+        <Tile label="Open invoices" value={String(s.receivables.open_count)} sub={`${s.payables.open_count} open supplier bill${s.payables.open_count === 1 ? "" : "s"}`}
+          talk={talk("Open invoices and bills", `I have ${s.receivables.open_count} open invoices and ${s.payables.open_count} open supplier bills. Which ones need action first?`, [`Open invoices: ${s.receivables.open_count} (${money(s.receivables.total)})`, `Open supplier bills: ${s.payables.open_count} (${money(s.payables.total)})`, `Overdue invoices: ${s.receivables.overdue_count}, overdue bills: ${s.payables.overdue_count}`])} />
       </div>
 
       {agingTotal > 0 && (
-        <section aria-label="How late customer payments are" className="rounded-2xl border border-border bg-surface-light p-3">
+        <section className={`rounded-2xl border border-border bg-surface-light p-3 ${ASK_BOX}`}
+          {...askProps(talk("How late customers pay", "A lot of the money customers owe me is late. Which customers matter most, and what should I do?", [`Customers owe you: ${money(s.receivables.total)}`, ...AGING.map(({ key, label }) => `${label}: ${money(s.receivables.aging[key])}`), ...s.receivables.top_overdue.slice(0, 3).map((t) => `${t.customer}: ${money(t.amount)} overdue`)]), "How late customer payments are")}>
           <p className="mb-2 text-[10px] uppercase tracking-wider text-text-muted">How late the money customers owe is</p>
           <div className="flex h-3 overflow-hidden rounded-full border border-border">
             {AGING.map(({ key, label, colour }) =>
@@ -187,10 +202,12 @@ export function BooksFigures({ s, org }: { s: BooksSnapshot; org: string }) {
               </ul>
             </div>
           )}
+          <AskMark />
         </section>
       )}
 
-      <section aria-label="Last six months" className="rounded-2xl border border-border bg-surface-light p-3">
+      <section className={`rounded-2xl border border-border bg-surface-light p-3 ${ASK_BOX}`}
+        {...askProps(talk("Last six months", "Look at my last six months of sales against spending. What is the trend, and what should I do to grow?", s.series.map((m) => `${monthLabel(m.month)}: invoiced ${money(m.invoiced)}, spent ${money(m.costs)}, profit ${money(m.profit)}`)), "Last six months")}>
         <div className="mb-2 flex items-center justify-between">
           <p className="text-[10px] uppercase tracking-wider text-text-muted">Last six months</p>
           <p className="flex gap-3 text-[11px]">
@@ -209,10 +226,12 @@ export function BooksFigures({ s, org }: { s: BooksSnapshot; org: string }) {
             </div>
           ))}
         </div>
+        <AskMark />
       </section>
 
       {s.expenses.top_categories_this_month.length > 0 && (
-        <section aria-label="Where the money went this month" className="rounded-2xl border border-border bg-surface-light p-3">
+        <section className={`rounded-2xl border border-border bg-surface-light p-3 ${ASK_BOX}`}
+          {...askProps(talk("Biggest expenses", "These are my biggest costs this month. Where can I save?", s.expenses.top_categories_this_month.map((e) => `${e.category}: ${money(e.amount)}`)), "Biggest expenses this month")}>
           <p className="mb-2 text-[10px] uppercase tracking-wider text-text-muted">Biggest expenses this month</p>
           <ul className="space-y-1.5">
             {s.expenses.top_categories_this_month.map((e) => (
@@ -227,6 +246,7 @@ export function BooksFigures({ s, org }: { s: BooksSnapshot; org: string }) {
               </li>
             ))}
           </ul>
+          <AskMark />
         </section>
       )}
 

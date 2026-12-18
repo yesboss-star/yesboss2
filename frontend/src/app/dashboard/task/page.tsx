@@ -14,7 +14,7 @@ import GoalModal from "@/components/GoalModal";
 import TaskPanel from "@/components/TaskPanel";
 import TaskBoard from "@/components/tasks/TaskBoard";
 import ProgressSection from "@/components/tasks/ProgressSection";
-import { ColumnPicker, DeptPicker, chip, pill } from "@/components/tasks/Pickers";
+import { ChoicePicker, ColumnPicker, DeptPicker, chip, pill } from "@/components/tasks/Pickers";
 import { DeptGoalCards, DeptGoalsHeader, GoalCard, GoalHeader, NoGoals, goalDept, goalKindOf, type GoalKind } from "@/components/tasks/GoalViews";
 import { Button, Input } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -33,8 +33,10 @@ const TAB_META: Record<TabId, { label: string; icon: typeof User }> = {
 
 const COLUMN_DOTS: Record<ColumnKey, string> = { todo: "#FFD93D", doing: "#7CC8FF", done: "#B6F36B" };
 
-const GOAL_KINDS: { id: GoalKind; label: string }[] = [
-  { id: "all", label: "All" },
+type KindId = Exclude<GoalKind, "all">;
+const ALL_KINDS: Record<KindId, boolean> = { long: true, cont: true, short: true };
+
+const GOAL_KINDS: { id: KindId; label: string }[] = [
   { id: "long", label: "Long-term" },
   { id: "cont", label: "Continuous" },
   { id: "short", label: "Short-term" },
@@ -105,7 +107,7 @@ function PhoneSwitch<T extends string>({ label, items, value, onChange }: { labe
   );
 }
 
-/** Phone: light text tabs with an underline under the chosen one (Everyone / Mine / Shared). */
+/** Phone: light text tabs with an underline under the chosen one (All / Long-term / ..., or Everyone / Mine / ...). */
 function UnderTabs<T extends string>({ label, items, value, onChange }: { label: string; items: { id: T; label: string; count?: number }[]; value: T; onChange: (id: T) => void }) {
   return (
     <div role="tablist" aria-label={label} className="flex gap-5 overflow-x-auto border-b-2 border-border no-scrollbar">
@@ -152,13 +154,14 @@ function TaskPageContent() {
   const { goals, fetchGoals } = useGoalStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
 
-  const [mode, setMode] = useState<"tasks" | "goals">("tasks");
+  // The owner lands on Goals first (an employee has no Goals view, so this is ignored for them)
+  const [mode, setMode] = useState<"tasks" | "goals">("goals");
   const [tabChoice, setTabChoice] = useState<TabId | null>(null);
   const [filter, setFilter] = useState<FilterId>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [dept, setDept] = useState("");
   const [colsOn, setColsOn] = useState<Record<ColumnKey, boolean>>({ todo: true, doing: true, done: true });
-  const [goalKind, setGoalKind] = useState<GoalKind>("all");
+  const [goalKinds, setGoalKinds] = useState<Record<KindId, boolean>>(ALL_KINDS);
   const [openGoalId, setOpenGoalId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -286,7 +289,11 @@ function TaskPageContent() {
   // Goals: only owners see the Goals view, as before (employees never had a goals list on this page).
   const goalsMode = isOwner && mode === "goals";
   const openGoal = goalsMode ? goals.find((g) => g.id === openGoalId) : undefined;
-  const goalPool = useMemo(() => goals.filter((g) => goalKind === "all" || goalKindOf(g) === goalKind), [goals, goalKind]);
+  const kindsOn = GOAL_KINDS.filter((k) => goalKinds[k.id]);
+  const allKinds = kindsOn.length === GOAL_KINDS.length;
+  const goalPool = useMemo(() => goals.filter((g) => goalKinds[goalKindOf(g)]), [goals, goalKinds]);
+  // tick or untick a goal type; at least one stays ticked
+  const toggleKind = (id: KindId) => setGoalKinds((cur) => (cur[id] && GOAL_KINDS.filter((k) => cur[k.id]).length === 1 ? cur : { ...cur, [id]: !cur[id] }));
   const goalKindCounts = useMemo(() => {
     const out: Record<GoalKind, number> = { all: goals.length, long: 0, cont: 0, short: 0 };
     goals.forEach((g) => {
@@ -372,6 +379,37 @@ function TaskPageContent() {
     setFiltersOpen(false);
     setOpenGoalId("");
   };
+
+  // One icon each: whose tasks (pick one) and which goal types (tick any)
+  const whosePicker = (compact: boolean) => (
+    <ChoicePicker
+      label="Whose tasks"
+      icon={Users}
+      compact={compact}
+      multi={false}
+      selected={[tab]}
+      items={tabs.map((key) => ({ id: key, label: TAB_META[key].label, icon: TAB_META[key].icon, count: tabCounts[key] }))}
+      onPick={(id) => {
+        setTabChoice(id);
+        setDept("");
+      }}
+      summary={TAB_META[tab].label}
+      filtered={tab !== tabs[0]}
+    />
+  );
+  const kindPicker = (compact: boolean) => (
+    <ChoicePicker
+      label="Goal type"
+      icon={Flag}
+      compact={compact}
+      multi
+      selected={kindsOn.map((k) => k.id)}
+      items={GOAL_KINDS.map((k) => ({ id: k.id, label: k.label, count: goalKindCounts[k.id] }))}
+      onPick={toggleKind}
+      summary={kindsOn.length === 1 ? kindsOn[0].label : `${kindsOn.length} of ${GOAL_KINDS.length}`}
+      filtered={!allKinds}
+    />
+  );
 
   const chipsRow = (
     <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Show">
@@ -467,13 +505,19 @@ function TaskPageContent() {
                   value={mode}
                   onChange={chooseMode}
                   items={[
-                    { id: "tasks", label: "Tasks", count: tasks.length },
                     { id: "goals", label: "Goals", count: goals.length },
+                    { id: "tasks", label: "Tasks", count: tasks.length },
                   ]}
                 />
               )}
               {goalsMode ? (
-                <UnderTabs label="Goal type" value={goalKind} onChange={setGoalKind} items={GOAL_KINDS.map((k) => ({ id: k.id, label: k.label, count: goalKindCounts[k.id] }))} />
+                <UnderTabs
+                  label="Goal type"
+                  // a phone shows one type at a time (the web icon can tick several): "All" = every type
+                  value={allKinds || kindsOn.length !== 1 ? "all" : kindsOn[0].id}
+                  onChange={(id) => setGoalKinds(id === "all" ? ALL_KINDS : { long: false, cont: false, short: false, [id]: true })}
+                  items={[{ id: "all" as "all" | KindId, label: "All" }, ...GOAL_KINDS].map((k) => ({ id: k.id, label: k.label, count: goalKindCounts[k.id] }))}
+                />
               ) : (
                 <UnderTabs
                   label="Whose tasks"
@@ -525,29 +569,9 @@ function TaskPageContent() {
                   value={mode}
                   onChange={chooseMode}
                   items={[
-                    { id: "tasks", label: "Tasks", count: tasks.length },
                     { id: "goals", label: "Goals", count: goals.length },
+                    { id: "tasks", label: "Tasks", count: tasks.length },
                   ]}
-                />
-              )}
-              {goalsMode ? (
-                <Segment
-                  label="Goal type"
-                  value={goalKind}
-                  onChange={(id) => {
-                    setGoalKind(id);
-                  }}
-                  items={GOAL_KINDS.map((k) => ({ id: k.id, label: k.label, count: goalKindCounts[k.id] }))}
-                />
-              ) : (
-                <Segment
-                  label="Whose tasks"
-                  value={tab}
-                  onChange={(id) => {
-                    setTabChoice(id);
-                    setDept("");
-                  }}
-                  items={tabs.map((key) => ({ id: key, label: TAB_META[key].label, icon: TAB_META[key].icon, count: tabCounts[key] }))}
                 />
               )}
               <div className="relative ml-auto w-full sm:w-64">
@@ -565,6 +589,7 @@ function TaskPageContent() {
 
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
+                {goalsMode ? kindPicker(false) : whosePicker(false)}
                 <DeptPicker
                   options={deptOptions}
                   active={activeDept}
@@ -655,12 +680,12 @@ function TaskPageContent() {
         {goalsMode && !openGoal ? (
           goalsShown.length === 0 ? (
             <NoGoals onNew={() => setShowGoalModal(true)} />
-          ) : goalKind === "all" && !activeDept && !searchQuery ? (
+          ) : allKinds && !activeDept && !searchQuery ? (
             // All goals: one card per department; pressing a card shows that department's goals
             <DeptGoalCards goals={goalsShown} onOpen={setDept} />
           ) : (
             <>
-              {goalKind === "all" && activeDept && <DeptGoalsHeader name={activeDept} count={goalsShown.length} onBack={() => setDept("")} />}
+              {allKinds && activeDept && <DeptGoalsHeader name={activeDept} count={goalsShown.length} onBack={() => setDept("")} />}
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
                 {goalsShown.map((g, i) => (
                   <GoalCard key={g.id} goal={g} index={i} onOpen={setOpenGoalId} />

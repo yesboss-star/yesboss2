@@ -646,7 +646,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
         </div>
       )}
 
-      <div ref={threadRef} aria-live="polite" className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+      <div ref={threadRef} aria-live="polite" className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-3">
         {msgs.map((m) => (
           <div key={m.id}
             className={cn("max-w-[86%] whitespace-pre-line rounded-2xl border-2 border-outline px-3.5 py-2 text-sm font-semibold leading-snug shadow-[2px_2px_0_var(--shadow-hard)]",
@@ -662,7 +662,7 @@ export default function CheckInChat({ orgId, state, onClose, onChanged, getScrip
       </div>
 
       {step && (
-        <div className="no-scrollbar flex max-h-[58%] flex-none flex-col gap-2.5 overflow-y-auto border-t-[2.5px] border-outline bg-surface-light p-3">
+        <div className="no-scrollbar flex max-h-[58%] flex-none flex-col gap-2.5 overflow-y-auto overscroll-contain border-t-[2.5px] border-outline bg-surface-light p-3">
           {step === "greet" && (
             <div className="flex flex-wrap gap-2">
               <button type="button" className={cn(chip, pastel, "!bg-[#FFD93D]")} onClick={greetYes}>Sure, let&apos;s go 🙌</button>

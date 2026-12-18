@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsPhone } from "@/hooks/useIsPhone";
+import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 import { checkinApi, type CheckInState, type Script } from "@/lib/checkin";
 import CheckInChat from "./CheckInChat";
 
@@ -18,7 +19,7 @@ const BUBBLE = 56;
 const HIDDEN = BUBBLE / 2;           // the part tucked off the screen when docked
 const TOP_LIMIT = 72;                // below the top bar
 const BOTTOM_LIMIT = 100;            // above the bottom bar
-const MOVE_THRESHOLD = 6;            // less than this is a tap, not a drag
+const MOVE_THRESHOLD = 12;           // a finger or mouse that moves less than this many pixels is a tap, not a drag (a tap always wiggles a little)
 
 const botIcon = <Bot className="h-[60%] w-[60%]" strokeWidth={2} aria-hidden />;
 
@@ -119,6 +120,8 @@ function PhoneBot({ state, orgId, open, onOpen, onClose, children }: {
   const [yFrac, setYFrac] = useState(state.prefs.bubble_y);
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
   const gesture = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+  // while the chat sheet is open the page behind it stays still
+  useBodyScrollLock(open);
 
   useEffect(() => {
     const read = () => setSize({ w: window.innerWidth, h: window.innerHeight });
@@ -135,7 +138,9 @@ function PhoneBot({ state, orgId, open, onOpen, onClose, children }: {
   const x = drag ? drag.x : dockX;
   const y = drag ? drag.y : restY;
 
+  const dragged = useRef(false);   // the last press moved the bubble (so the click that follows must not open the chat)
   const onDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    dragged.current = false;
     gesture.current = { sx: e.clientX, sy: e.clientY, ox: dockX, oy: restY, moved: false };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not needed */ }
   };
@@ -144,8 +149,9 @@ function PhoneBot({ state, orgId, open, onOpen, onClose, children }: {
     if (!g) return;
     const dx = e.clientX - g.sx;
     const dy = e.clientY - g.sy;
-    if (!g.moved && Math.abs(dx) + Math.abs(dy) <= MOVE_THRESHOLD) return;
+    if (!g.moved && Math.hypot(dx, dy) <= MOVE_THRESHOLD) return;
     g.moved = true;
+    dragged.current = true;
     setDrag({ x: Math.min(size.w - HIDDEN, Math.max(-HIDDEN, g.ox + dx)), y: clampY(g.oy + dy) });
   };
   const onUp = () => {
@@ -172,7 +178,7 @@ function PhoneBot({ state, orgId, open, onOpen, onClose, children }: {
       {!open && (
         <button type="button" aria-label="Open the 5-minute check-in. Drag to move."
           onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
-          onClick={(e) => { if (e.detail === 0) onOpen(); }}   // a keyboard press; touch taps are handled on pointer up
+          onClick={() => { if (!dragged.current) onOpen(); }}   // a keyboard press, or a tap the pointer events missed; a drag never opens it
           className={cn("fixed left-0 top-0 z-50 grid cursor-grab select-none place-items-center rounded-full border-[2.5px] border-[#111] bg-[#FFD93D] text-[#111] shadow-[3px_3px_0_#111] active:cursor-grabbing",
             drag ? "" : "transition-[transform] duration-300 ease-[cubic-bezier(.2,1.2,.4,1)]")}
           style={{ width: BUBBLE, height: BUBBLE, transform: `translate(${x}px, ${y}px)`, touchAction: "none" }}>

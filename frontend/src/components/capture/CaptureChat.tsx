@@ -13,7 +13,7 @@ import {
   Sparkles, MessageSquare, Plus, Edit3, Trash2, Paperclip, AtSign,
   Loader2, Send, Lightbulb, Check, ArrowRight, Square, Volume2, Mic, BookOpen,
   Menu, X, FileText, ClipboardList, ListChecks, Image as ImageIcon,
-  CalendarDays, CalendarPlus, FileUp, Flag, BookMarked, PieChart as PieChartIcon, TrendingUp, Search, Inbox,
+  CalendarDays, CalendarPlus, FileUp, Flag, BookMarked, LayoutDashboard, PieChart as PieChartIcon, TrendingUp, Search, Inbox, PanelLeftClose, PanelLeftOpen,
 } from "lucide-react";
 import DelegatePreviewCard from "@/components/DelegatePreviewCard";
 import { VOICE_LANGUAGES, VOICE_LANG_KEY } from "@/components/capture/voice";
@@ -33,6 +33,7 @@ import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
 import RobotLoader from "@/components/RobotLoader";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { looksLikeBookingRequest } from "@/lib/bookingIntent";
+import { takeDashboardTalk, talkText } from "@/lib/dashboardTalk";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
   Badge, Button,
@@ -375,12 +376,18 @@ const CARD_ASKS: Record<CardKind, { ask: string; reply: string }> = {
 };
 
 /** What a chip on the message bar says and what the box asks for. "upload" reads like MOM, with the file picker opened first. */
-type ComposeMode = "mom" | "upload" | "book" | "brainstorm" | "journal";
+type ComposeMode = "mom" | "upload" | "book" | "brainstorm" | "journal" | "dashboard";
+/** Tallest the message box grows (px) when a Dashboard question and its numbers are put in it. */
+const DASHBOARD_BOX_MAX = 340;
+/** localStorage key: "0" = the Sessions column on the left is open; anything else (or nothing) = folded away. */
+const SESSIONS_COLUMN_KEY = "yb_sessions_column_open";
+
 const COMPOSE: Record<ComposeMode, { chip: string; colour: string; icon: typeof ClipboardList; placeholder: string; help: string }> = {
   mom: { chip: "MOM", colour: "#7CC8FF", icon: ClipboardList, placeholder: "Paste your meeting notes here", help: "Paste your notes, or tap + to attach a PDF, Word, Excel or text file and tell me what to do with it. I list the action items, and nothing is assigned until you press Assign." },
   upload: { chip: "Upload meeting", colour: "#7FE0A0", icon: FileUp, placeholder: "Add a note about the meeting (optional)", help: "Attach a transcript or notes (.txt, .docx, .pdf) or paste them. I read the meeting, keep it in Meeting notes and list the action items." },
   journal: { chip: "Journal", colour: "#FF9FD2", icon: BookOpen, placeholder: "Write privately…", help: "Write freely, then press Enter. It is saved to your private Journal and nobody else can see it. Afterwards I can set a reminder, only if you ask. Remove the chip to talk normally again." },
   brainstorm: { chip: "Brainstorming", colour: "#FF9FD2", icon: Lightbulb, placeholder: "What do you want to think through?", help: "Tell me a topic. I give you five ways to start, and each can become a task or go to your Idea vault. Nothing is saved until you press a button." },
+  dashboard: { chip: "Dashboard", colour: "#5EE6D0", icon: LayoutDashboard, placeholder: "Ask about your dashboard numbers", help: "This came from your Dashboard. The question and the numbers are in the box: change them if you like, then press Enter. Nothing is sent until you do. Remove the chip to talk normally again." },
   book: { chip: "Book meeting", colour: "#FFA45C", icon: CalendarPlus, placeholder: "e.g. Meeting with Rahul tomorrow at 3pm about the launch", help: "Say who, when and what. I find a time that works and show it to you. Nothing is booked, and nobody is invited, until you press the time." },
 };
 
@@ -421,6 +428,17 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   const [pendingQuestion, setPendingQuestion] = useState<ClarifyingQuestion | null>(null);
   const [questionCount, setQuestionCount] = useState(0);
   const [sessionsOpen, setSessionsOpen] = useState(false); // the sessions drawer on a narrow screen
+  const [sessionsColumnOpen, setSessionsColumnOpen] = useState(false); // the Sessions column on a wide screen; starts folded away
+  useEffect(() => {
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the saved choice once after the page loads
+      if (localStorage.getItem(SESSIONS_COLUMN_KEY) === "1") setSessionsColumnOpen(true);
+    } catch { /* ignore */ }
+  }, []);
+  const setColumnOpen = (open: boolean) => {
+    setSessionsColumnOpen(open);
+    try { localStorage.setItem(SESSIONS_COLUMN_KEY, open ? "1" : "0"); } catch { /* ignore */ }
+  };
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [taskImportPreview, setTaskImportPreview] = useState<any>(null);
   const [taskImportLoading, setTaskImportLoading] = useState(false);
@@ -1040,6 +1058,20 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     if (!mode) return;
     window.history.replaceState(null, "", window.location.pathname);
     if (mode === "brainstorm" || mode === "need" || mode === "journal" || mode === "book") pickMode(mode);
+    // from a Dashboard box: the Dashboard tag on, and the question with its numbers waiting in the message box (not sent)
+    if (mode === "dashboard") {
+      const talk = takeDashboardTalk();
+      setComposeMode("dashboard");
+      if (talk) setInput(talkText(talk));
+      setTimeout(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        // a Dashboard question comes with its numbers: show it all, no scrolling inside a 2-line box
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, DASHBOARD_BOX_MAX)}px`;
+      }, 60);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the page and the person are known
   }, [organization?.id, role, workReady]);
 
@@ -1294,6 +1326,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       const words = rawText.trim();
       return sendMessage(/\b(book|schedule|set up|arrange)\b/i.test(words) ? words : `Book a meeting ${words}`);
     }
+    if (composeMode === "dashboard") setComposeMode(null); // the Dashboard tag was for opening the page; the message itself is an ordinary one
     const userMsg = rawText.trim();
     setInput("");
     setSuggestions(null);
@@ -2297,9 +2330,20 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   };
 
   /** The sessions column (desktop) and the same list in a drawer (narrow screens). */
-  const renderSessions = (afterPick?: () => void) => (
+  const renderSessions = (afterPick?: () => void, onHide?: () => void) => (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex items-center gap-2">
+        {onHide && (
+          <button
+            type="button"
+            onClick={onHide}
+            aria-label="Hide sessions"
+            title="Hide sessions"
+            className="flex h-8 w-8 flex-shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-outline bg-surface"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
         <h2 className="mr-auto text-base font-bold">Sessions</h2>
         <button
           type="button"
@@ -2399,9 +2443,25 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
 
   return (
     <div className="mx-auto flex h-full min-h-[520px] w-full max-w-5xl gap-6">
-      <aside aria-label="Sessions" className="hidden w-64 flex-shrink-0 md:block">
-        {renderSessions()}
-      </aside>
+      {sessionsColumnOpen ? (
+        <aside aria-label="Sessions" className="hidden w-64 flex-shrink-0 md:block">
+          {renderSessions(undefined, () => setColumnOpen(false))}
+        </aside>
+      ) : (
+        <aside aria-label="Sessions (hidden)" className="hidden w-12 flex-shrink-0 flex-col items-center gap-2 md:flex">
+          <button
+            type="button"
+            onClick={() => setColumnOpen(true)}
+            aria-label={`Show sessions (${sessions.length})`}
+            title="Show sessions"
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-2 border-outline bg-surface shadow-[2px_2px_0_var(--shadow-hard)]"
+          >
+            <PanelLeftOpen className="h-5 w-5" />
+          </button>
+          <span className="rounded-full bg-highlight px-1.5 text-[11px] font-bold text-on-highlight">{sessions.length}</span>
+          <span className="text-[11px] font-bold uppercase tracking-widest text-text-muted [writing-mode:vertical-rl]">Sessions</span>
+        </aside>
+      )}
 
       {sessionsOpen && (
         <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-label="Sessions">
@@ -2412,7 +2472,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         </div>
       )}
 
-      <div className="flex h-full min-w-0 max-w-3xl flex-1 flex-col">
+      <div className={cn("flex h-full min-w-0 flex-1 flex-col", sessionsColumnOpen ? "max-w-3xl" : "max-w-4xl", !hasMessages && "justify-center")}>
         <div className="order-0 flex flex-shrink-0 items-center justify-between pb-2 md:hidden">
           <button
             type="button"
@@ -2439,7 +2499,16 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           </div>
         )}
 
-        <div className="custom-scrollbar order-2 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pb-4 pt-4">
+        <div
+          className={cn(
+            // start screen: the greeting, message box and quick starts sit together in the middle of the page (flex-initial, so the
+            // free space goes above and below them); a chat fills the page (flex-1)
+            "custom-scrollbar order-2 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain pb-4 pt-4",
+            hasMessages ? "flex-1" : "flex-initial",
+            // the start screen (MOM, Journal, More...) on a normal laptop screen: no scroll bar. Short screens keep it. Chats always keep it.
+            !hasMessages && "[@media(min-height:800px)]:[scrollbar-width:none]! [@media(min-height:800px)]:[&::-webkit-scrollbar]:hidden",
+          )}
+        >
           {!hasMessages && (
             <>
               {inboxOpen && (
@@ -2457,7 +2526,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
               )}
               {/* an employee has no Dashboard, so the day's brief and the evening wrap-up are here, under the message box */}
               {role === "employee" && <DailyBrief onTool={(mode) => pickMode(mode as ModeId)} />}
-              <div className="mt-auto space-y-3">
+              <div className="space-y-3">
                 <div role="group" aria-label="Quick starts" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {TILES.map(({ id, icon: Icon, colour, title, sub }) => (
                     <button
@@ -3327,7 +3396,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                 updateMentionState(next, cursor);
                 // grow with the text (pasted meeting notes are many lines), up to a limit
                 e.target.style.height = "auto";
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+                e.target.style.height = `${Math.min(e.target.scrollHeight, composeMode === "dashboard" ? DASHBOARD_BOX_MAX : 200)}px`;
               }}
               onKeyDown={(e) => {
                 if (mentionOpen && mentionSuggestions.length > 0) {
@@ -3360,7 +3429,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                 }
               }}
               placeholder={attachedFile && readsAsNotes ? "Say what to do with this file, e.g. convert and assign as tasks" : composeMode ? COMPOSE[composeMode].placeholder : attachedFile ? "Add a note about the file (optional)" : "Ask or write anything"}
-              className="max-h-[200px] min-h-[40px] w-full resize-none bg-transparent px-2 py-2.5 text-sm text-foreground placeholder:text-text-muted focus:outline-none"
+              className={cn("min-h-[40px] w-full resize-none", composeMode === "dashboard" ? "max-h-[min(340px,40vh)]" : "max-h-[200px]", "bg-transparent px-2 py-2.5 text-sm text-foreground placeholder:text-text-muted focus:outline-none")}
             />
             </div>
 
