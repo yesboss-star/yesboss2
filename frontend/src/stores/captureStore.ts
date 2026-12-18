@@ -53,6 +53,8 @@ export interface CaptureSuggestion {
   owner_candidates?: { name: string; email: string }[] | null;
   /** The deadline as written when it could not be turned into a date ("Before next demo") */
   due_note?: string | null;
+  /** The deadline cell exactly as the minutes wrote it ("17 Dec", "Ongoing"); empty when the minutes gave none */
+  due_text?: string | null;
   /** Title of an open task that already covers this item for the same person */
   duplicate_of?: string | null;
 }

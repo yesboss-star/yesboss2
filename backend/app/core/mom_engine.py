@@ -189,6 +189,12 @@ def resolve_deadline(text: Any, meeting_date: date | None = None, today: date | 
     # an exact date wins over any other words in the cell
     exact = parse_date(raw, default_year=year)
     if exact:
+        if not re.search(r"\b\d{4}\b", raw) and (anchor - exact).days > 60:
+            # no year written and it falls well before the meeting: minutes of 16 Dec saying "10 Jan" mean next January
+            try:
+                exact = exact.replace(year=exact.year + 1)
+            except ValueError:                                              # 29 Feb
+                exact = exact.replace(year=exact.year + 1, day=28)
         return Deadline(exact, "exact", raw)
     m = re.search(rf"\b{_MONTH_RE}\.?\s+(\d{{4}})\b", raw, re.I)              # "Dec 2026" -> end of that month
     if m:

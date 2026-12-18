@@ -8,6 +8,9 @@ import type { Capture, CaptureSuggestion } from "@/stores/captureStore";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
+/** The notes' deadline cell was empty. A date, or words like "Ongoing" or "TBD", is the notes' own answer. */
+const hasNoDeadline = (s: CaptureSuggestion) => !s.due_date && !(s.due_text || "").trim() && !(s.due_note || "").trim();
+
 const day = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString() : "no date");
 
 async function call(path: string, method: "GET" | "POST", body?: unknown): Promise<{ capture: Capture }> {
@@ -35,7 +38,8 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const [capture, setCapture] = useState<Capture | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Items with no deadline in the notes: "ask" until you answer, then one date for all, a date on each, or none
+  // Items the notes gave no deadline for. This is only an offer ("ask" until you answer): it never holds anything back,
+  // so every item that has a date, or an "Ongoing" or "TBD" as written, can be assigned straight away.
   const [deadline, setDeadline] = useState<"ask" | "same" | "each" | "skip">("ask");
   const [pickingSame, setPickingSame] = useState(false);
   const [sameDate, setSameDate] = useState("");
@@ -60,12 +64,12 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
    *  notes) the answer to the deadline question. Undefined means "keep the date from the notes", or none. */
   const chosenDate = (s: CaptureSuggestion): string | undefined => {
     if (dates[s.id]) return dates[s.id];
-    if (s.due_date) return undefined;
+    if (!hasNoDeadline(s)) return undefined;
     return (deadline === "same" ? sameDate : "") || undefined;
   };
   /** What the date field on a card shows: your pick, else the notes' date, else the date for all. */
   const shownDate = (s: CaptureSuggestion): string =>
-    dates[s.id] || (s.due_date ? s.due_date.slice(0, 10) : deadline === "same" ? sameDate : "");
+    dates[s.id] || (s.due_date ? s.due_date.slice(0, 10) : deadline === "same" && hasNoDeadline(s) ? sameDate : "");
 
   const acceptBody = (s: CaptureSuggestion) => {
     const due = chosenDate(s);
@@ -112,13 +116,13 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     ? [["People", e.people, User], ["Dates", e.dates, CalendarDays], ["Amounts", e.amounts, CalendarDays]]
     : [];
   const pending = capture.suggestions.filter((s) => s.status === "pending");
-  const undated = pending.filter((s) => !s.due_date);
+  const undated = pending.filter(hasNoDeadline);
   // "Sure" = the notes name one clear team member (or you picked one). Everything else waits for a person.
   const isSure = (s: CaptureSuggestion) => !!owners[s.id] || !s.owner_status || s.owner_status === "sure";
   const sure = pending.filter(isSure);
   const open = pending.filter((s) => !isSure(s));
-  // Assign waits for the answer when some items have no deadline
-  const asking = deadline === "ask" && undated.length > 0;
+  // The offer to set one date for the items without a deadline; it does not stop anything being assigned
+  const offering = deadline === "ask" && undated.length > 0;
   const ownersOf = (s: CaptureSuggestion) => {
     const all = s.assignee_emails?.length ? s.assignee_emails : s.assignee_email ? [s.assignee_email] : [];
     if (owners[s.id]) return nameFor(owners[s.id]);
@@ -143,10 +147,10 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
         </div>
       )}
 
-      {asking && (
+      {offering && (
         <div className="rounded-xl border border-amber-400/40 bg-amber-400/5 p-3 space-y-2" role="group" aria-label="Deadlines">
           <p className="text-sm text-foreground">
-            {undated.length === 1 ? "1 item has" : `${undated.length} items have`} no deadline in the notes. How should I set {undated.length === 1 ? "it" : "them"}?
+            {undated.length === 1 ? "1 item has" : `${undated.length} items have`} no deadline in the notes, so {undated.length === 1 ? "it" : "they"} will be assigned without a date unless you set one. Every other item keeps the date from the notes.
           </p>
           {pickingSame ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -166,14 +170,11 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
             </div>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => setPickingSame(true)} className="cursor-pointer">
-                Same date for all
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setDeadline("each")} className="cursor-pointer">
-                Pick for each
+              <Button size="sm" variant="outline" onClick={() => setPickingSame(true)} className="cursor-pointer">
+                {undated.length === 1 ? "Set a date" : "Same date for these"}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setDeadline("skip")} className="cursor-pointer">
-                Skip, no deadlines
+                No date is fine
               </Button>
             </div>
           )}
@@ -221,7 +222,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                   <p className="text-xs text-text-muted">Deadline in the notes: “{s.due_note}” (no fixed date)</p>
                 )}
                 {/* every item can have its own deadline, also one the notes already gave */}
-                {!resolved && !asking && (
+                {!resolved && (
                   <input
                     type="date"
                     value={shownDate(s)}
@@ -236,7 +237,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                   </p>
                 ) : s.status === "dismissed" ? (
                   <p className="text-xs text-text-muted">Skipped</p>
-                ) : asking ? null : (
+                ) : (
                   <div className="flex gap-2 pt-1">
                     <Button size="sm" disabled={busy !== null} onClick={() => act(s, "accept")} className="cursor-pointer">
                       {busy === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} {isSure(s) ? "Assign" : "Assign to me"}
@@ -252,7 +253,7 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
         </ul>
       )}
 
-      {sure.length > 0 && pending.length > 1 && !asking && (
+      {sure.length > 0 && pending.length > 1 && (
         <div className="space-y-1">
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => assignAll(sure)} className="cursor-pointer">
             {open.length ? `Assign the ${sure.length} that are clear` : `Assign all ${sure.length}`}

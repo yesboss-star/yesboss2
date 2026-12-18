@@ -296,7 +296,7 @@ const bareNotesInstruction = (text: string) =>
 const wantsTasks = (text: string) => /\b(tasks?|action items?|actions|to-?dos?|assign(?:ed|ing)?|delegate)\b/i.test(text);
 /** Chat messages carry extra tags that are stored with them: a notes capture, and (on a reply that suggests the
  *  Journal) the personal message it is about. `route` marks older replies that were written to the journal. */
-type Tagged = SessionMessage & { route?: Route; capture_id?: string; suggest_journal?: string; need_action?: boolean; card?: CardKind | "brainstorm" | "journal_saved"; ideas?: BrainstormIdea[]; entry_id?: string };
+type Tagged = SessionMessage & { route?: Route; /** shows the Convert to tasks / Summarise buttons */ notes_actions?: boolean; capture_id?: string; suggest_journal?: string; need_action?: boolean; card?: CardKind | "brainstorm" | "journal_saved"; ideas?: BrainstormIdea[]; entry_id?: string };
 type SessionLike = { id: string; context: Record<string, string> };
 /** A module-level clock, so event handlers do not call Date.now() inside the component body. */
 const nowMs = () => Date.now();
@@ -454,7 +454,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   // set by "Talk it through here": the next message skips the Journal suggestion
   const skipJournalSuggestionRef = useRef(false);
   // always the newest sendMessage, for a send that has to wait until the screen has updated
-  const sendRef = useRef<((text?: string, opts?: { skipSplit?: boolean }) => Promise<void>) | null>(null);
+  const sendRef = useRef<((text?: string, opts?: { skipSplit?: boolean; viaAssistant?: boolean }) => Promise<void>) | null>(null);
   const { listening, liveText, startListening, stopListening } = useVoiceInput();
   // journal replies can be read aloud, as in the Journal page's Talk mode
   const speaker = useJournalSpeaker();
@@ -1268,7 +1268,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     return hit?.full_name || email;
   };
 
-  const sendMessage = async (overrideText?: string, opts?: { skipSplit?: boolean }) => {
+  const sendMessage = async (overrideText?: string, opts?: { skipSplit?: boolean; viaAssistant?: boolean }) => {
     const rawText = typeof overrideText === "string" ? overrideText : input;
     if ((!rawText.trim() && !attachedFile) || loading) return;
     // "Journal" was chosen: the words are a private note. The chip stays on, so several notes can follow one another.
@@ -1307,7 +1307,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     // The file is remembered by THIS chat (saved with it), so it survives a reload and never leaks into another chat.
     // The words must point at the file ("this", "it", "the notes", or just "action items"), so "assign Prince to fix the login" stays a normal request.
     const rememberedId = s.context?.notes_file_id || "";
-    if (!attachedFile && rememberedId && wantsTasks(userMsg) && (refersToFile(userMsg) || bareNotesInstruction(userMsg)) && userMsg.length <= 200) {
+    if (!attachedFile && !opts?.viaAssistant && rememberedId && wantsTasks(userMsg) && (refersToFile(userMsg) || bareNotesInstruction(userMsg)) && userMsg.length <= 200) {
       const fileId = rememberedId;
       const name = s.context?.notes_file_name || "Meeting notes";
       updateSessionContext(s.id, { notes_file_id: "", notes_file_name: "" });
@@ -1378,9 +1378,13 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         try {
           const result = await uploadAttachedFile(userMsg);
           if (result) {
-            void loadInsights();
-            updateSessionContext(s.id, { recently_uploaded_file: fileName, file_text_preview: result.textPreview });
-            checkTaskImport(result.fileId, fileName);
+            // goal suggestions are for ordinary documents; meeting notes are never turned into them
+            const isNotes = readsAsNotes || (await routeMessage(result.textPreview || fileName, { hasFile: true })) === "meeting_notes";
+            if (!isNotes) void loadInsights();
+            // the answer below is asked before the chat state catches up, so the file is handed to it directly
+            fileCtx = { recently_uploaded_file: fileName, file_text_preview: result.textPreview || "" };
+            updateSessionContext(s.id, fileCtx);
+            if (!isNotes) checkTaskImport(result.fileId, fileName);
           }
         } catch { /* proceed */ }
       } else {
@@ -1393,9 +1397,10 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
             // a file that holds meeting notes: it is not read for tasks on its own. Ask what to do, like any chat with a file.
             updateSessionContext(s.id, { notes_file_id: result.fileId, notes_file_name: fileName });
             const fileMsg: SessionMessage = { role: "user", content: `📎 ${fileName}`, timestamp: nowMs() };
-            const askWhat: SessionMessage = {
+            const askWhat: Tagged = {
               role: "assistant",
-              content: `This looks like meeting notes. What should I do with **${fileName}**? For example: *convert and assign this as tasks*, or *summarise this*.`,
+              content: `This looks like meeting notes. What should I do with **${fileName}**?`,
+              notes_actions: true,
               timestamp: nowMs(),
             };
             setMessages([...messages, fileMsg, askWhat]);
@@ -2599,6 +2604,19 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                         <div className="space-y-3">
                           <div dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
                           <InsightChartCard kind={(msg as Tagged).card as "distribution" | "goals" | "completion"} tasks={myTasks} goals={myGoals} own={role !== "owner"} />
+                        </div>
+                      ) : (msg as Tagged).notes_actions ? (
+                        <div className="space-y-3">
+                          <div dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
+                          <div className="flex flex-wrap gap-2" role="group" aria-label="What to do with the meeting notes">
+                            {/* only the newest question can be answered: after that the chat has moved on */}
+                            <Button size="sm" disabled={loading || i < messages.length - 1} onClick={() => void sendRef.current?.("Create tasks from the MOM", { skipSplit: true, viaAssistant: true })} className="cursor-pointer">
+                              Convert to tasks
+                            </Button>
+                            <Button size="sm" variant="outline" disabled={loading || i < messages.length - 1} onClick={() => void sendRef.current?.("Summarise this MOM", { skipSplit: true })} className="cursor-pointer">
+                              Summarise
+                            </Button>
+                          </div>
                         </div>
                       ) : (msg as Tagged).capture_id ? (
                         <div className="space-y-3">

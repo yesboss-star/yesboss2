@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -3450,9 +3450,87 @@ _MOM_TO = re.compile(r"\b(?:assign|give|allot|allocate|delegate)\b.*?\bto\s+(?P<
 _MOM_DAY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\b")
 
 
-def _wants_mom_tasks(text: str) -> bool:
-    """Asking for tasks out of meeting minutes, not just talking about them."""
-    return bool(_MOM_VERB.search(text) and (_MOM_STRONG.search(text) or _MOM_WEAK.search(text)))
+_LOOSE_VERBS = ("assign", "create", "make", "convert", "turn", "delegate", "allot", "allocate", "distribute", "add", "build", "give",
+                # Hindi written in English letters: "tasks bana do", "kaam assign karo"
+                "banao", "bana", "banado", "banade", "karo", "kardo", "dedo", "bhejo", "dijiye", "banaiye", "kijiye")
+_LOOSE_NOUNS = ("task", "tasks", "todo", "todos", "item", "items", "action", "actions", "kaam", "kaam-kaj", "kam", "karya")
+# a deadline, a time or a place for the work means it is a different request ("assign a task to Ravi by Friday")
+_LOOSE_OTHER = re.compile(r"\b(by|at|on|before|after|tomorrow|today|tonight|pm|am|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\d", re.I)
+
+
+def _near(word: str, options: tuple[str, ...]) -> bool:
+    import difflib
+
+    return bool(difflib.get_close_matches(word, options, n=1, cutoff=0.78))
+
+
+def _wants_mom_tasks(text: str, session_context: dict[str, Any] | None = None) -> bool:
+    """Asking for tasks out of meeting minutes, not just talking about them.
+
+    Right after a file was put into this chat, a short plain request like "assign tasks" (typos allowed: "assihn task")
+    means that file's minutes too, even without the word MOM. Anything longer, or with a time or deadline in it, is a
+    different request and is left to the assistant."""
+    if _MOM_VERB.search(text) and (_MOM_STRONG.search(text) or _MOM_WEAK.search(text)):
+        return True
+    return bool((session_context or {}).get("recently_uploaded_file")) and _plain_task_request(text)
+
+
+def _plain_task_request(text: str) -> bool:
+    """A short, plain "assign tasks" (typos allowed) with no time, deadline or job in it."""
+    words = re.findall(r"[a-z]+", text.lower())
+    if not words or len(words) > 8 or words.count("to") > 1 or _LOOSE_OTHER.search(text):
+        return False
+    return any(_near(w, _LOOSE_VERBS) for w in words) and any(_near(w, _LOOSE_NOUNS) for w in words)
+
+
+# words that hint a message is about making or giving out tasks: only these messages are worth an AI look
+_TASKISH = re.compile(r"(task|tsk|kaam|\bkam\b|assig|asig|asgn|delegat|to-?do|action|item|bana|karo|kardo|dedo|\bgive\b|\bmake\b|convert|create|allot|distribut)", re.I)
+
+_MOM_INTENT_SYSTEM = (
+    "You route chat messages. The user has just uploaded meeting minutes (a MOM) to this chat. "
+    "Reply with exactly one word. TASKS if the message asks to turn the minutes' action items into tasks, assign them, "
+    "or create them, in any language (Hindi or Hinglish written in English letters too) and even with typing mistakes. "
+    "OTHER for anything else: a question, a summary request, small talk, or a request for one specific new task "
+    "with its own job, person or deadline that is not about the minutes."
+)
+
+
+async def _ai_wants_mom_tasks(text: str) -> bool:
+    """Ask the model one yes/no question. Slow, unsure or failing counts as no, so the message goes to the assistant as before."""
+    from ..core import ai_client
+
+    try:
+        reply = await asyncio.wait_for(
+            ai_client.get_ai_response(text[:400], system_prompt=_MOM_INTENT_SYSTEM, temperature=0, max_tokens=5), 6)
+    except Exception as e:  # noqa: BLE001
+        logger.info("MOM intent check skipped: %s", e)
+        return False
+    return str(reply or "").strip().upper().startswith("TASKS")
+
+
+async def _mom_tasks_requested(db, org_id: str, text: str, session_context: dict[str, Any] | None) -> bool:
+    """Is this message a request for tasks from the minutes? Plain rules first (instant); the model only for the
+    leftovers, and only while a MOM was just uploaded. A wrong "yes" is harmless: it shows cards and creates nothing."""
+    if _wants_mom_tasks(text, session_context):
+        return True
+    fresh = _has_fresh_mom(db, org_id)
+    if fresh and _plain_task_request(text):
+        return True
+    if not (fresh or (session_context or {}).get("recently_uploaded_file")):
+        return False
+    if len(text) > 400 or not _TASKISH.search(text):
+        return False
+    return await _ai_wants_mom_tasks(text)
+
+
+def _has_fresh_mom(db, org_id: str, hours: int = 6) -> bool:
+    """Minutes were uploaded to this company in the last few hours. The page may not have told the server yet (it
+    reports the upload a moment after it happens), so the server looks for itself."""
+    try:
+        since = datetime.utcnow() - timedelta(hours=hours)
+        return db.documents.find_one({"org_id": org_id, "created_at": {"$gte": since}, "insights.mom": {"$exists": True}}) is not None
+    except Exception:
+        return False
 
 
 def _mom_prompt_blocks(docs: dict[str, Any] | None) -> str:
@@ -3631,7 +3709,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
             booking_params=BookingParams(**det_bp) if det_bp else None,
             session_id=request.session_id,
         )
-    if not journal_mode and db is not None and org_id and _wants_mom_tasks(text):
+    if not journal_mode and db is not None and org_id and await _mom_tasks_requested(db, org_id, text, session_context):
         try:
             mom_reply = await _mom_task_cards(db, org_id, user_id, user_email, text, ctx.user_name)
         except Exception as e:
@@ -4080,7 +4158,7 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
             yield "event: done\ndata: [DONE]\n\n"
 
         return StreamingResponse(det_stream(), media_type="text/event-stream")
-    if not journal_mode and db is not None and org_id and _wants_mom_tasks(text):
+    if not journal_mode and db is not None and org_id and await _mom_tasks_requested(db, org_id, text, session_context):
         try:
             mom_reply = await _mom_task_cards(db, org_id, user_id, user_email, text, ctx.user_name)
         except Exception as e:

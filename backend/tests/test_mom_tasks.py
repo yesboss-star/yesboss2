@@ -251,3 +251,122 @@ async def test_a_team_member_and_the_asker_with_the_same_first_name_are_two_choi
 
 async def test_the_name_comes_with_the_ask(world):
     assert assistant.ChatContext(user_name="Meena Iyer").user_name == "Meena Iyer"
+
+
+# ================================================ dates written in the minutes reach the review card
+async def test_the_review_card_gets_every_date_the_minutes_wrote(world):
+    from app.core import mom_engine
+    from tests.test_mom_parser import make_docx  # noqa: PLC0415
+    built = await mom_engine.analyse(world.db, world.org, data=make_docx(), filename="MOM 16 Dec 2026.docx", text="")
+    items = built["items"]
+    assert len(items) == 7
+    undated = [i for i in items if not i["due_date"]]
+    # only the "Ongoing" row has no date, and the card keeps its words, so it is not asked about
+    assert [i["due_text"] for i in undated] == ["Ongoing"]
+    assert [i["due_date"][:10] for i in items if i["due_date"]] == ["2026-12-17", "2026-12-21", "2026-12-21", "2026-12-21", "2026-12-23", "2027-01-10"]
+
+
+# ================================================ a short task request right after a file went into the chat
+FRESH = {"recently_uploaded_file": "MOM 16 Dec 2026.docx"}
+
+
+@pytest.mark.parametrize("text", [
+    "assihn task", "assign tasks", "Assign task", "create tasks", "convert to tasks", "make tasks from this",
+    "assign all tasks to Prince and Krisha", "asign taks", "delegate these items",
+])
+def test_a_short_task_request_after_an_upload_means_the_minutes(text):
+    assert assistant._wants_mom_tasks(text, FRESH)
+
+
+@pytest.mark.parametrize("text", [
+    "assign task to Ravi by Friday", "assign a task to Prince to book the flights today",
+    "create a task to call the bank at 5 pm", "assign the Q3 review task to Meena to prepare the slides and share them",
+    "what tasks are open", "summarise this", "hello",
+])
+def test_anything_longer_or_with_a_time_is_left_to_the_assistant(text):
+    assert not assistant._wants_mom_tasks(text, FRESH)
+
+
+def test_without_an_upload_in_the_chat_a_bare_task_request_is_not_taken_for_the_minutes():
+    assert not assistant._wants_mom_tasks("assihn task")
+    assert not assistant._wants_mom_tasks("assign tasks", {})
+    assert assistant._wants_mom_tasks("assign tasks from the MOM")      # said outright, as before
+
+
+def test_a_fresh_upload_is_found_by_the_server_even_if_the_page_has_not_said_so(world):
+    from datetime import datetime, timedelta
+    assert not assistant._has_fresh_mom(world.db, world.org)            # the fixture's MOM is not from the last hours
+    world.db.documents.insert_one({"org_id": world.org, "filename": "new.docx", "created_at": datetime.utcnow(), "insights": {"mom": {"action_items": []}}})
+    assert assistant._has_fresh_mom(world.db, world.org)
+    assert not assistant._has_fresh_mom(world.db, "another-company")
+    world.db.documents.delete_many({"org_id": world.org, "filename": "new.docx"})
+    world.db.documents.insert_one({"org_id": world.org, "filename": "old.docx", "created_at": datetime.utcnow() - timedelta(days=2), "insights": {"mom": {}}})
+    assert not assistant._has_fresh_mom(world.db, world.org)
+
+
+def test_the_plain_request_check_alone_still_refuses_longer_or_timed_requests():
+    assert assistant._plain_task_request("assihn task")
+    assert not assistant._plain_task_request("assign task to Ravi by Friday")
+
+
+# ================================================ what the rules miss is put to the model, and only then
+class _Model:
+    def __init__(self, reply="TASKS", boom=False):
+        self.calls, self.reply, self.boom = [], reply, boom
+
+    async def __call__(self, prompt, **kw):
+        self.calls.append(prompt)
+        if self.boom:
+            raise TimeoutError("slow")
+        return self.reply
+
+
+def _use(monkeypatch, model):
+    import app.core.ai_client as ai
+    monkeypatch.setattr(ai, "get_ai_response", model)
+
+
+async def test_free_wording_after_an_upload_is_judged_by_the_model(world, monkeypatch):
+    m = _Model("TASKS")
+    _use(monkeypatch, m)
+    text = "ye saare points team ko tasks ki tarah baant do aur dates wahi rakhna"
+    assert await assistant._mom_tasks_requested(world.db, world.org, text, FRESH) is True
+    assert len(m.calls) == 1
+
+
+async def test_the_model_can_say_it_is_something_else(world, monkeypatch):
+    m = _Model("OTHER")
+    _use(monkeypatch, m)
+    assert await assistant._mom_tasks_requested(world.db, world.org, "please create a task for Ravi to renew the licence by Monday", FRESH) is False
+    assert len(m.calls) == 1
+
+
+@pytest.mark.parametrize("reply", ["", "maybe", "other", None])
+async def test_an_unsure_answer_means_no(world, monkeypatch, reply):
+    _use(monkeypatch, _Model(reply))
+    assert await assistant._mom_tasks_requested(world.db, world.org, "could you possibly turn all of those points into proper tasks for everybody on the team", {"recently_uploaded_file": "x"}) is False
+
+
+async def test_a_slow_or_failing_model_means_no(world, monkeypatch):
+    _use(monkeypatch, _Model(boom=True))
+    assert await assistant._mom_tasks_requested(world.db, world.org, "tasks ke roop mein baant do sabko", FRESH) is False
+
+
+async def test_the_model_is_not_asked_when_it_cannot_matter(world, monkeypatch):
+    m = _Model("TASKS")
+    _use(monkeypatch, m)
+    ask = assistant._mom_tasks_requested
+    assert await ask(world.db, world.org, "assihn task", FRESH) is True                       # the rules already know
+    assert await ask(world.db, world.org, "assign tasks from the MOM", None) is True           # said outright
+    assert await ask(world.db, world.org, "tasks ke roop mein baant do", None) is False        # no upload in this chat
+    assert await ask(world.db, world.org, "good morning, how are you", FRESH) is False         # nothing about tasks in it
+    assert await ask(world.db, world.org, "turn into tasks " + "and the rest " * 40, FRESH) is False           # far too long to be a request
+    assert m.calls == []
+
+
+async def test_hinglish_short_requests_need_no_model(monkeypatch):
+    m = _Model("OTHER")
+    _use(monkeypatch, m)
+    for t in ["task assign karo", "tasks bana do", "kaam assign karo", "asgn tsk", "tasks bnao"]:
+        assert assistant._wants_mom_tasks(t, FRESH), t
+    assert m.calls == []
