@@ -248,3 +248,51 @@ def test_when_reminders_come_from_a_person_the_bot_does_not_repeat_them():
     assert tia.personal_reminders_cover(db, db.tasks.docs[0]) is True
     db.tasks.docs[0].pop("cliq_assigned_by")
     assert tia.personal_reminders_cover(db, db.tasks.docs[0]) is False
+
+
+# ── a short, tidy message: a hint of the details, and a labelled link instead of a bare address ──────
+LONG = ("Work through the 5 open items from the 16 Dec Yes Boss MOM: (1) Align Roger and Let's Talk so they don't feel like "
+        "two separate chatbots; (2) Make the dashboard actionable with a Let's Talk button plus suggested actions; (3) Goals first.")
+
+
+def test_the_details_are_a_hint_on_one_line_not_the_whole_description():
+    task = {"_id": "t1", "title": "Close 5 open items", "description": LONG, "due_date": "2026-12-22T23:59:59"}
+    text = tia.assigned_by_you_text(task, "Jahira", "Krisha")
+    details = [line for line in text.splitlines() if line.startswith("Details: ")]
+    assert len(details) == 1 and len(details[0]) <= len("Details: ") + tia.DETAIL_LIMIT and details[0].endswith("…")
+    assert text.count("\n") == 3                      # greeting, details, deadline, link: four short lines
+
+
+def test_a_cliq_person_gets_a_labelled_link_and_no_bare_address():
+    text = tia.assigned_by_you_text({"_id": "t1", "title": "X"}, "Krisha", "Prince")
+    last = text.splitlines()[-1]
+    assert last.startswith("[Open task in YesBoss](") and last.endswith("/dashboard/task?task=t1)")
+    assert "Open it in YesBoss" not in text
+
+
+def test_a_google_person_gets_the_link_in_google_chat_form():
+    text = tia.assigned_by_you_text({"_id": "t1", "title": "X"}, "Krisha", "Prince", "google")
+    last = text.splitlines()[-1]
+    assert last.startswith("<") and last.endswith("|Open task in YesBoss>") and "/dashboard/task?task=t1|" in last
+
+
+def test_reminders_and_the_bot_message_use_the_same_labelled_link():
+    task = {"_id": "t1", "title": "X", "due_date": "2026-12-05T23:59:59"}
+    assert tia.reminder_text(task, "Prince Rao", "overdue").splitlines()[-1].startswith("[Update its status in YesBoss](")
+    assert tia.reminder_text(task, "Prince Rao", "due_soon", "google").splitlines()[-1].endswith("|Update its status in YesBoss>")
+    assert tia._bot_assignment_text(task, "Krisha").splitlines()[-1].startswith("[Open task in YesBoss](")
+
+
+def test_the_assignment_is_written_for_the_chat_app_it_goes_to(monkeypatch):
+    seen = {}
+
+    async def fake_send(db, sender, to_email, text):
+        seen["text"] = text
+        return {"provider": "google", "chat_id": "c", "message_id": "m"}
+
+    import app.core.channel_router as router
+    monkeypatch.setattr(router, "send_personal_chat", fake_send)
+    monkeypatch.setattr(router, "provider_for", lambda db, who: "google")
+    db = _db()
+    sent, *_ = asyncio.run(tia._send_as_assigner(db, {"_id": "t1", "title": "X"}, "prince@x.com", "krisha@x.com"))
+    assert sent and seen["text"].splitlines()[-1].endswith("|Open task in YesBoss>")

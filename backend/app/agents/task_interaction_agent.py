@@ -436,21 +436,34 @@ def _due_text(task_doc: dict[str, Any]) -> str:
     return text
 
 
-def assigned_by_you_text(task_doc: dict[str, Any], assigner_name: str, assignee_name: str) -> str:
-    """The message the assignee sees when it arrives from the assigner's own Cliq account."""
-    from ..core.config import settings
+DETAIL_LIMIT = 140   # the chat message shows a hint of the description, not all of it; the full text is in the task
 
+
+def _link(label: str, url: str, provider: str | None = None) -> str:
+    """A short clickable label instead of a long bare address (a bare address also makes the chat app add a big preview card).
+    Google Chat writes it <url|label>; Cliq writes [label](url)."""
+    return f"<{url}|{label}>" if provider == "google" else f"[{label}]({url})"
+
+
+def _short(text: str, limit: int = DETAIL_LIMIT) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def assigned_by_you_text(task_doc: dict[str, Any], assigner_name: str, assignee_name: str, provider: str | None = None) -> str:
+    """The message the assignee sees when it arrives from the assigner's own chat account (Cliq, or Google Chat when `provider` is "google")."""
     task_id = str(task_doc.get("_id") or task_doc.get("id") or "")
     first = (assignee_name or "").split(" ")[0]
     lines = [
         f"Hi{(' ' + first) if first else ''}, the task *{task_doc.get('title', '')}* has been assigned to you by {assigner_name}.",
     ]
-    detail = " ".join(str(task_doc.get("description") or "").split())
+    detail = _short(task_doc.get("description") or "")
     if detail and detail.lower() != str(task_doc.get("title") or "").strip().lower():
-        lines.append(f"Details: {detail if len(detail) <= 300 else detail[:299].rstrip() + '…'}")
+        lines.append(f"Details: {detail}")
     lines.append(f"Deadline: {_due_text(task_doc)}")
-    if task_id:
-        lines.append(f"Open it in YesBoss: {settings.FRONTEND_URL.rstrip('/')}/dashboard/task?task={task_id}")
+    link = _task_link(task_id)
+    if link:
+        lines.append(_link("Open task in YesBoss", link, provider))
     return "\n".join(lines)
 
 
@@ -471,11 +484,12 @@ async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: s
     if not sender_email or sender_email == assignee_email:
         return False, "", "", ""
     try:
-        from ..core.channel_router import send_personal_chat
+        from ..core.channel_router import provider_for, send_personal_chat
 
         _, assignee_name = _person(db, assignee_email)
         res = await send_personal_chat(
-            db, sender_email, assignee_email, assigned_by_you_text(task_doc, sender_name, assignee_name)
+            db, sender_email, assignee_email,
+            assigned_by_you_text(task_doc, sender_name, assignee_name, provider_for(db, assignee_email)),
         )
         return res is not None, sender_name, sender_email, (res or {}).get("provider", "")
     except Exception as e:
@@ -521,7 +535,7 @@ def _bot_assignment_text(task_doc: dict[str, Any], assigner_name: str) -> str:
     lines.append(f"Due: {_due_text(task_doc)}")
     link = _task_link(str(task_doc.get("_id") or task_doc.get("id") or ""))
     if link:
-        lines.append(f"Open it in YesBoss: {link}")
+        lines.append(_link("Open task in YesBoss", link))
     return "\n".join(lines)
 
 
@@ -601,7 +615,7 @@ def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = N
 # ── reminders, sent from the assigner's own account ─────────────────────────
 
 
-def reminder_text(task_doc: dict[str, Any], assignee_name: str, kind: str) -> str:
+def reminder_text(task_doc: dict[str, Any], assignee_name: str, kind: str, provider: str | None = None) -> str:
     """kind: "due_soon" | "overdue". Short and plain; it arrives as a normal message from the assigner."""
     first = (assignee_name or "").split(" ")[0]
     title = task_doc.get("title", "")
@@ -613,7 +627,7 @@ def reminder_text(task_doc: dict[str, Any], assignee_name: str, kind: str) -> st
     lines = [f"Hi{(' ' + first) if first else ''}, a reminder that {head}"]
     link = _task_link(str(task_doc.get("_id") or task_doc.get("id") or ""))
     if link:
-        lines.append(f"Update its status in YesBoss: {link}")
+        lines.append(_link("Update its status in YesBoss", link, provider))
     return "\n".join(lines)
 
 
@@ -640,10 +654,10 @@ async def send_reminder_as_assigner(db: Any, task_doc: dict[str, Any], assignee_
     if not sender or not email or sender == email:
         return False
     try:
-        from ..core.channel_router import send_personal_chat
+        from ..core.channel_router import provider_for, send_personal_chat
 
         _, assignee_name = _person(db, email)
-        res = await send_personal_chat(db, sender, email, reminder_text(task_doc, assignee_name, kind))
+        res = await send_personal_chat(db, sender, email, reminder_text(task_doc, assignee_name, kind, provider_for(db, email)))
         return res is not None
     except Exception as e:
         logger.warning("personal chat reminder as assigner failed: %s", e)
