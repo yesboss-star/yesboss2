@@ -26,6 +26,7 @@ from ..core.ai_client import get_ai_response
 from ..core.config import settings
 from ..core.database import get_database
 from ..dependencies.auth import get_current_user, get_current_user_optional
+from ..utils.dates import today_local
 from .websocket import manager as ws_manager
 
 
@@ -36,6 +37,58 @@ async def create_notification(user_id: str, org_id: str, type: str, title: str, 
 logger = logging.getLogger("yesboss.assistant")
 
 router = APIRouter()
+
+_FINISHED = {"completed", "complete", "done", "cancelled", "canceled", "closed", "rejected"}
+
+
+def _is_open(task: dict[str, Any]) -> bool:
+    return str(task.get("status") or "pending").strip().lower() not in _FINISHED
+
+
+def _days_late(task: dict[str, Any], today) -> int | None:
+    """How many days past its due day an open task is (0 = due today), or None when it is finished or has no due date."""
+    if not _is_open(task):
+        return None
+    raw = str(task.get("due_date") or "")[:10]
+    try:
+        due = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return (today - due).days
+
+
+def _task_line(t: dict[str, Any]) -> str:
+    """One task as the assistant reads it: title, status and, when known, the due day and how late it is."""
+    late = t.get("days_late")
+    when = ""
+    if late is not None and late > 0:
+        when = f", LATE by {late} day{'s' if late != 1 else ''} (due {t.get('due')})"
+    elif late == 0:
+        when = ", due today"
+    elif t.get("due"):
+        when = f", due {t.get('due')}"
+    return f"{t.get('title')} ({t.get('status')}{when})"
+
+
+def _late_lines(tasks: dict[str, Any]) -> str:
+    """The late and due-today counts (and the late tasks) for the assistant, so it never has to guess."""
+    if "overdue" not in tasks:
+        return ""
+    out = f"Today is {tasks.get('today')}. Late (open and past due): {tasks.get('overdue', 0)}; due today: {tasks.get('due_today', 0)}.\n"
+    items = tasks.get("overdue_items") or []
+    if items:
+        out += "Late tasks (most late first):\n" + "\n".join(
+            f"- {i.get('title')} — {', '.join(i.get('who') or [])}, {i.get('days_late')} day(s) late" for i in items
+        ) + "\n"
+    return out
+
+
+def _due_sort_key(task: dict[str, Any], today) -> tuple[int, str]:
+    """Late tasks first (most late first), then the soonest due, then tasks with no due date."""
+    late = _days_late(task, today)
+    if late is None:
+        return (2, "")
+    return (0, f"{999999 - late:06d}") if late > 0 else (1, str(task.get("due_date") or "")[:10])
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -396,22 +449,41 @@ def _find_employee(db, org_id: str, query: str):
     raw = query.strip()
     q = re.escape(raw)
     first_token = raw.split()[0] if raw.split() else raw
-    filter = {
-        "organization_id": org_id,
-        "$or": [
-            {"full_name": {"$regex": q, "$options": "i"}},
-            {"email": {"$regex": q, "$options": "i"}},
-            {"full_name": {"$regex": r"\b" + q, "$options": "i"}},
-            {"full_name": {"$regex": r"\b" + re.escape(first_token) + r"\b", "$options": "i"}},
-        ],
-    }
-    emp = db.employees.find_one(filter)
-    if emp:
-        return emp
-    member = db.org_chart_members.find_one(filter)
-    if member:
-        member["_id"] = str(member["_id"])
-        return member
+
+    def _as_found(col: str, doc: dict[str, Any]) -> dict[str, Any]:
+        if col == "org_chart_members":
+            doc["_id"] = str(doc["_id"])
+        return doc
+
+    # What was written fits one person's whole name or email: look in both lists before settling for a first name, so
+    # "Prince redmi" is not taken for another Prince just because the other Prince is listed first.
+    exact = {"organization_id": org_id, "$or": [
+        {"full_name": {"$regex": q, "$options": "i"}},
+        {"email": {"$regex": q, "$options": "i"}},
+        {"full_name": {"$regex": r"\b" + q, "$options": "i"}},
+    ]}
+    fits: dict[str, tuple[str, dict[str, Any]]] = {}
+    for col in ("employees", "org_chart_members"):
+        for doc in getattr(db, col).find(exact).limit(5):
+            fits.setdefault((doc.get("email") or str(doc["_id"])).lower(), (col, doc))
+    if len(fits) > 1:                    # "Prince" fits two people: only the one named in full is a match
+        fits = {k: v for k, v in fits.items() if (v[1].get("full_name") or "").strip().lower() == raw.lower() or k == raw.lower()}
+        if len(fits) != 1:
+            return None
+    if fits:
+        col, doc = next(iter(fits.values()))
+        return _as_found(col, doc)
+
+    # Only a first name fits: fine when it is one person, but with two Princes nobody can tell, so there is no match
+    # (the caller then asks which one) instead of quietly giving the work to the wrong one.
+    first = {"organization_id": org_id, "full_name": {"$regex": r"\b" + re.escape(first_token) + r"\b", "$options": "i"}}
+    people: dict[str, tuple[str, dict[str, Any]]] = {}
+    for col in ("employees", "org_chart_members"):
+        for doc in getattr(db, col).find(first).limit(5):
+            people.setdefault((doc.get("email") or str(doc["_id"])).lower(), (col, doc))
+    if len(people) == 1:
+        col, doc = next(iter(people.values()))
+        return _as_found(col, doc)
     return None
 
 
@@ -2108,11 +2180,30 @@ async def _gather_org_snapshot(db, org_id: str, user_id: str | None = None, user
                         label = f"{label} (sub-goal of {goal_titles[pid]})"
                     w["goals"].append({"title": label, "status": g.get("status"), "goal_type": g.get("goal_type")})
 
-        for t in snap.get("_task_docs") or []:
-            for e in _assignee_emails_of(t):
+        # Late and soonest-due work first, so the per-person cap (below) never hides the late tasks
+        today = today_local()
+        ordered = sorted(snap.get("_task_docs") or [], key=lambda d: _due_sort_key(d, today))
+        overdue_items: list[dict[str, Any]] = []
+        due_today = 0
+        for t in ordered:
+            late = _days_late(t, today)
+            owners = _assignee_emails_of(t)
+            if late is not None and late > 0:
+                if len(overdue_items) < 12:
+                    overdue_items.append({"title": t.get("title"), "days_late": late,
+                                          "who": [member_map.get(e, e) for e in owners] or ["nobody yet"]})
+            elif late == 0:
+                due_today += 1
+            for e in owners:
                 w = _touch(e)
-                if len(w["tasks"]) < 6:
-                    w["tasks"].append({"title": t.get("title"), "status": t.get("status"), "priority": t.get("priority")})
+                if len(w["tasks"]) < 8:
+                    w["tasks"].append({"title": t.get("title"), "status": t.get("status"), "priority": t.get("priority"),
+                                       "due": str(t.get("due_date") or "")[:10] or None, "days_late": late})
+        open_docs = [t for t in snap.get("_task_docs") or [] if _is_open(t)]
+        late_count = sum(1 for t in open_docs if (_days_late(t, today) or 0) > 0)
+        if isinstance(snap.get("tasks"), dict):
+            snap["tasks"].update({"overdue": late_count, "due_today": due_today, "overdue_items": overdue_items,
+                                  "today": today.isoformat()})
 
         # Only expose members with at least one item (or members with anything)
         workload_list = [w for w in workload.values() if w["goals"] or w["tasks"]]
@@ -2393,7 +2484,7 @@ async def _build_ask_prompt(
 
     tasks_block = ""
     if tasks.get("total", 0) > 0:
-        tasks_block = f"Tasks: {tasks.get('total', 0)} total ({tasks.get('pending', 0)} pending, {tasks.get('in_progress', 0)} in progress)\n"
+        tasks_block = f"Tasks: {tasks.get('total', 0)} total ({tasks.get('pending', 0)} pending, {tasks.get('in_progress', 0)} in progress)\n" + _late_lines(tasks)
 
     emp_block = ""
     if employees.get("count", 0) > 0:
@@ -2423,7 +2514,7 @@ async def _build_ask_prompt(
         if goals:
             parts.append("goals: " + "; ".join(f"{g.get('title')} ({g.get('status')})" for g in goals[:5]))
         if tasks:
-            parts.append("tasks: " + "; ".join(f"{t.get('title')} ({t.get('status')})" for t in tasks[:6]))
+            parts.append("tasks: " + "; ".join(_task_line(t) for t in tasks[:8]))
         return f"- {w.get('name')} <{w.get('email')}>: " + (" | ".join(parts) if parts else "no assigned work")
 
     workload_block = ""
@@ -2806,7 +2897,7 @@ async def assistant_chat(request: ChatRequest, current_user = Depends(get_curren
             f"Task workload: {tasks.get('total', 0)} total — "
             f"{tasks.get('pending', 0)} pending, {tasks.get('in_progress', 0)} in progress, "
             f"{tasks.get('completed', 0)} completed.\n"
-        )
+        ) + _late_lines(tasks)
         if tasks.get("departments"):
             tasks_block += f"Departments with work: {', '.join(tasks['departments'][:6])}\n\n"
 
@@ -3446,6 +3537,11 @@ class AskResponse(BaseModel):
 _MOM_VERB = re.compile(r"\b(assign|create|make|turn|convert|pull|add|give|delegate|allot|allocate|distribute|split|build)\b", re.I)
 _MOM_STRONG = re.compile(r"\b(mom|minutes|meeting\s+notes?)\b", re.I)
 _MOM_WEAK = re.compile(r"\b(action|open)\s+items?\b.*\bfrom\b", re.I)
+# the minutes as work to be done ("make the MOM and send it to Krisha", "ask Prince to send mom by EOD"): a new task, not a
+# request to turn existing minutes into tasks
+_MOM_AS_JOB = re.compile(
+    r"\b(make|write|prepare|draft|send|submit|share|circulate|record|take|create|email|mail|finali[sz]e|compile)\s+"
+    r"(?:(?:the|a|an|our|this|that|his|her|their|your|my|all)\s+)?(?:(?:meeting|client)\s+)?(?:mom|minutes)\b", re.I)
 _MOM_TO = re.compile(r"\b(?:assign|give|allot|allocate|delegate)\b.*?\bto\s+(?P<who>[^.?!]+?)\s*[.?!]?\s*$", re.I)
 _MOM_DAY = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\b")
 
@@ -3470,6 +3566,8 @@ def _wants_mom_tasks(text: str, session_context: dict[str, Any] | None = None) -
     Right after a file was put into this chat, a short plain request like "assign tasks" (typos allowed: "assihn task")
     means that file's minutes too, even without the word MOM. Anything longer, or with a time or deadline in it, is a
     different request and is left to the assistant."""
+    if _MOM_AS_JOB.search(text):
+        return False
     if _MOM_VERB.search(text) and (_MOM_STRONG.search(text) or _MOM_WEAK.search(text)):
         return True
     return bool((session_context or {}).get("recently_uploaded_file")) and _plain_task_request(text)
@@ -3511,8 +3609,12 @@ async def _ai_wants_mom_tasks(text: str) -> bool:
 async def _mom_tasks_requested(db, org_id: str, text: str, session_context: dict[str, Any] | None) -> bool:
     """Is this message a request for tasks from the minutes? Plain rules first (instant); the model only for the
     leftovers, and only while a MOM was just uploaded. A wrong "yes" is harmless: it shows cards and creates nothing."""
+    if _MOM_AS_JOB.search(text):         # writing or sending the minutes is itself a task: leave it to the assistant
+        return False
     if _wants_mom_tasks(text, session_context):
         return True
+    if _LOOSE_OTHER.search(text):        # a deadline or time of its own ("by 22 Dec", "tomorrow"): a new task, not the minutes
+        return False
     fresh = _has_fresh_mom(db, org_id)
     if fresh and _plain_task_request(text):
         return True

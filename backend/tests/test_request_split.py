@@ -42,6 +42,21 @@ def test_two_separate_requests_with_the_same_action_word_are_still_several(text)
 
 
 @pytest.mark.parametrize("text", [
+    "assign prince redmi and prince oneplus to test the dummy login by 22 Dec 2026 and assign me to approve the dummy login test by 23 Dec 2026",
+    "assign prince to prepare the price list by Monday and ask me to review it before the call on Tuesday",
+])
+def test_two_assign_clauses_joined_by_and_are_several(text):
+    assert looks_like_several(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "assign prince redmi and prince oneplus to test the dummy login by 22 Dec 2026 and assign me to approve it",
+])
+def test_a_second_assign_after_and_is_several(text):
+    assert looks_like_several(text) is True
+
+
+@pytest.mark.parametrize("text", [
     # two people each handed their own job in ONE sentence (this exact message was missed by the live site)
     "ask krisha to prepare a report for yesboss issues and ask prince to test yesboss completely and the deadline for both the tasks will be tomorrow",
     "Tell Ravi to send the March invoice to the client and ask Meena to reconcile the vendor statement by Friday",
@@ -178,6 +193,107 @@ async def test_an_unknown_person_is_reported_not_guessed(world):
     assert second["status"] == "needs_answer" and "Ghost Person" in second["note"]
 
 
+async def test_you_are_not_asked_about_yourself_in_your_own_meeting(world):
+    world.user = SimpleNamespace(id="u", uid="u", email="krisha.test01@gmail.com")     # the owner has no team record
+    world.model.answer = reply(
+        {"kind": "meeting", "title": "Client meeting", "attendee_names": ["Janvi Mehta", "krisha"]},
+        {"kind": "task", "title": "T", "description": "t", "assignee_name": "Jahira Ghanchi"},
+    )
+    meeting = (await api.split_requests(body(world), current_user=world.user))["items"][0]
+    assert meeting["status"] == "ready" and meeting["attendees"] == ["Janvi Mehta"]
+    # someone else with no team record is still reported
+    world.model.answer = reply({"kind": "meeting", "title": "M", "attendee_names": ["Ghost Person"]}, {"kind": "task", "title": "T", "description": "t"})
+    assert (await api.split_requests(body(world), current_user=world.user))["items"][0]["status"] == "needs_answer"
+
+
+async def test_a_task_for_a_team_member_and_me_goes_to_both_of_us(world):
+    world.user = SimpleNamespace(id="u", uid="u", email="krisha.test01@gmail.com")     # the owner has no team record
+    world.model.answer = reply(
+        {"kind": "task", "title": "Complete the client meeting by 5 pm", "assignee_name": "Jahira Ghanchi and me", "due_date": "2099-01-05"},
+        {"kind": "task", "title": "Take the minutes and send them to me", "assignee_name": "Jahira Ghanchi", "due_date": "2099-01-05"},
+        {"kind": "task", "title": "Only me", "assignee_name": "myself"},
+    )
+    shared, other, mine = (await api.split_requests(body(world), current_user=world.user))["items"]
+    assert shared["status"] == "ready" and [a["email"] for a in shared["assignees"]] == ["jahira@x.in", "krisha.test01@gmail.com"]
+    assert other["assignees"][0]["email"] == "jahira@x.in" and len(other["assignees"]) == 1
+    assert mine["status"] == "ready" and [a["email"] for a in mine["assignees"]] == ["krisha.test01@gmail.com"]
+    # the date the message gave is kept on both, and the owner can still see it before confirming
+    assert shared["due_date"] == "2099-01-05" and other["due_date"] == "2099-01-05" and shared["due_is_default"] is False
+
+
+def test_a_meeting_to_complete_is_a_task_but_a_meeting_to_arrange_stays_a_meeting():
+    raw = reply(
+        {"kind": "meeting", "text": "assign prince redmi and me to complete the client meeting by 5 pm tomorrow",
+         "title": "Complete client meeting", "attendee_names": ["Jahira Ghanchi"]},
+        {"kind": "meeting", "text": "set up a review with Siddharth", "title": "Review", "attendee_names": ["Siddharth Shah"]},
+        {"kind": "meeting", "text": "attend the vendor meeting", "title": "Vendor meeting", "attendee_names": ["Janvi Mehta"]},
+    )
+    done, arranged, attend = parse_response(raw)
+    assert done["kind"] == "task" and done["assignee_name"] == "Jahira Ghanchi and me" and done["attendee_names"] == []
+    assert arranged["kind"] == "meeting" and arranged["attendee_names"] == ["Siddharth Shah"]
+    assert attend["kind"] == "task" and attend["assignee_name"] == "Janvi Mehta"
+
+
+def test_and_me_is_added_when_the_model_lists_only_the_team_members():
+    raw = reply(
+        {"kind": "task", "text": "assign Jahira and me to complete the client meeting", "title": "A", "assignee_name": "Jahira Ghanchi"},
+        {"kind": "task", "text": "ask Jahira to send the minutes to me", "title": "B", "assignee_name": "Jahira Ghanchi"},
+        {"kind": "task", "text": "assign Jahira and me to X", "title": "C", "assignee_name": "Jahira Ghanchi and me"},
+    )
+    a, b, c = parse_response(raw)
+    assert a["assignee_name"] == "Jahira Ghanchi and me"
+    assert b["assignee_name"] == "Jahira Ghanchi", "'to me' is where the minutes go, not a second owner"
+    assert c["assignee_name"] == "Jahira Ghanchi and me"
+
+
+def test_the_splitting_prompt_treats_doing_a_meeting_as_a_task_and_points_a_deadline_at_the_other_request():
+    from app.core.request_splitter import SPLIT_SYSTEM
+
+    assert "complete the client meeting" in SPLIT_SYSTEM and "ONLY when the owner asks to schedule" in SPLIT_SYSTEM
+    assert "date of that other request" in SPLIT_SYSTEM and '"me"' in SPLIT_SYSTEM
+
+
+def _row(**over):
+    base = {"kind": "task", "status": "ready", "due_date": "2026-12-19", "due_is_default": False,
+            "assignees": [{"email": "a@x.in"}]}
+    base.update(over)
+    return base
+
+
+def test_only_a_fully_clear_message_is_assigned_without_asking():
+    from app.core.request_splitter import auto_assignable
+
+    assert auto_assignable([_row(), _row(assignees=[{"email": "a@x.in"}, {"email": "me@x.in"}])])
+    assert not auto_assignable([])
+    assert not auto_assignable([_row()], omitted=1), "something was left off the card"
+    assert not auto_assignable([_row(), _row(status="needs_answer")]), "one unclear row means ask"
+    assert not auto_assignable([_row(), _row(kind="meeting")]), "a meeting needs a time picked"
+    assert not auto_assignable([_row(due_is_default=True)]), "a guessed deadline is not a stated one"
+    assert not auto_assignable([_row(due_date=None)])
+    assert not auto_assignable([_row(assignees=[])])
+    crowd = [{"email": f"p{i}@x.in"} for i in range(6)]
+    assert not auto_assignable([_row(assignees=crowd)]), "more than five people is always confirmed"
+
+
+async def test_the_endpoint_says_when_it_is_clear_enough_to_assign(world):
+    world.model.answer = reply(
+        {"kind": "task", "title": "A", "description": "a", "assignee_name": "Jahira Ghanchi", "due_date": "2099-01-05"},
+        {"kind": "task", "title": "B", "description": "b", "assignee_name": "Siddharth Shah", "due_date": "2099-01-05"},
+    )
+    assert (await api.split_requests(body(world), current_user=world.user))["auto"] is True
+    world.model.answer = reply(
+        {"kind": "task", "title": "A", "description": "a", "assignee_name": "Jahira Ghanchi", "due_date": "2099-01-05"},
+        {"kind": "task", "title": "B", "description": "b", "assignee_name": "Siddharth Shah"},        # no deadline given
+    )
+    assert (await api.split_requests(body(world), current_user=world.user))["auto"] is False
+
+
+def test_a_name_is_me_only_when_every_word_of_it_is_mine():
+    me = SimpleNamespace(email="krisha.test01@gmail.com", name="Krisha Shah")
+    assert api._is_me(me, "Krisha") and api._is_me(me, "krisha shah")
+    assert not api._is_me(me, "Krisha Suchak") and not api._is_me(me, "Prince") and not api._is_me(me, "")
+
+
 async def test_one_request_or_a_failing_ai_leaves_the_normal_chat_alone(world):
     world.model.answer = reply({"kind": "task", "title": "Only one", "description": "x", "assignee_name": "Jahira Ghanchi"})
     assert (await api.split_requests(body(world), current_user=world.user)) == {"multi": False, "items": []}
@@ -259,3 +375,28 @@ def test_a_started_confirm_and_the_meeting_attendees_can_be_stored():
     assert cleaned["r1"]["state"] == "working" and "attendees" not in cleaned["r1"]
     assert cleaned["r2"]["attendees"] == ["Badal Talreja", "Krisha Suchak"]
     assert "attendees" not in cleaned["r3"]
+
+
+@pytest.mark.parametrize("title,assignee,expected", [
+    ("Assign prince redmi and prince oneplus to test dummy login by 22 Dec 2026", "Prince redmi and prince oneplus ji", "Test dummy login by 22 Dec 2026"),
+    ("Assign me to approve dummy login test by 23 Dec 2026", "me", "Approve dummy login test by 23 Dec 2026"),
+    ("Ask Prince redmi to update the tracker", "Prince redmi", "Update the tracker"),
+    ("Please assign me and Ravi to review the budget", "Ravi and me", "Review the budget"),
+    # not a hand-off: the words before "to" are not the people, so the title is left alone
+    ("Assign roles to the team", "Ravi", "Assign roles to the team"),
+    ("Assign tasks to Ravi", "Ravi", "Assign tasks to Ravi"),
+    ("Send the report to Ravi", "Ravi", "Send the report to Ravi"),
+    ("Prepare the price list", "Ravi", "Prepare the price list"),
+    ("Assign me to it", "me", "Assign me to it"),      # nothing useful would be left
+])
+def test_a_title_that_repeats_the_hand_off_is_cleaned(title, assignee, expected):
+    from app.core.request_splitter import tidy_title
+    assert tidy_title(title, assignee) == expected
+
+
+def test_parse_response_cleans_a_hand_off_title_on_tasks_only():
+    raw = ('{"requests":[{"kind":"task","text":"a","title":"Assign me to approve the login test","assignee_name":"me"},'
+           '{"kind":"meeting","text":"b","title":"Assign me to approve the login test","attendee_names":["Ravi"]}]}')
+    rows = parse_response(raw)
+    assert rows[0]["title"] == "Approve the login test"
+    assert rows[1]["title"] == "Assign me to approve the login test"

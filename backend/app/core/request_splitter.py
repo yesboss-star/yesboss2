@@ -29,6 +29,7 @@ _ACTION_WORDS = re.compile(
 # "ask Krisha to ...", "tell Prince to ...": handing a piece of work to a named person. Two of these in one message are
 # two requests even when they are joined by "and" in a single sentence.
 _HANDED_TO_SOMEONE = re.compile(r"\b(?:ask|tell|get|have|let)\s+(?!to\b)[A-Za-z][\w'.-]*(?:\s+[A-Za-z][\w'.-]*)?\s+to\s+[A-Za-z]+", re.IGNORECASE)
+_NEW_CLAUSE = re.compile(r"\b(?:and|then|also|plus)\s+(?:please\s+)?(?:assign|ask|tell|get|have|let|book|schedule|arrange|remind|create|add)\b", re.IGNORECASE)
 _QUESTION_START = re.compile(r"^\s*(how|what|why|when|which|who|where|can you explain|explain|tell me)\b", re.IGNORECASE)
 _BREAKS = re.compile(r"[\n;•]|\s\d+[.)]\s")
 _SENTENCES = re.compile(r"(?<=[.!?;])\s+|\n+|•")
@@ -56,8 +57,18 @@ def looks_like_several(text: str | None) -> bool:
     verbs = {m.group(1).lower() for m in _ACTION_WORDS.finditer(t)}
     parts = [p for p in _BREAKS.split(t) if len(p.strip()) > 12]
     handed = len(_HANDED_TO_SOMEONE.findall(t))
-    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2) or len(_action_sentences(t)) >= 2 or handed >= 2
+    # "assign X to do A and assign Y to do B": a second request starts after "and" with an action word of its own, even when
+    # it is the same word again. A wrong "yes" only costs one AI call that answers "one request".
+    second = bool(_NEW_CLAUSE.search(t)) and len(verbs) >= 1
+    return len(verbs) >= 3 or (len(verbs) >= 2 and len(parts) >= 2) or len(_action_sentences(t)) >= 2 or handed >= 2 or second
 
+
+# words that mean a meeting is to be arranged; without one a "meeting" request is really a job to do
+_ARRANGE = re.compile(r"\b(schedul\w*|book\w*|arrang\w*|set\s*up|organi[sz]\w*|fix|plan|invite|reschedul\w*|find\s+a\s+(?:time|slot)|free\s+(?:time|slot)s?|calendar)\b", re.I)
+_DOING = re.compile(r"\b(complet\w*|finish\w*|attend\w*|conduct\w*|hold|join|run|do|take\s+part)\b", re.I)
+_ME_IN_TEXT = re.compile(r"\b(me|myself)\b", re.I)
+# "Prince and me", "me and Prince": the owner is one of the people the work is for ("send it to me" is not)
+_ME_WITH_OTHERS = re.compile(r"\b(?:and|with)\s+(?:me|myself)\b|\b(?:me|myself)\s+and\b|,\s*(?:me|myself)\b", re.I)
 
 SPLIT_SYSTEM = """You split one message from a business owner into the separate requests it contains. You do not do anything: you only list the requests.
 
@@ -66,9 +77,11 @@ Return ONLY valid JSON (no markdown, no code fences):
 
 Rules:
 - One entry per separate request. Do not merge two requests and do not drop any. A single request with several parts (for example "keep folders AND update each status") is ONE entry: put all of its parts in "description".
-- "task": something a person has to do. "meeting": schedule, book or arrange a meeting or call. "other": you cannot tell what action is wanted.
+- "task": something a person has to do, including doing or attending a meeting that already exists ("complete the client meeting by 5 pm", "attend the review", "take the minutes of that meeting"): put the time in the title ("... by 5 pm"). "meeting": ONLY when the owner asks to schedule, book, arrange or set up a meeting or call. "other": you cannot tell what action is wanted.
 - assignee_name and attendee_names must be written exactly as in the team list. If the person is not in the list, use the name as written. If no person is named, leave assignee_name empty. Never invent a person.
-- due_date: only when the message states a deadline for THAT request ("by Friday", "before 12 December", "next week"). Work it out from today's date, which is given below the team list, and write it as YYYY-MM-DD. If no deadline is stated, leave it empty: never invent one.
+- Several people on one task: write all of them in assignee_name joined with " and ". The owner speaking is "me", "myself" or "I": write that word as it is ("Prince Redmi and me"); never replace it with a team member.
+- Keep the whole job in the title and description: "take the MOM of that meeting and update it to me" is "Take the minutes of the client meeting and send them to me", not just "update".
+- due_date: only when the message states a deadline for THAT request ("by Friday", "before 12 December", "next week"). Work it out from today's date, which is given below the team list, and write it as YYYY-MM-DD. A deadline that points at another request in the message ("by EOD after the meeting", "on the same day", "right after that") is the date of that other request. If no deadline is stated or pointed at, leave it empty: never invent one.
 - Keep the owner's own words. Do not add steps, dates or people that the message does not contain.
 - A message with only one request returns exactly one entry."""
 
@@ -77,6 +90,23 @@ def build_prompt(message: str, team_names: list[str], today: date | None = None)
     team = "\n".join(f"- {n}" for n in team_names if n) or "(no team members found)"
     today = today or today_local()
     return f"Team list:\n{team}\n\nToday is {today.strftime('%A')} {today.isoformat()}.\n\nMessage:\n{message.strip()[:4000]}"
+
+
+_TITLE_HANDOFF = re.compile(r"^(?:please\s+)?(?:assign|ask|tell|get|have|let)\s+(.{1,80}?)\s+to\s+(?=\S)", re.IGNORECASE)
+
+
+def tidy_title(title: str, assignee: str = "") -> str:
+    """The model sometimes copies the hand-off into the title ("Assign prince redmi and me to test the login"). When the words
+    between the verb and "to" are only the assignee's names ("me", "and"), the title is what comes after "to"."""
+    found = _TITLE_HANDOFF.match(title or "")
+    if not found:
+        return title
+    known = {w.lower() for w in re.findall(r"[\w'.-]+", assignee or "")} | {"me", "myself", "and", "&", "i", "with", "the"}
+    between = re.findall(r"[\w'.-]+|&", found.group(1))
+    if not between or any(w.lower() not in known for w in between):
+        return title                    # "Assign roles to the team": not a hand-off, leave it alone
+    rest = title[found.end():].strip()
+    return (rest[:1].upper() + rest[1:]) if len(rest) >= 3 else title
 
 
 def parse_response(raw: str | None, today: date | None = None) -> list[dict[str, Any]]:
@@ -111,20 +141,53 @@ def parse_response(raw: str | None, today: date | None = None) -> list[dict[str,
             continue
         priority = str(item.get("priority") or "").strip().lower()
         attendees = item.get("attendee_names")
+        names = [str(a).strip()[:120] for a in attendees if str(a).strip()][:6] if isinstance(attendees, list) else []
+        assignee = str(item.get("assignee_name") or "").strip()[:120]
+        said = " ".join((text_part, title, description, str(item.get("meeting_title") or "")))
+        if kind == "meeting" and _DOING.search(said) and not _ARRANGE.search(said):
+            # "complete the client meeting by 5 pm" is work for the people named, not a meeting to find a time for
+            kind = "task"
+            assignee = assignee or " and ".join(names)
+            names = []
+        if kind == "task" and assignee and _ME_WITH_OTHERS.search(text_part or description) and not _ME_IN_TEXT.search(assignee):
+            assignee += " and me"      # the model listed only the team members: the owner asked for themselves too
+        if kind == "task":
+            title = tidy_title(title, assignee)
         clean.append({
             "kind": kind,
             "text": text_part or description or title,
             "title": title or (description or text_part)[:80],
             "description": description or text_part,
-            "assignee_name": str(item.get("assignee_name") or "").strip()[:120],
+            "assignee_name": assignee,
             "priority": priority if priority in PRIORITIES else "medium",
             "due_date": stated_date(item.get("due_date"), today),
-            "attendee_names": [str(a).strip()[:120] for a in attendees if str(a).strip()][:6] if isinstance(attendees, list) else [],
+            "attendee_names": names,
             "meeting_title": str(item.get("meeting_title") or "").strip()[:120],
         })
         if len(clean) >= HARD_CAP:
             break
     return clean
+
+
+AUTO_MAX_PEOPLE = 5      # a task for more people than this is always confirmed first
+
+
+def auto_assignable(rows: list[dict[str, Any]], omitted: int = 0) -> bool:
+    """Is everything in the message clear enough to assign without asking? Only when EVERY request is a task, each has
+    its person (found on the team, or the owner) and a deadline the message itself gave, nothing was left off the card, and
+    the number of people stays small. Anything unclear, a meeting (which needs a time picked) or a guessed deadline means
+    the owner is asked, as before. A "yes" is still followed by a short countdown with Undo, so nothing goes out at once."""
+    if not rows or omitted:
+        return False
+    people: set[str] = set()
+    for r in rows:
+        if r.get("kind") != "task" or r.get("status") != "ready" or r.get("due_is_default") or not r.get("due_date"):
+            return False
+        who = r.get("assignees") or []
+        if not who:
+            return False
+        people.update(str(a.get("email") or a.get("id") or "").lower() for a in who)
+    return 0 < len(people) <= AUTO_MAX_PEOPLE
 
 
 RESULT_STATES = ("working", "done", "failed", "pick_time", "waiting", "skipped")

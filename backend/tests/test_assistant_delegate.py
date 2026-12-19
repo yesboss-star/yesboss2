@@ -64,14 +64,23 @@ class _Coll:
                     return dict(d)
         return None
 
-    def find(self, filt):
-        return _Cursor(
-            [
-                dict(d)
-                for d in self._docs
-                if not filt.get("organization_id") or d.get("organization_id") == filt["organization_id"]
-            ]
+    @staticmethod
+    def _fits(d, filt):
+        """The organisation, plus any `$or` of regex clauses or a regex on a single field, the way the real database reads them."""
+        if filt.get("organization_id") and d.get("organization_id") != filt["organization_id"]:
+            return False
+        regex_clauses = [{k: v} for k, v in filt.items() if isinstance(v, dict) and "$regex" in v] + list(filt.get("$or") or [])
+        if not regex_clauses:
+            return True
+        return any(
+            re.search(pat["$regex"], d.get(field, "") or "", re.IGNORECASE)
+            for clause in regex_clauses
+            for field, pat in clause.items()
+            if isinstance(pat, dict) and "$regex" in pat
         )
+
+    def find(self, filt):
+        return _Cursor([dict(d) for d in self._docs if self._fits(d, filt)])
 
     def insert_one(self, doc):
         oid = ObjectId()

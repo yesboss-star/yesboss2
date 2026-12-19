@@ -270,16 +270,17 @@ def test_a_cliq_person_gets_a_labelled_link_and_no_bare_address():
     assert "Open it in YesBoss" not in text
 
 
-def test_a_google_person_gets_the_link_in_google_chat_form():
+def test_a_google_person_gets_a_plain_address_because_google_chat_has_no_label_syntax():
     text = tia.assigned_by_you_text({"_id": "t1", "title": "X"}, "Krisha", "Prince", "google")
     last = text.splitlines()[-1]
-    assert last.startswith("<") and last.endswith("|Open task in YesBoss>") and "/dashboard/task?task=t1|" in last
+    assert last.startswith("Open task in YesBoss: http") and last.endswith("/dashboard/task?task=t1")
+    assert "<" not in text and "|" not in text      # Google shows "<url|label>" as typed
 
 
 def test_reminders_and_the_bot_message_use_the_same_labelled_link():
     task = {"_id": "t1", "title": "X", "due_date": "2026-12-05T23:59:59"}
     assert tia.reminder_text(task, "Prince Rao", "overdue").splitlines()[-1].startswith("[Update its status in YesBoss](")
-    assert tia.reminder_text(task, "Prince Rao", "due_soon", "google").splitlines()[-1].endswith("|Update its status in YesBoss>")
+    assert tia.reminder_text(task, "Prince Rao", "due_soon", "google").splitlines()[-1].startswith("Update its status in YesBoss: http")
     assert tia._bot_assignment_text(task, "Krisha").splitlines()[-1].startswith("[Open task in YesBoss](")
 
 
@@ -295,4 +296,121 @@ def test_the_assignment_is_written_for_the_chat_app_it_goes_to(monkeypatch):
     monkeypatch.setattr(router, "provider_for", lambda db, who: "google")
     db = _db()
     sent, *_ = asyncio.run(tia._send_as_assigner(db, {"_id": "t1", "title": "X"}, "prince@x.com", "krisha@x.com"))
-    assert sent and seen["text"].splitlines()[-1].endswith("|Open task in YesBoss>")
+    assert sent and seen["text"].splitlines()[-1].startswith("Open task in YesBoss: http") and "<" not in seen["text"]
+
+
+# ── several tasks given together go out as ONE list message ─────────────────
+
+
+def _three_tasks(db):
+    for tid, title, due in (("t2", "Draft the vendor checklist", "2026-12-23"), ("t3", "Prepare the Q1 summary", "2026-12-22"),
+                            ("t4", "Tidy the folder", "")):
+        db.tasks.insert_one({**_task(title), "_id": tid, "due_date": due, "created_by": "uid-krisha",
+                             "description": "Weekly sync action item that should not be repeated in the list"})
+    return [db.tasks.docs[i] for i in (1, 2, 3)]
+
+
+def _assign_together(db, tasks, who="prince@x.com", assigner=None):
+    async def go():
+        await asyncio.gather(*(tia.queue_task_assignment(db, t, who, assigner) for t in tasks))
+    asyncio.run(go())
+
+
+def test_the_list_message_shows_only_each_title_and_deadline_soonest_first():
+    db = _db()
+    tasks = _three_tasks(db)
+    text = tia.assigned_list_text(tasks, "Krisha Shah", "Prince Rao")
+    lines = text.splitlines()
+    assert lines[0] == "Hi Prince, Krisha Shah has assigned you 3 tasks:"
+    assert lines[2:5] == [
+        "1. Prepare the Q1 summary — due 22 Dec 2026",
+        "2. Draft the vendor checklist — due 23 Dec 2026",
+        "3. Tidy the folder — no deadline",
+    ]
+    assert "Details" not in text and "Weekly sync" not in text and "assigned to you by" not in text
+    assert lines[-1].startswith("[Open them in YesBoss](") and lines[-1].endswith("/dashboard/task)")
+
+
+def test_the_list_message_for_google_has_a_plain_address():
+    db = _db()
+    text = tia.assigned_list_text(_three_tasks(db), "Krisha Shah", "Prince Rao", "google")
+    assert text.splitlines()[-1].startswith("Open them in YesBoss: http") and "<" not in text
+
+
+def test_tasks_assigned_together_reach_the_person_as_one_message(monkeypatch, _cliq):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0)
+    db = _db()
+    _assign_together(db, [db.tasks.docs[0], *_three_tasks(db)])
+    [post] = _Client.posts                                  # one message, not four
+    assert post["json"]["text"].startswith("Hi Prince, Krisha Shah has assigned you 4 tasks:")
+    assert _cliq == []
+    assert all(t["cliq_assigned_by"] == "krisha@x.com" for t in db.tasks.docs)   # every task still gets its reminders from the assigner
+
+
+def test_tasks_trickling_in_one_after_another_are_still_one_message(monkeypatch):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0.15)
+    db = _db()
+    tasks = _three_tasks(db)
+
+    async def go():
+        runs = []
+        for t in tasks:
+            runs.append(asyncio.create_task(tia.queue_task_assignment(db, t, "prince@x.com")))
+            await asyncio.sleep(0.1)     # a new task before the quiet time is up: the wait starts again
+        await asyncio.gather(*runs)
+    asyncio.run(go())
+    [post] = _Client.posts
+    assert post["json"]["text"].startswith("Hi Prince, Krisha Shah has assigned you 3 tasks:")
+
+
+def test_the_message_is_not_held_back_forever(monkeypatch):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 60)
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_MAX_SECONDS", 0)
+    db = _db()
+    db.assignment_queue.insert_one({"task_id": "t1", "assignee_email": "prince@x.com", "sender_email": "krisha@x.com",
+                                    "assigner": None, "claimed_by": None, "created_at": datetime.utcnow()})
+    asyncio.run(tia._flush_assignments(db, "prince@x.com", "krisha@x.com"))
+    assert len(_Client.posts) == 1
+
+
+def test_a_single_task_still_gets_the_normal_message(monkeypatch):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0)
+    db = _db()
+    _assign_together(db, [db.tasks.docs[0]])
+    [post] = _Client.posts
+    assert "assigned to you by Krisha Shah" in post["json"]["text"] and "Deadline: 10 Dec 2026" in post["json"]["text"]
+
+
+def test_each_person_gets_their_own_list(monkeypatch):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0)
+    db = _db()
+    db.users.insert_one({"email": "dev@x.com", "full_name": "Dev Mehta", "uid": "uid-dev"})
+    tasks = _three_tasks(db)
+
+    async def go():
+        await asyncio.gather(
+            tia.queue_task_assignment(db, tasks[0], "prince@x.com"), tia.queue_task_assignment(db, tasks[1], "prince@x.com"),
+            tia.queue_task_assignment(db, tasks[2], "dev@x.com"),
+        )
+    asyncio.run(go())
+    texts = {p["url"].split("/buddies/")[1].split("/")[0]: p["json"]["text"] for p in _Client.posts}
+    assert set(texts) == {"prince@x.com", "dev@x.com"}
+    assert "2 tasks" in texts["prince@x.com"] and "assigned to you by" in texts["dev@x.com"]
+
+
+def test_a_task_already_announced_is_not_listed_again(monkeypatch):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0)
+    db = _db()
+    tasks = _three_tasks(db)
+    _assign_together(db, tasks)
+    _assign_together(db, tasks)
+    assert len(_Client.posts) == 1
+
+
+def test_the_list_falls_back_to_one_bot_message(monkeypatch, _cliq):
+    monkeypatch.setattr(tia, "ASSIGNMENT_BATCH_SECONDS", 0)
+    db = _db(sender_connected=False)
+    _assign_together(db, _three_tasks(db))
+    assert _Client.posts == []
+    [card] = _cliq
+    assert card["text"].startswith("📋 *3 new tasks* from Krisha Shah") and "1. Prepare the Q1 summary — due 22 Dec 2026" in card["text"]

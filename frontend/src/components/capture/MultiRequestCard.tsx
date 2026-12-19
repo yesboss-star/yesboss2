@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CalendarClock, CheckCircle2, CheckSquare, HelpCircle, Loader2, TriangleAlert } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
 import type { MultiRequestItem, MultiRequestResult } from "@/stores/sessionStore";
 
 export interface Member {
@@ -22,9 +23,10 @@ export interface MultiChoice {
 
 const ICON = { task: CheckSquare, meeting: CalendarClock, other: HelpCircle } as const;
 
-function subject(item: MultiRequestItem): string {
+function subject(item: MultiRequestItem, myEmail = ""): string {
   if (item.kind === "meeting") return item.attendees.length ? `Meeting with ${item.attendees.join(", ")}. I'll show free times to pick from.` : "Meeting";
-  if (item.assignees.length) return `Task for ${item.assignees.map((a) => a.name).join(", ")}`;
+  // the person asking is "you", not their email address
+  if (item.assignees.length) return `Task for ${item.assignees.map((a) => (myEmail && (a.email || "").toLowerCase() === myEmail ? "you" : a.name)).join(", ")}`;
   return item.kind === "task" ? "Task" : "Not sure yet";
 }
 
@@ -41,8 +43,10 @@ function ResultLine({ result }: { result: MultiRequestResult }) {
 /** One confirmation card for a message that held several requests. A row that is missing something (who should do
  *  it, who it is with) asks for it right here; the owner can leave any row out. Nothing happens until Confirm. */
 export default function MultiRequestCard({
-  items, results, omitted, members, disabled, onConfirm, onFindTime,
+  items, results, omitted, members, disabled, onConfirm, onFindTime, auto,
 }: {
+  /** everything was clear: seconds left before it is assigned on its own, and a way to stop it */
+  auto?: { left: number; onUndo: () => void };
   items: MultiRequestItem[];
   results?: Record<string, MultiRequestResult>;
   /** requests that did not fit on the card */
@@ -56,6 +60,7 @@ export default function MultiRequestCard({
   const [left, setLeft] = useState<Record<string, boolean>>({});      // row id -> owner left it out
   const [dues, setDues] = useState<Record<string, string>>({});       // row id -> deadline the owner chose (YYYY-MM-DD, "" = none)
   const confirmed = !!results;
+  const myEmail = (useAuth().user?.email || "").toLowerCase();
 
   // each task starts with the deadline from the message, else the suggested one; the owner can change or clear it
   const dueFor = (item: MultiRequestItem): string => (item.id in dues ? dues[item.id] : (item.due_date || "").slice(0, 10));
@@ -85,7 +90,16 @@ export default function MultiRequestCard({
   return (
     <section role="group" aria-label="Requests found in your message" className="rounded-2xl border-2 border-outline bg-surface p-3">
       <p className="text-sm font-bold">I found {items.length} requests in your message</p>
-      <p className="mt-0.5 text-xs text-text-muted">Nothing is created until you press Confirm.</p>
+      {auto && !confirmed ? (
+        <div className="mt-0.5 flex flex-wrap items-center gap-2" role="status">
+          <p className="text-xs text-text-muted">Everything is clear, so these will be assigned in {Math.max(auto.left, 0)}s.</p>
+          <button type="button" onClick={auto.onUndo} className="cursor-pointer rounded-full border border-outline px-2.5 py-0.5 text-xs font-bold hover:bg-surface-light">
+            Undo
+          </button>
+        </div>
+      ) : (
+        !confirmed && <p className="mt-0.5 text-xs text-text-muted">Nothing is created until you press Confirm.</p>
+      )}
       <ol className="mt-2 space-y-2">
         {items.map((item, index) => {
           const Icon = ICON[item.kind];
@@ -105,7 +119,7 @@ export default function MultiRequestCard({
                 ) : <Icon className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" />}
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold">{index + 1}. {item.title}</p>
-                  <p className="text-[11px] text-text-muted">{subject(item)}</p>
+                  <p className="text-[11px] text-text-muted">{subject(item, myEmail)}</p>
                   {item.description && item.description !== item.title && (
                     <p className="mt-1 line-clamp-3 text-xs text-text-muted" title={item.description}>{item.description}</p>
                   )}

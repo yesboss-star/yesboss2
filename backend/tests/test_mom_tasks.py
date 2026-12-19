@@ -130,9 +130,28 @@ async def test_a_task_with_no_date_flag_but_a_date_keeps_the_date(world):
     ("assign task", False),
     ("add an action item to my list", False),
     ("create a task to complete monthly revenue to prince this week", False),
+    # the MOM is the job to do, not the source of tasks
+    ("assign prince and krisha a task to complete this meeting with the client which is today 5 pm and assign prince to make the mom and submit it to krisha", False),
+    ("assign prince and krisha to complete the meeting with client by today 5 pm and ask prince to send mom on the meeting to krisha by eod", False),
+    ("assign prince to write the minutes of the client call", False),
+    ("make tasks from the MOM and assign them to Prince", True),
 ])
 def test_only_a_request_for_tasks_out_of_minutes_takes_this_path(text, yes):
     assert assistant._wants_mom_tasks(text) is yes
+
+
+def test_a_full_name_finds_that_person_and_a_shared_first_name_finds_nobody(world):
+    db, org = world.db, world.org
+    db.employees.insert_one({"organization_id": org, "full_name": "Prince Oneplus", "email": "p.one@x.in", "role": "employee"})
+    db.org_chart_members.insert_one({"organization_id": org, "full_name": "Prince Redmi", "email": "p.red@x.in", "role": "employee"})
+    # the full name picks the right Prince even though the other one is listed first
+    assert assistant._find_employee(db, org, "prince redmi")["email"] == "p.red@x.in"
+    assert assistant._find_employee(db, org, "Prince Oneplus")["email"] == "p.one@x.in"
+    # "Prince" alone fits both: no quiet guess
+    assert assistant._find_employee(db, org, "Prince") is None
+    # a first name that fits one person still works
+    db.employees.insert_one({"organization_id": org, "full_name": "Zara Khan", "email": "z@x.in", "role": "employee"})
+    assert assistant._find_employee(db, org, "zara")["email"] == "z@x.in"
 
 
 async def test_the_assistant_sees_the_whole_list_not_two_items(world):
@@ -337,8 +356,19 @@ async def test_free_wording_after_an_upload_is_judged_by_the_model(world, monkey
 async def test_the_model_can_say_it_is_something_else(world, monkeypatch):
     m = _Model("OTHER")
     _use(monkeypatch, m)
-    assert await assistant._mom_tasks_requested(world.db, world.org, "please create a task for Ravi to renew the licence by Monday", FRESH) is False
+    assert await assistant._mom_tasks_requested(world.db, world.org, "please create a task for Ravi to renew the licence for the new office", FRESH) is False
     assert len(m.calls) == 1
+
+
+async def test_a_message_with_its_own_deadline_is_never_sent_to_the_model_as_minutes(world, monkeypatch):
+    m = _Model("TASKS")                  # even a model that would wrongly say yes is not asked
+    _use(monkeypatch, m)
+    for text in (
+        "assign prince redmi and prince oneplus to test the dummy login by 22 Dec 2026 and assign me to approve it by 23 Dec 2026",
+        "assign me and prince redmi to finish the dummy audit by 5 pm tomorrow and ask prince redmi to send me the notes by EOD",
+    ):
+        assert await assistant._mom_tasks_requested(world.db, world.org, text, FRESH) is False
+    assert m.calls == []
 
 
 @pytest.mark.parametrize("reply", ["", "maybe", "other", None])

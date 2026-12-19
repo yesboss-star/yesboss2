@@ -430,7 +430,7 @@ def test_notify_cliq_assignments_dispatches_only_emails(monkeypatch):
         calls.append(email)
         return "tid"
 
-    monkeypatch.setattr(tia, "on_task_assigned", _fake)
+    monkeypatch.setattr(tia, "queue_task_assignment", _fake)
 
     async def _run():
         tia.notify_cliq_assignments(
@@ -453,7 +453,7 @@ def test_notify_cliq_assignments_noop_without_db_or_assignee(monkeypatch):
     async def _fake(db, task_doc, email, assigner=None):
         calls.append(email)
 
-    monkeypatch.setattr(tia, "on_task_assigned", _fake)
+    monkeypatch.setattr(tia, "queue_task_assignment", _fake)
 
     async def _run():
         tia.notify_cliq_assignments(None, {"_id": "1", "assignee_email": "a@x.com"})

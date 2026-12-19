@@ -39,6 +39,8 @@ import {
 } from "@/components/ui";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+/** How long a clear request waits, with an Undo, before it is assigned on its own. */
+const AUTO_ASSIGN_SECONDS = 8;
 
 function escapeHtml(value: string): string {
   return value
@@ -455,6 +457,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   const skipJournalSuggestionRef = useRef(false);
   // always the newest sendMessage, for a send that has to wait until the screen has updated
   const sendRef = useRef<((text?: string, opts?: { skipSplit?: boolean; viaAssistant?: boolean }) => Promise<void>) | null>(null);
+  const [autoRun, setAutoRun] = useState<{ timestamp: number; left: number } | null>(null);
   const { listening, liveText, startListening, stopListening } = useVoiceInput();
   // journal replies can be read aloud, as in the Journal page's Talk mode
   const speaker = useJournalSpeaker();
@@ -479,11 +482,13 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     useSessionStore.getState().fetchSessions(orgId, "assistant");
   }, [organization?.id]);
 
+  // The team's names are needed for @mentions and for "For Prince and Krisha" on the meeting-notes cards, which would
+  // otherwise show email addresses until someone typed an @.
   useEffect(() => {
-    if (mentionOpen && !members?.length && organization?.id) {
+    if (!members?.length && organization?.id) {
       useOrgChartStore.getState().fetchOrgMembers(organization.id);
     }
-  }, [mentionOpen, members?.length, organization?.id]);
+  }, [members?.length, organization?.id]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
 
@@ -1123,7 +1128,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   };
 
   /** Asks the server whether this message holds several requests. Null means "no, carry on as usual" (also on any failure). */
-  const splitRequests = async (text: string): Promise<{ items: MultiRequestItem[]; omitted: number } | null> => {
+  const splitRequests = async (text: string): Promise<{ items: MultiRequestItem[]; omitted: number; auto: boolean } | null> => {
     try {
       const res = await fetch(`${API_URL}/assistant/split-requests`, {
         method: "POST",
@@ -1133,7 +1138,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       if (!res.ok) return null;
       const data = await res.json();
       return data.multi && Array.isArray(data.items) && data.items.length >= 2
-        ? { items: data.items as MultiRequestItem[], omitted: Number(data.omitted) || 0 }
+        ? { items: data.items as MultiRequestItem[], omitted: Number(data.omitted) || 0, auto: data.auto === true }
         : null;
     } catch {
       return null;
@@ -1206,7 +1211,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       await Promise.all(tasks.map(async (c) => {
         const { item } = c;
         // every person the task goes to is named in the result, not only the first
-        const who = item.assignees.length ? item.assignees.map((a) => a.name).join(", ") : c.assignee?.name || "";
+        const me = (user?.email || "").toLowerCase();
+        const who = item.assignees.length ? item.assignees.map((a) => (me && (a.email || "").toLowerCase() === me ? "you" : a.name)).join(", ") : c.assignee?.name || "";
         try {
           const res = await fetch(`${API_URL}/assistant/delegate`, {
             method: "POST",
@@ -1263,9 +1269,35 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     sendRef.current = sendMessage;
   });
 
+  // The countdown of a message that was clear enough to assign without asking. Nothing is created until it reaches
+  // zero, so Undo (or typing something else, or leaving the chat) really stops it, and the card then waits for Confirm.
+  useEffect(() => {
+    if (!autoRun) return;
+    const msg = messages.find((m) => m.timestamp === autoRun.timestamp);
+    const stillLast = messages.length > 0 && messages[messages.length - 1].timestamp === autoRun.timestamp;
+    if (!msg?.multi_requests || msg.multi_results || !stillLast) {
+      setAutoRun(null);
+      return;
+    }
+    if (autoRun.left <= 0) {
+      setAutoRun(null);
+      const choices: MultiChoice[] = msg.multi_requests
+        .filter((i) => i.kind === "task" && i.assignees.length > 0)
+        .map((item) => ({ item, assignee: item.assignees[0], dueDate: (item.due_date || "").slice(0, 10) || null }));
+      if (choices.length) void confirmMulti(msg, choices);
+      return;
+    }
+    const timer = window.setTimeout(() => setAutoRun((p) => (p ? { ...p, left: p.left - 1 } : p)), 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun, messages]);
+
   const nameForEmail = (email: string) => {
     const hit = members.find((m) => (m.email || "").toLowerCase() === email.toLowerCase());
-    return hit?.full_name || email;
+    if (hit?.full_name) return hit.full_name;
+    // the owner is not always on the team list: that is you
+    if (user?.email && user.email.toLowerCase() === email.toLowerCase()) return user.displayName || "you";
+    return email;
   };
 
   const sendMessage = async (overrideText?: string, opts?: { skipSplit?: boolean; viaAssistant?: boolean }) => {
@@ -1514,6 +1546,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         setMessages([...updated, card]);
         addMessage(s.id, card);
         setLoading(false);
+        // everything is clear (people, deadlines, nothing doubtful): no Confirm to press, but a short countdown with Undo
+        if (found.auto) setAutoRun({ timestamp: card.timestamp, left: AUTO_ASSIGN_SECONDS });
         return;
       }
     }
@@ -2551,8 +2585,9 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
                             omitted={msg.multi_omitted}
                             members={members}
                             disabled={loading}
-                            onConfirm={(choices) => void confirmMulti(msg, choices)}
+                            onConfirm={(choices) => { setAutoRun(null); void confirmMulti(msg, choices); }}
                             onFindTime={findTime}
+                            auto={autoRun && autoRun.timestamp === msg.timestamp ? { left: autoRun.left, onUndo: () => setAutoRun(null) } : undefined}
                           />
                         </div>
                       ) : msg.is_delegate && msg.delegate_params ? (

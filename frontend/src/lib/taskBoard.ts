@@ -41,9 +41,12 @@ export const reviewersOf = (task: Task): string[] => (task.reviewers || []).map(
 
 export const isSharedWith = (task: Task, email: string) => !!email && reviewersOf(task).includes(lower(email));
 
+/** A task is shared when someone reviews it, or when it is assigned to more than one person (a meeting item for two people). */
+export const isSharedTask = (task: Task): boolean => reviewersOf(task).length > 0 || assigneeEmails(task).length > 1;
+
 /** Owners see every task that has been shared; everyone else sees the ones they are part of. */
 export function isInShared(task: Task, email: string, isOwner: boolean): boolean {
-  return reviewersOf(task).length > 0 && (isOwner || isAssignedTo(task, email) || isSharedWith(task, email));
+  return isSharedTask(task) && (isOwner || isAssignedTo(task, email) || isSharedWith(task, email));
 }
 
 /** Late = past its due date and not finished. (Due today is shown on the card but is not late yet.) */
@@ -112,8 +115,15 @@ export function buildColumns(tasks: Task[]): BoardColumn[] {
 /** "You review this", "You and 2 more review", or "Shared with Asha +1". null when the task is not shared. */
 export function sharedLabel(task: Task, myEmail: string, firstNameOf: (email: string) => string): string | null {
   const people = reviewersOf(task);
-  if (!people.length) return null;
   const me = lower(myEmail);
+  if (!people.length) {
+    // no reviewers: shared because it is assigned to several people
+    const team = assigneeEmails(task);
+    if (team.length < 2) return null;
+    const names = team.filter((e) => e !== me).map(firstNameOf);
+    if (team.includes(me)) return `Shared with ${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`;
+    return `Shared by ${names.length === 2 ? names.join(" and ") : `${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`}`;
+  }
   const others = people.filter((e) => e !== me);
   if (people.includes(me)) return others.length ? `You and ${others.length} more review` : "You review this";
   return `Shared with ${firstNameOf(others[0])}${others.length > 1 ? ` +${others.length - 1}` : ""}`;

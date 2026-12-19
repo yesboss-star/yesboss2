@@ -561,7 +561,9 @@ async def accept_suggestion(capture_id: str, suggestion_id: str, data: Suggestio
 
     task_id = str(created["task"]["_id"])
     db.tasks.update_one({"_id": ObjectId(task_id)}, {"$set": {"source": "capture", "capture_id": str(capture["_id"])}})
-    _set_suggestion(db, capture["_id"], suggestion_id, {"status": "accepted", "task_id": task_id})
+    # keep who the task really went to (a person picked on the card too), so the card still says it after a reload
+    _set_suggestion(db, capture["_id"], suggestion_id,
+                    {"status": "accepted", "task_id": task_id, "assignee_email": assignee, "assignee_emails": owners})
     # the commitment now has a task, so its progress is tracked and "done" has hard evidence
     db.commitments.update_one({"capture_id": capture["_id"], "suggestion_id": suggestion_id},
                               {"$set": {"task_id": task_id, "owner_email": assignee}})

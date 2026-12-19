@@ -13,6 +13,7 @@ task/scheduler flows.
 import asyncio
 import json
 import logging
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -440,9 +441,10 @@ DETAIL_LIMIT = 140   # the chat message shows a hint of the description, not all
 
 
 def _link(label: str, url: str, provider: str | None = None) -> str:
-    """A short clickable label instead of a long bare address (a bare address also makes the chat app add a big preview card).
-    Google Chat writes it <url|label>; Cliq writes [label](url)."""
-    return f"<{url}|{label}>" if provider == "google" else f"[{label}]({url})"
+    """A link for the chat app it goes to. Cliq shows [label](url) as a short clickable label (a bare address would add a big
+    preview card). A message written by a person in Google Chat has no label syntax: "<url|label>" shows up as typed, so
+    Google gets the label and the plain address, which Chat turns into a link."""
+    return f"{label}: {url}" if provider == "google" else f"[{label}]({url})"
 
 
 def _short(text: str, limit: int = DETAIL_LIMIT) -> str:
@@ -473,9 +475,44 @@ def _task_link(task_id: str) -> str:
     return f"{settings.FRONTEND_URL.rstrip('/')}/dashboard/task?task={task_id}" if task_id else ""
 
 
-async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any) -> tuple[bool, str, str, str]:
+def _due_short(task_doc: dict[str, Any]) -> str:
+    return "no deadline" if not str(task_doc.get("due_date") or "").strip() else f"due {_due_text(task_doc)}"
+
+
+def _by_deadline(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Soonest deadline first, tasks without one last; the order they came in is kept within a date."""
+    return sorted(tasks, key=lambda t: (not str(t.get("due_date") or "").strip(), str(t.get("due_date") or "")[:10]))
+
+
+def _list_rows(tasks: list[dict[str, Any]]) -> list[str]:
+    return [f"{i}. {t.get('title', '')} — {_due_short(t)}" for i, t in enumerate(_by_deadline(tasks), 1)]
+
+
+def _list_link(label: str, provider: str | None = None) -> str:
+    from ..core.config import settings
+
+    return _link(label, f"{settings.FRONTEND_URL.rstrip('/')}/dashboard/task", provider)
+
+
+def assigned_list_text(tasks: list[dict[str, Any]], assigner_name: str, assignee_name: str, provider: str | None = None) -> str:
+    """One message for several tasks given to the same person together: each task's title and deadline, nothing else."""
+    first = (assignee_name or "").split(" ")[0]
+    greeting = f"Hi{(' ' + first) if first else ''}"
+    who = f"{assigner_name} has assigned you" if assigner_name else "you have been assigned"
+    head = f"{greeting}, {who} {len(tasks)} tasks:"
+    return head + "\n\n" + "\n".join(_list_rows(tasks)) + "\n\n" + _list_link("Open them in YesBoss", provider)
+
+
+def _bot_assignment_list_text(tasks: list[dict[str, Any]], assigner_name: str) -> str:
+    head = f"📋 *{len(tasks)} new tasks*" + (f" from {assigner_name}" if assigner_name else "")
+    return head + "\n" + "\n".join(_list_rows(tasks)) + "\n" + _list_link("Open them in YesBoss")
+
+
+async def _send_as_assigner(
+    db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any, tasks: list[dict[str, Any]] | None = None,
+) -> tuple[bool, str, str, str]:
     """Try to deliver the assignment message from the assigner's own account, in the assignee's chat app: Cliq for a Zoho
-    person, Google Chat for a Google person (core/channel_router.py).
+    person, Google Chat for a Google person (core/channel_router.py). `tasks` (two or more) are sent as one list message.
 
     Returns (sent, assigner_name, assigner_email, provider). The name and email are filled whenever the assigner is known,
     so the bot fallback can still say who assigned the task.
@@ -487,10 +524,13 @@ async def _send_as_assigner(db: Any, task_doc: dict[str, Any], assignee_email: s
         from ..core.channel_router import provider_for, send_personal_chat
 
         _, assignee_name = _person(db, assignee_email)
-        res = await send_personal_chat(
-            db, sender_email, assignee_email,
-            assigned_by_you_text(task_doc, sender_name, assignee_name, provider_for(db, assignee_email)),
+        provider = provider_for(db, assignee_email)
+        text = (
+            assigned_list_text(tasks, sender_name, assignee_name, provider)
+            if tasks and len(tasks) > 1
+            else assigned_by_you_text(task_doc, sender_name, assignee_name, provider)
         )
+        res = await send_personal_chat(db, sender_email, assignee_email, text)
         return res is not None, sender_name, sender_email, (res or {}).get("provider", "")
     except Exception as e:
         logger.warning("personal chat as-assigner send failed: %s", e)
@@ -554,24 +594,90 @@ async def on_task_assigned(db: Any, task_doc: dict[str, Any], assignee_email: st
         return None
     if not _claim_notification(db, task_id, email):
         return None
+    return await _deliver_assignments(db, [task_doc], email, assigner)
 
+
+async def _deliver_assignments(db: Any, tasks: list[dict[str, Any]], email: str, assigner: Any) -> str | None:
+    """Send the assignment message now: one message for the task, or one list message when several were given together."""
+    task_doc = tasks[0]
     try:
         from ..core.channel_router import use_cliq
         from ..core.provider_sync import connect_hint
         from ..core.zoho.cliq import ZohoCliq
 
-        sent, assigner_name, sender_email, provider = await _send_as_assigner(db, task_doc, email, assigner)
+        sent, assigner_name, sender_email, provider = await _send_as_assigner(db, task_doc, email, assigner, tasks)
         if sent:
-            _record_personal_assignment(db, task_id, sender_email, provider)
+            for t in tasks:
+                _record_personal_assignment(db, str(t.get("_id") or t.get("id") or ""), sender_email, provider)
             return "assigner"
         if not use_cliq(db, email):
             return None   # a Google person is not sent a Cliq bot message; they still get it in the app, by email and by push
-        text = _bot_assignment_text(task_doc, assigner_name) + connect_hint(db, email)   # no Zoho/Google yet: how to get the task into their To-Do
+        body = _bot_assignment_list_text(tasks, assigner_name) if len(tasks) > 1 else _bot_assignment_text(task_doc, assigner_name)
+        text = body + connect_hint(db, email)   # no Zoho/Google yet: how to get the task into their To-Do
         res = await ZohoCliq(db).send_dm(email, text, org_id=str(task_doc.get("organization_id") or ""))
         return "bot" if res is not None else None
     except Exception as e:
         logger.warning("cliq assignment send failed: %s", e)
         return None
+
+
+# Tasks given to one person by one assigner go out as ONE list message, not a message per task (a meeting's action items
+# are assigned one after another). The message is sent once no new task has arrived for this many seconds, but never
+# later than the maximum after the first one. The waiting tasks sit in the database, so it also holds when the requests
+# land on different server workers.
+ASSIGNMENT_BATCH_SECONDS = 8
+ASSIGNMENT_BATCH_MAX_SECONDS = 90
+
+
+async def queue_task_assignment(db: Any, task_doc: dict[str, Any], assignee_email: str, assigner: Any = None) -> None:
+    """Like on_task_assigned, but waits a few seconds so tasks assigned together reach the person as one message."""
+    email = normalize_email(assignee_email)
+    task_id = str(task_doc.get("_id") or task_doc.get("id") or "")
+    if not email or "@" not in email or not task_id:
+        return
+    if not _claim_notification(db, task_id, email):
+        return
+    sender_email, _ = _person(db, assigner or task_doc.get("created_by"))
+    try:
+        db.assignment_queue.insert_one({
+            "task_id": task_id, "assignee_email": email, "sender_email": sender_email, "assigner": assigner,
+            "claimed_by": None, "created_at": _utcnow(),
+        })
+    except Exception as e:
+        logger.warning("assignment queue failed, sending now: %s", e)
+        await _deliver_assignments(db, [task_doc], email, assigner)
+        return
+    await asyncio.sleep(ASSIGNMENT_BATCH_SECONDS)
+    await _flush_assignments(db, email, sender_email)
+
+
+async def _flush_assignments(db: Any, email: str, sender_email: str) -> None:
+    """Send everything waiting for this person from this assigner as one message, once the assigning has gone quiet.
+    Whichever call gets here first claims the waiting tasks (one atomic update each); the others find nothing left."""
+    token = uuid.uuid4().hex
+    mine: list[dict[str, Any]] = []
+    try:
+        while True:
+            waiting = list(db.assignment_queue.find({"assignee_email": email, "sender_email": sender_email, "claimed_by": None}))
+            if not waiting:
+                return
+            now = _utcnow()
+            stamps = [w["created_at"] for w in waiting if isinstance(w.get("created_at"), datetime)]
+            quiet = (now - max(stamps)).total_seconds() if stamps else ASSIGNMENT_BATCH_SECONDS
+            waited = (now - min(stamps)).total_seconds() if stamps else ASSIGNMENT_BATCH_MAX_SECONDS
+            if quiet >= ASSIGNMENT_BATCH_SECONDS or waited >= ASSIGNMENT_BATCH_MAX_SECONDS:
+                break
+            await asyncio.sleep(max(ASSIGNMENT_BATCH_SECONDS - quiet, 0.05))   # another task came in: wait for the next quiet moment
+        for item in waiting:
+            res = db.assignment_queue.update_one({"_id": item["_id"], "claimed_by": None}, {"$set": {"claimed_by": token}})
+            if getattr(res, "modified_count", 0) == 1:
+                mine.append(item)
+    except Exception as e:
+        logger.warning("assignment queue claim failed: %s", e)
+        return
+    tasks = [t for t in (_load_task(db, str(item.get("task_id"))) for item in mine) if t]
+    if tasks:
+        await _deliver_assignments(db, tasks, email, mine[0].get("assigner"))
 
 
 def _assignee_emails(task_doc: dict[str, Any]) -> list[str]:
@@ -607,7 +713,7 @@ def notify_cliq_assignments(db: Any, task_doc: dict[str, Any], assigner: Any = N
         return
     for email in _assignee_emails(task_doc):
         try:
-            asyncio.create_task(on_task_assigned(db, task_doc, email, assigner))
+            asyncio.create_task(queue_task_assignment(db, task_doc, email, assigner))
         except Exception as e:
             logger.warning("cliq assign dispatch failed for %s: %s", email, e)
 

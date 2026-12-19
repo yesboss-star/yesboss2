@@ -182,6 +182,10 @@ def _ensure_indexes(db: Database):
         db.password_reset_codes.create_index("expires_at", expireAfterSeconds=0)
         db.signup_otps.create_index("expires_at", expireAfterSeconds=0)
 
+        # assignment messages waiting a few seconds so tasks assigned together go out as one list message
+        db.assignment_queue.create_index("created_at", expireAfterSeconds=86400)
+        db.assignment_queue.create_index([("assignee_email", 1), ("sender_email", 1), ("claimed_by", 1)])
+
         db.role_registry.create_index("role", unique=True)
         db.role_registry.create_index([("count", -1)])
 

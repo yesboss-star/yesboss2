@@ -390,6 +390,15 @@ def test_you_can_change_the_owners_when_accepting(world, monkeypatch):
     assert world.db.tasks.find_one({"_id": ObjectId(r.json()["task_id"])})["assignee_id"] == [MGR[1]]
 
 
+def test_an_accepted_suggestion_remembers_who_the_task_went_to(world, monkeypatch):
+    cap = _two_owner_suggestions(world, monkeypatch)
+    sugg = next(s for s in cap["suggestions"] if s["title"] == "Nobody named")
+    r = world.c.post(f"{API}/{cap['id']}/suggestions/{sugg['id']}/accept", json={"assignee_emails": [EMP[1], MGR[1]]})
+    assert r.status_code == 200, r.text
+    done = next(s for s in r.json()["capture"]["suggestions"] if s["id"] == sugg["id"])
+    assert done["status"] == "accepted" and done["assignee_emails"] == [EMP[1], MGR[1]] and done["assignee_email"] == EMP[1]
+
+
 def test_a_suggestion_cannot_add_an_outsider_to_a_shared_task(world, monkeypatch):
     cap = _two_owner_suggestions(world, monkeypatch)
     sugg = next(s for s in cap["suggestions"] if s["title"] == "Test the shared sync")

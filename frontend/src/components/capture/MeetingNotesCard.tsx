@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CalendarDays, Check, Loader2, User, X } from "lucide-react";
-import { Badge, Button } from "@/components/ui";
+import { Check, Loader2, X } from "lucide-react";
+import { Button } from "@/components/ui";
 import { getAuthHeaders } from "@/lib/utils";
 import type { Capture, CaptureSuggestion } from "@/stores/captureStore";
 
@@ -25,7 +25,7 @@ async function call(path: string, method: "GET" | "POST", body?: unknown): Promi
       const data = await res.json();
       if (typeof data?.detail === "string") detail = data.detail;
     } catch {}
-    throw new Error(detail);
+    throw Object.assign(new Error(detail), { status: res.status });
   }
   return res.json();
 }
@@ -71,9 +71,16 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const shownDate = (s: CaptureSuggestion): string =>
     dates[s.id] || (s.due_date ? s.due_date.slice(0, 10) : deadline === "same" && hasNoDeadline(s) ? sameDate : "");
 
+  /** Everyone the item is for: the person picked on the card plus the people the notes already named clearly
+   *  ("Prince, Krisha" with two Princes on the team: picking the right Prince still keeps Krisha on the task). */
+  const everyoneFor = (s: CaptureSuggestion): string[] => {
+    const named = s.assignee_emails?.length ? s.assignee_emails : s.assignee_email ? [s.assignee_email] : [];
+    return Array.from(new Set([...(owners[s.id] ? [owners[s.id]] : []), ...named].map((e) => e.toLowerCase())));
+  };
+
   const acceptBody = (s: CaptureSuggestion) => {
     const due = chosenDate(s);
-    return { ...(due ? { due_date: due } : {}), ...(owners[s.id] ? { assignee_email: owners[s.id] } : {}) };
+    return { ...(due ? { due_date: due } : {}), ...(owners[s.id] ? { assignee_emails: everyoneFor(s) } : {}) };
   };
 
   const act = async (s: CaptureSuggestion, verb: "accept" | "dismiss") => {
@@ -82,18 +89,25 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     try {
       setCapture((await call(`/${captureId}/suggestions/${s.id}/${verb}`, "POST", verb === "accept" ? acceptBody(s) : undefined)).capture);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong");
+      // 409: it was already handled (in another tab, or by a double click): show how it really stands
+      if ((e as { status?: number }).status === 409) await load();
+      else setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
       setBusy(null);
     }
   };
 
   const assignAll = async (pending: CaptureSuggestion[]) => {
+    setError(null);
     for (const s of pending) {
       setBusy(s.id);
       try {
         setCapture((await call(`/${captureId}/suggestions/${s.id}/accept`, "POST", acceptBody(s))).capture);
       } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          await load();   // already assigned elsewhere: refresh the card and carry on with the rest
+          continue;
+        }
         setError(e instanceof Error ? e.message : "Something went wrong");
         break;
       }
@@ -111,10 +125,6 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
     );
   }
 
-  const e = capture.entities;
-  const chips: [string, string[], React.ElementType][] = e
-    ? [["People", e.people, User], ["Dates", e.dates, CalendarDays], ["Amounts", e.amounts, CalendarDays]]
-    : [];
   const pending = capture.suggestions.filter((s) => s.status === "pending");
   const undated = pending.filter(hasNoDeadline);
   // "Sure" = the notes name one clear team member (or you picked one). Everything else waits for a person.
@@ -123,9 +133,20 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   const open = pending.filter((s) => !isSure(s));
   // The offer to set one date for the items without a deadline; it does not stop anything being assigned
   const offering = deadline === "ask" && undated.length > 0;
+  // Once nothing is left waiting: one line saying how it ended
+  const accepted = capture.suggestions.filter((s) => s.status === "accepted");
+  const skipped = capture.suggestions.filter((s) => s.status === "dismissed");
+  const finished = capture.suggestions.length > 0 && pending.length === 0;
+  const summary = !accepted.length
+    ? "Nothing was assigned: every item was skipped."
+    : skipped.length
+      ? `${accepted.length} assigned successfully, ${skipped.length} skipped.`
+      : accepted.length === 1
+        ? "The task is assigned successfully."
+        : `All ${accepted.length} tasks are assigned successfully.`;
   const ownersOf = (s: CaptureSuggestion) => {
     const all = s.assignee_emails?.length ? s.assignee_emails : s.assignee_email ? [s.assignee_email] : [];
-    if (owners[s.id]) return nameFor(owners[s.id]);
+    if (owners[s.id]) return everyoneFor(s).map(nameFor).join(" and ");
     if (all.length) return all.map(nameFor).join(" and ");
     return s.owner_status ? "nobody yet" : "you";
   };
@@ -133,19 +154,6 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
   return (
     <div className="rounded-2xl bg-surface border border-primary/20 p-4 space-y-3 min-w-[300px] max-w-[460px]" aria-label="Meeting notes">
       <p className="text-[10px] font-semibold uppercase tracking-wider text-primary">Meeting notes · private to you</p>
-
-      {chips.some(([, items]) => items?.length) && (
-        <div className="flex flex-wrap gap-1.5">
-          {chips.flatMap(([label, items, Icon]) =>
-            (items ?? []).slice(0, 6).map((item) => (
-              <Badge key={`${label}-${item}`} variant="outline" className="gap-1" title={label}>
-                <Icon className="h-3 w-3" />
-                {item}
-              </Badge>
-            ))
-          )}
-        </div>
-      )}
 
       {offering && (
         <div className="rounded-xl border border-amber-400/40 bg-amber-400/5 p-3 space-y-2" role="group" aria-label="Deadlines">
@@ -221,8 +229,8 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
                 {!resolved && !s.due_date && s.due_note && (
                   <p className="text-xs text-text-muted">Deadline in the notes: “{s.due_note}” (no fixed date)</p>
                 )}
-                {/* every item can have its own deadline, also one the notes already gave */}
-                {!resolved && (
+                {/* a date the notes gave is fixed (it is shown above as "due …"); only items without a date get a field */}
+                {!resolved && !s.due_date && (
                   <input
                     type="date"
                     value={shownDate(s)}
@@ -260,6 +268,11 @@ export default function MeetingNotesCard({ captureId, nameFor }: { captureId: st
           </Button>
           {open.length > 0 && <p className="text-xs text-text-muted">{open.length} still need{open.length === 1 ? "s" : ""} a person chosen above.</p>}
         </div>
+      )}
+      {finished && (
+        <p className="text-sm text-emerald-400 flex items-center gap-1.5" role="status">
+          <Check className="h-4 w-4" /> {summary}
+        </p>
       )}
       {error && (
         <p className="text-xs text-rose-400" role="alert">
