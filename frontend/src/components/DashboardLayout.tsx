@@ -20,7 +20,6 @@ import {
   Building2,
   Zap,
   MessageCircle,
-  Download,
   Bell,
 } from "lucide-react";
 import { Avatar, Badge, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui";
@@ -30,7 +29,6 @@ import { LANDING_PATH } from "@/lib/landing";
 import { cn, getAuthHeaders } from "@/lib/utils";
 import { BrandLogo } from "@/components/BrandLogo";
 import { useScrollDown } from "@/hooks/useScrollDown";
-import { useInstallPrompt } from "@/hooks/useInstallPrompt";
 import { useIsPhone } from "@/hooks/useIsPhone";
 
 interface NavItem {
@@ -147,7 +145,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const phoneBar = isMobile;
   // on a phone the top bar slides away while the page scrolls down and comes back when it scrolls up
   const hideTop = useScrollDown(phoneBar);
-  const { canInstall, install } = useInstallPrompt();
   // The name is always at the top left: in the top bar on a phone or when the computer sidebar is collapsed, otherwise in the sidebar's own header
   const showBrand = isMobile || !sidebarOpen;
   // On a computer the sidebar has no Profile entry; it lives in the avatar menu (top right). On a phone an owner still finds it in the sidebar.
@@ -344,14 +341,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
             <div className="flex items-center gap-3">
               {!phoneBar && <ThemeToggleInline />}
-              {canInstall && (
-                <button
-                  onClick={() => void install()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-outline bg-surface px-3 py-1.5 text-sm font-bold text-foreground hover:bg-primary/10"
-                >
-                  <Download className="h-4 w-4" /> Install app
-                </button>
-              )}
               {phoneBar ? (isEmployee && <AlertsBell />) : <NotificationDropdown />}
 
               {!phoneBar && (

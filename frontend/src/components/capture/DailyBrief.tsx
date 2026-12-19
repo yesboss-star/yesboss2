@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, CalendarPlus, Check, ListChecks, Lightbulb, Loader2, Moon, Square, Sun, Volume2, X } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarPlus, Check, ListChecks, Lightbulb, Loader2, MessageCircle, Moon, Square, Sun, Volume2, X } from "lucide-react";
+import TodayCalendar from "@/components/capture/TodayCalendar";
 import { daysUntil, firstAssignee, isFinished, needsAttention } from "@/components/TaskBoardCard";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import { useMyWork } from "@/hooks/useMyWork";
@@ -170,6 +171,8 @@ export default function DailyBrief({ onTool }: { onTool?: (mode: string) => void
               {speaking ? "Stop" : "Listen"}
             </button>
           </div>
+          {/* the owner's meetings for today, live from the connected calendar (not shown inside Let's Talk) */}
+          {isOwner && !onTool && <TodayCalendar />}
         </>
       ) : (
         <div className="space-y-3">
@@ -213,6 +216,12 @@ export default function DailyBrief({ onTool }: { onTool?: (mode: string) => void
               <Icon className="h-3.5 w-3.5" /> {label}
             </button>
           ))}
+          {/* after the four tools: opens Let's Talk as it is */}
+          {!onTool && (
+            <button type="button" onClick={() => router.push("/dashboard/home")} style={{ background: "#C9A7FF" }} className={cn(chip, "text-[#111111]")}>
+              <MessageCircle className="h-3.5 w-3.5" /> Let&apos;s Talk <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </section>

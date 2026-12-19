@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui";
 import { formatExact, formatMoney } from "@/lib/money";
 import { getAuthHeaders } from "@/lib/utils";
+import { openInLetsTalk } from "@/lib/dashboardTalk";
+import { AskMark, ASK_BOX, askProps } from "@/components/owners/askBox";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -95,9 +98,26 @@ function LineRow({ line, currency: cardCurrency }: { line: Line; currency: strin
   );
 }
 
+function lineText(line: Line, cardCurrency: string | null): string {
+  const cur = line.currency ?? cardCurrency;
+  if (line.kind === "money") return `${line.label}: ${formatMoney(line.value, cur)}${line.prev != null ? ` (from ${formatMoney(line.prev, cur)})` : ""}`;
+  if (line.kind === "percent" && line.value != null) return `${line.label}: ${percent(line.value, line.signed)}`;
+  return `${line.label}${line.text ? `: ${line.text}` : ""}`;
+}
+
 function CardView({ card, currency, onChange }: { card: Card; currency: string | null; onChange?: (card: Card) => void }) {
+  const router = useRouter();
+  // tapping the card takes its numbers to Let's Talk (Dashboard tag); nothing is sent until the owner presses send there
+  const go = () => {
+    const head = headlineText(card, currency);
+    openInLetsTalk(router, {
+      title: card.title,
+      ask: `${card.title} shows ${head}. Why is that, and what should I do about it in the next two weeks?`,
+      facts: [`${card.title}: ${head}${card.headline.caption ? ` (${card.headline.caption})` : ""}`, ...card.lines.map((l) => lineText(l, currency)), card.foot].filter(Boolean),
+    });
+  };
   return (
-    <article className="flex min-w-0 flex-col rounded-2xl border border-border bg-surface-light p-3" aria-label={card.title}>
+    <article className={`flex min-w-0 flex-col rounded-2xl border border-border bg-surface-light p-3 ${ASK_BOX}`} {...askProps(go, card.title)}>
       <div className="flex items-start justify-between gap-2">
         <p className="text-[10px] uppercase tracking-wider text-text-muted">{card.title}</p>
         {card.badge && <span className="flex-shrink-0 rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-400">{card.badge}</span>}
@@ -121,10 +141,11 @@ function CardView({ card, currency, onChange }: { card: Card; currency: string |
         {card.can_change && onChange && (
           <>
             {" · "}
-            <button type="button" onClick={() => onChange(card)} className="cursor-pointer underline hover:text-foreground">Change</button>
+            <button type="button" onClick={(e) => { e.stopPropagation(); onChange(card); }} className="cursor-pointer underline hover:text-foreground">Change</button>
           </>
         )}
       </p>
+      <AskMark />
     </article>
   );
 }
