@@ -209,7 +209,7 @@ export default function DailyBrief({ onTool }: { onTool?: (mode: string) => void
         </div>
       )}
       <div role="group" aria-label="Open in Let's Talk" className="mt-4 border-t-2 border-dashed border-outline pt-3">
-        <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-text-muted">{onTool ? "Open a tool" : "Open in Let&apos;s Talk"}</p>
+        <p className="mb-2 text-[11px] font-bold uppercase tracking-widest text-text-muted">{onTool ? "Open a tool" : "Open in Let's Talk"}</p>
         <div className="flex flex-wrap gap-2">
           {TOOLS.map(({ mode, label, icon: Icon, colour }) => (
             <button key={mode} type="button" onClick={() => (onTool ? onTool(mode) : router.push(`/dashboard/home?mode=${mode}`))} style={{ background: colour }} className={cn(chip, "text-[#111111]")}>

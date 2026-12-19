@@ -253,7 +253,7 @@ export default function SignupPage() {
           <div className="space-y-6">
             {[
               { icon: Shield, text: "Enterprise-grade security" },
-              { icon: CheckCircle, text: "CXO&apos;s level insights" },
+              { icon: CheckCircle, text: "CXO's level insights" },
               { icon: User, text: "AI onboarding learns your business" },
             ].map((item, i) => (
               <div key={i} className="flex items-center gap-4">

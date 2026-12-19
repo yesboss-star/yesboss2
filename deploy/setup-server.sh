@@ -70,12 +70,29 @@ if sudo test -d "/etc/letsencrypt/live/$DOMAIN"; then
   # certbot HTTPS server block (port 443). Re-running the certbot nginx installer
   # (with --keep-until-expiring) re-adds the 443 block on every deploy without
   # needlessly re-issuing a valid certificate.
-  sudo certbot --nginx \
-    -d "$DOMAIN" \
-    -d "$WWW_DOMAIN" \
-    --redirect \
-    --non-interactive \
-    --keep-until-expiring || true
+  #
+  # certbot refuses to run while another certbot is active (for example the
+  # scheduled renewal), and the https block would then stay dropped. So retry,
+  # waiting between tries, and fail the deploy loudly if port 443 is still closed.
+  CERTBOT_OK=0
+  for attempt in 1 2 3 4 5 6; do
+    if sudo certbot --nginx \
+      -d "$DOMAIN" \
+      -d "$WWW_DOMAIN" \
+      --redirect \
+      --non-interactive \
+      --keep-until-expiring; then
+      CERTBOT_OK=1
+      break
+    fi
+    echo "certbot attempt $attempt failed (another certbot may be running); retrying in 30s..."
+    sleep 30
+  done
+  if [ "$CERTBOT_OK" -ne 1 ] || ! sudo ss -tln | grep -q ':443 '; then
+    echo "ERROR: the https block is missing (nothing is listening on port 443)." >&2
+    echo "Fix on the server: sudo certbot --nginx -d $DOMAIN -d $WWW_DOMAIN --redirect --non-interactive --keep-until-expiring" >&2
+    exit 1
+  fi
 else
   echo "Issuing new certificate for $DOMAIN + $WWW_DOMAIN..."
   # Back up the clean HTTP config so we can restore it if issuance fails
