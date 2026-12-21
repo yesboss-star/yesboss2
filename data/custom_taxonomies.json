@@ -56,9 +56,9 @@
     },
     {
       "value": "Manufacturing & Industrial",
-      "uses": 5,
+      "uses": 6,
       "created_at": 1780552626,
-      "last_used": 1796276084
+      "last_used": 1797843457
     },
     {
       "value": "Laptop Manufacturing",
@@ -524,6 +524,13 @@
       "uses": 1,
       "created_at": 1796275285,
       "last_used": 1796275285,
+      "industry": "Manufacturing & Industrial"
+    },
+    {
+      "value": "Sheet Metal Fabrication",
+      "uses": 1,
+      "created_at": 1797843469,
+      "last_used": 1797843469,
       "industry": "Manufacturing & Industrial"
     }
   ],

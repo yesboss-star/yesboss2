@@ -126,6 +126,9 @@ from .api.meetings import router as meetings_router
 from .api.notification_preferences import router as notification_preferences_router
 from .api.notifications import router as notifications_router
 from .api.org_chart import router as org_chart_router
+from .api.employee_dashboard import router as employee_dashboard_router
+from .api.employee_kpis import router as employee_kpis_router
+from .api.employee_profiles import router as employee_profiles_router
 from .api.organizations import router as organizations_router
 from .api.owner_requests import router as owner_requests_router
 from .api.prompt import router as prompt_router
@@ -378,6 +381,9 @@ app.include_router(dashboard_router, prefix="/api/v1/dashboard", tags=["Dashboar
 app.include_router(strategy_chat_router, prefix="/api/v1/strategy-chat", tags=["Strategy Chat"], dependencies=[Depends(require_tenant)])
 app.include_router(learning_router, prefix="/api/v1/learning", tags=["Continuous Learning"], dependencies=[Depends(require_tenant)])
 app.include_router(org_chart_router, prefix="/api/v1/org-chart", tags=["Org Chart"], dependencies=[Depends(require_tenant)])
+app.include_router(employee_profiles_router, prefix="/api/v1/employee-profile", tags=["Employee Profile"], dependencies=[Depends(require_tenant)])
+app.include_router(employee_dashboard_router, prefix="/api/v1/employee-dashboard", tags=["Employee Dashboard"], dependencies=[Depends(require_tenant)])
+app.include_router(employee_kpis_router, prefix="/api/v1/employee-kpi", tags=["Employee KPIs"], dependencies=[Depends(require_tenant)])
 app.include_router(reports_router, prefix="/api/v1/reports", tags=["Reports"], dependencies=[Depends(require_tenant)])
 app.include_router(market_trends_router, prefix="/api/v1/trends", tags=["Market Trends"], dependencies=[Depends(require_tenant)])
 app.include_router(prompt_router, prefix="/api/v1/prompt", tags=["Prompt Engine"], dependencies=[Depends(require_tenant)])

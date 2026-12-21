@@ -133,6 +133,13 @@ def _ensure_indexes(db: Database):
         db.org_chart_members.create_index("organization_id")
         db.org_chart_members.create_index([("organization_id", 1), ("department", 1)])
 
+        # "I'm stuck" reports from the employee dashboard (counted per person per day)
+        db.employee_blockers.create_index([("organization_id", 1), ("user_email", 1), ("created_at", -1)])
+
+        # numbers an employee logs for their dashboard pack, and the targets the owner sets for them
+        db.kpi_entries.create_index([("organization_id", 1), ("user_email", 1), ("day", -1)])
+        db.kpi_targets.create_index([("organization_id", 1), ("pack", 1), ("kpi", 1), ("email", 1)], unique=True)
+
         db.meetings.create_index("organization_id")
         db.meetings.create_index([("organization_id", 1), ("created_at", -1)])
 

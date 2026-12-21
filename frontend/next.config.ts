@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  allowedDevOrigins: ["127.0.0.1"], // TEMP-TEST: remove after testing
   // A new value for every build. The browser compares it with the one it saw last and drops its saved copies of server
   // data when it changed (see layout.tsx), so nobody has to clear their cache after a deploy.
   env: { NEXT_PUBLIC_BUILD_ID: process.env.BUILD_ID || new Date().toISOString() },

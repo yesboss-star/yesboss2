@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
@@ -21,11 +21,13 @@ import {
   Zap,
   MessageCircle,
   Bell,
+  Sun,
 } from "lucide-react";
 import { Avatar, Badge, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui";
 import { ThemeToggleInline } from "@/components/ThemeToggleInline";
 import { NotificationDropdown } from "@/components/NotificationDropdown";
 import { LANDING_PATH } from "@/lib/landing";
+import { useEmployeeDashboardState } from "@/lib/employeeDashboard";
 import { cn, getAuthHeaders } from "@/lib/utils";
 import { BrandLogo } from "@/components/BrandLogo";
 import { useScrollDown } from "@/hooks/useScrollDown";
@@ -40,12 +42,15 @@ interface NavItem {
   badge?: string;
   section?: string;
   hidden?: boolean;
+  /** shown only to an employee whose company has switched the employee dashboard on; owners never see it */
+  employeeOnly?: boolean;
 }
 
 const navItems: NavItem[] = [
   // Journal has no sidebar entry and no top-bar icon: it lives in Let's Talk (the Journal chip, "My journals" with entries, reminders and ideas)
   // and the full page opens from "Open the full Journal" links there and from the brief on the Dashboard
   { icon: LayoutDashboard, label: "Dashboard", href: "/dashboard" },
+  { icon: Sun, label: "My Day", href: "/dashboard/me", employeeOnly: true },
   { icon: House, label: "Let's Talk", href: "/dashboard/home" },
   { icon: Zap, label: "Task", href: "/dashboard/task" },
   // Profile, settings and the uploaded-data pages are one screen now
@@ -56,6 +61,7 @@ const navItems: NavItem[] = [
  *  and Profile (the bell stays in the top bar). An owner has five: Dashboard, Task, Let's Talk, Alerts and Profile. */
 const BAR_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: [] as string[], exact: "/dashboard", ownerOnly: true, center: false },
+  { href: "/dashboard/me", label: "My Day", icon: Sun, match: ["/dashboard/me"], exact: "", ownerOnly: false, employeeOnly: true, center: false },
   { href: "/dashboard/task", label: "Task", icon: Zap, match: ["/dashboard/task"], exact: "", ownerOnly: false, center: false },
   { href: "/dashboard/home", label: "Let's Talk", icon: MessageCircle, match: ["/dashboard/home"], exact: "", ownerOnly: false, center: true },
   { href: "/dashboard/notifications", label: "Alerts", icon: Bell, match: ["/dashboard/notifications"], exact: "", ownerOnly: true, center: false },
@@ -96,8 +102,16 @@ function AlertsBell() {
   );
 }
 
-function PhoneBottomBar({ pathname, isEmployee }: { pathname: string | null; isEmployee: boolean }) {
-  const items = BAR_ITEMS.filter((i) => isEmployee ? !i.ownerOnly : true);
+function PhoneBottomBar({ pathname, isEmployee, myDay }: { pathname: string | null; isEmployee: boolean; myDay: boolean }) {
+  // Owners: exactly the five they always had. Employees: Task, Let's Talk and Profile, and when "My Day" is switched on for their
+  // company they get the same five-place bar as an owner, with My Day where the owner's Dashboard is and the bell in the bar.
+  const items = BAR_ITEMS.filter((i) => {
+    if (!isEmployee) return !i.employeeOnly;
+    if (i.employeeOnly) return myDay;
+    if (i.href === "/dashboard") return false;
+    if (i.href === "/dashboard/notifications") return myDay;
+    return true;
+  });
   const unreadCount = useNotificationStore((st) => st.unreadCount); // kept fresh by NotificationWatcher for the whole app
   return (
     <nav
@@ -142,17 +156,34 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const roleHint = useRoleHint();
   // An employee has no Dashboard: Task, Let's Talk and Profile. On a phone everyone uses a bottom bar instead of the sidebar.
   const isEmployee = (role ?? roleHint) === "employee";
+  const myDashboard = useEmployeeDashboardState(isEmployee);
+  const myDay = myDashboard.enabled;
+  const firstPath = useRef(pathname);
   const phoneBar = isMobile;
   // on a phone the top bar slides away while the page scrolls down and comes back when it scrolls up
   const hideTop = useScrollDown(phoneBar);
   // The name is always at the top left: in the top bar on a phone or when the computer sidebar is collapsed, otherwise in the sidebar's own header
   const showBrand = isMobile || !sidebarOpen;
   // On a computer the sidebar has no Profile entry; it lives in the avatar menu (top right). On a phone an owner still finds it in the sidebar.
-  const visibleNavItems = navItems.filter((item) => !item.hidden && !(isEmployee && item.href === "/dashboard") && (isMobile || item.href !== "/dashboard/profile"));
+  const visibleNavItems = navItems.filter((item) => !item.hidden && !(isEmployee && item.href === "/dashboard") && !(item.employeeOnly && !myDay) && (isMobile || item.href !== "/dashboard/profile"));
 
   useEffect(() => {
     if (isEmployee && pathname === "/dashboard") router.replace(LANDING_PATH);
   }, [isEmployee, pathname, router]);
+
+  // When the owner has made "My Day" the front door, an employee who opens the app on Let's Talk (the usual landing) is taken
+  // to My Day once per browser session. Opening any other page first, or tapping Let's Talk afterwards, is left alone.
+  useEffect(() => {
+    if (!isEmployee || !myDashboard.landing || pathname !== LANDING_PATH) return;
+    if (firstPath.current !== LANDING_PATH && firstPath.current !== "/dashboard") return;
+    try {
+      if (sessionStorage.getItem("yesboss_my_day_landed")) return;
+      sessionStorage.setItem("yesboss_my_day_landed", "1");
+    } catch {
+      return;
+    }
+    router.replace("/dashboard/me");
+  }, [isEmployee, myDashboard.landing, pathname, router]);
 
   // Someone who signed up before their company was set up on YesBoss (or never finished joining it) logs in later and used to land on an
   // empty dashboard with no company. Send them back to finish: an owner to company setup, a team member to "join your company",
@@ -341,7 +372,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
             <div className="flex items-center gap-3">
               {!phoneBar && <ThemeToggleInline />}
-              {phoneBar ? (isEmployee && <AlertsBell />) : <NotificationDropdown />}
+              {phoneBar ? (isEmployee && !myDay && <AlertsBell />) : <NotificationDropdown />}
 
               {!phoneBar && (
               <DropdownMenu>
@@ -392,7 +423,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </main>
       </div>
 
-      {phoneBar && <PhoneBottomBar pathname={pathname} isEmployee={isEmployee} />}
+      {phoneBar && <PhoneBottomBar pathname={pathname} isEmployee={isEmployee} myDay={myDay} />}
     </div>
   );
 }
