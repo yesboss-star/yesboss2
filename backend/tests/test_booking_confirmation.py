@@ -764,3 +764,28 @@ def test_a_first_name_the_team_shares_is_not_taken_for_the_asker(cal):
     _team(cal)           # two other Princes are on the team
     result = run(cal, preferred_time="10:00", attendee_names=["Prince"])
     assert result["needs_who"] is True
+
+
+def test_asker_without_a_saved_name_is_known_by_the_name_part_of_their_email(cal):
+    """The owner's profile may have no full name; "Krisha" must still mean krisha.test01@... (the greeting says so too)."""
+    cal.db.users.update_one({"email": cal.owner_email}, {"$set": {"full_name": ""}})
+    first = cal.owner_email.split("@")[0]
+    result = run(cal, preferred_time="10:00", attendee_names=[first])
+    assert result["needs_confirmation"] is True and result["attendees"] == [cal.owner_email]
+
+
+def test_meeting_title_loses_copied_politeness():
+
+    assert a._clean_meeting_title("LIVETEST VIP. Yes boss") == "LIVETEST VIP"
+    assert a._clean_meeting_title("Budget review, please") == "Budget review"
+    assert a._clean_meeting_title("Yes boss") == "Meeting"
+    assert a._clean_meeting_title(None) == "Meeting"
+    assert a._clean_meeting_title("Please review plan") == "Please review plan"   # only trailing filler goes
+
+
+def test_same_person_listed_twice_is_suggested_once(cal):
+    cal.db.employees.insert_one({"organization_id": cal.org, "full_name": "Pranav Oneplus Ji", "email": "pran@example.com"})
+    cal.db.org_chart_members.insert_one({"organization_id": cal.org, "full_name": "Pranav Oneplus", "email": "pran@example.com"})
+
+    found = a._name_suggestions(cal.db, cal.org, "Pranav")
+    assert len(found) == 1

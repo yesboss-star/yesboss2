@@ -1348,6 +1348,21 @@ _GENERIC_MEETING_TITLES = {
 _ME_WORDS = {"me", "myself", "i", "self"}
 
 
+_TITLE_FILLER = re.compile(r"[\s.,;:!\-–]*\b(?:yes\s+boss|ok(?:ay)?\s+boss|thanks?|thank\s+you|please|pls)\b[\s.!]*$", re.IGNORECASE)
+
+
+def _clean_meeting_title(raw: Any) -> str:
+    """A meeting title without the politeness the assistant sometimes copies from the request
+    ("LIVETEST VIP. Yes boss" -> "LIVETEST VIP"). Never returns an empty title."""
+    title = str(raw or "").strip()
+    for _ in range(3):
+        trimmed = _TITLE_FILLER.sub("", title).strip()
+        if trimmed == title:
+            break
+        title = trimmed
+    return title or "Meeting"
+
+
 def _name_suggestions(db, org_id: str, name: str, limit: int = 3) -> list[str]:
     """Team members whose name is spelled close to `name` ("Krishan" -> "Krisha Suchak"), for a "did you mean"."""
     import difflib
@@ -1356,12 +1371,16 @@ def _name_suggestions(db, org_id: str, name: str, limit: int = 3) -> list[str]:
     if not wanted:
         return []
     people: dict[str, str] = {}
+    seen_emails: set[str] = set()      # the same person is often listed under two spellings in two tables: offer them once
     for col in ("employees", "org_chart_members"):
         try:
             for doc in getattr(db, col).find({"organization_id": org_id}).limit(500):
                 full = (doc.get("full_name") or "").strip()
-                if full:
+                email = (doc.get("email") or "").strip().lower()
+                if full and not (email and email in seen_emails):
                     people.setdefault(full.lower(), full)
+                    if email:
+                        seen_emails.add(email)
         except Exception:
             continue
     scored: dict[str, float] = {}
@@ -1407,6 +1426,10 @@ def _resolve_attendee_details(db, org_id: str, names: list, me_email: str = "") 
             except Exception:
                 doc = None
             my_full = ((doc or {}).get("full_name") or "").strip().lower()
+            if not my_full:
+                # No name saved on the profile: the app greets the person by the name part of their e-mail
+                # ("krisha.test01@..." -> "krisha"), so that is what the assistant will call them too.
+                my_full = " ".join(w for w in re.split(r"[._\-+\d]+", me_email.split("@")[0].lower()) if w)
         if not my_full:
             return False
         low = name.lower()
@@ -1604,7 +1627,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
     date_end = booking_params.get("date_end", "") or ""
     duration = int(booking_params.get("duration_minutes") or 60)
     # a missing value can arrive as None (a booking card sent back to us), which is not the same as "not given"
-    title = booking_params.get("title") or "Meeting"
+    title = _clean_meeting_title(booking_params.get("title"))
     description = booking_params.get("description") or ""
     preferred_time = booking_params.get("preferred_time", "")
     auto = bool(booking_params.get("auto", False))
