@@ -32,6 +32,7 @@ import { cn, getAuthHeaders } from "@/lib/utils";
 import { BrandLogo } from "@/components/BrandLogo";
 import { useScrollDown } from "@/hooks/useScrollDown";
 import { useIsPhone } from "@/hooks/useIsPhone";
+import { useMyProfile } from "@/lib/useMyProfile";
 
 interface NavItem {
   icon: React.ElementType;
@@ -154,6 +155,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
   const isMobile = useIsPhone();
   const roleHint = useRoleHint();
+  // Name and job title shown beside the avatar (instead of the email)
+  const me = useMyProfile(user?.email, user?.displayName);
+  const shownRole = role ?? roleHint;
+  const roleLabel = me.title || (shownRole ? shownRole.charAt(0).toUpperCase() + shownRole.slice(1) : "");
   // An employee has no Dashboard: Task, Let's Talk and Profile. On a phone everyone uses a bottom bar instead of the sidebar.
   const isEmployee = (role ?? roleHint) === "employee";
   const myDashboard = useEmployeeDashboardState(isEmployee);
@@ -308,8 +313,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           <Avatar size="sm" src={avatarUrl} seed={user?.email || (user as any)?.phone} dicebearStyle={avatarStyle} fallback={(user as any)?.user_metadata?.full_name || user?.email || "U"} />
           {sidebarOpen && (
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium truncate">{user?.email || (user as any)?.phone}</p>
-              <p className="text-xs text-text-muted capitalize">{role}</p>
+              <p className="text-sm font-medium truncate">{me.name || (user as any)?.phone}</p>
+              <p className="text-xs text-text-muted truncate">{roleLabel}</p>
             </div>
           )}
           {sidebarOpen && (
@@ -384,8 +389,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <DropdownMenuContent align="end">
                   <DropdownMenuLabel>
                     <div className="flex flex-col">
-                      <span>{user?.email || (user as any)?.phone}</span>
-                      <span className="text-xs text-text-muted capitalize">{role} role</span>
+                      <span>{me.name || (user as any)?.phone}</span>
+                      <span className="text-xs text-text-muted">{roleLabel}</span>
                     </div>
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />

@@ -457,7 +457,47 @@ Return ONLY valid JSON. No markdown. No explanation. NO extra URLs."""
 # ============================================================
 # MAIN: Detect social presence using all sources
 # ============================================================
+def _empty_social_result() -> dict:
+    return {
+        platform: {"url": "", "handle": "", "name": config["name"], "detected": False, "verified": False, "sources": []}
+        for platform, config in SOCIAL_PLATFORMS.items()
+    }
+
+
+async def _domain_resolves(domain: str, timeout: float = 3.0) -> bool:
+    """Does this name exist on the internet at all? A made-up domain used to be tried by every source in turn,
+    each waiting out its own long timeout (30-60 seconds in total)."""
+    import asyncio
+    import socket
+
+    host = domain.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+    if not host:
+        return False
+    try:
+        await asyncio.wait_for(asyncio.to_thread(socket.getaddrinfo, host, 443), timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+SCAN_TIME_LIMIT_SECONDS = 20
+
+
 async def detect_social_presence(domain: str, company_name: str = "") -> dict:
+    """Find a company's social pages. Gives up fast when the domain does not exist, and never runs past a hard limit."""
+    import asyncio
+
+    if not await _domain_resolves(domain):
+        logger.info("Domain %s does not resolve: skipping the social scan", domain)
+        return _empty_social_result()
+    try:
+        return await asyncio.wait_for(_detect_social_presence(domain, company_name), timeout=SCAN_TIME_LIMIT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("Social scan for %s took longer than %ss; returning nothing", domain, SCAN_TIME_LIMIT_SECONDS)
+        return _empty_social_result()
+
+
+async def _detect_social_presence(domain: str, company_name: str = "") -> dict:
     base_url = f"https://{domain}" if not domain.startswith(("http://", "https://")) else domain
     if not company_name:
         company_name = domain.split(".")[0].replace("-", " ").replace("_", " ").title()

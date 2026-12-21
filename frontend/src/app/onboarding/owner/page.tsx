@@ -363,7 +363,8 @@ function OwnerOnboardingContent() {
 
     analyzeIndustryFromDomain(extractedDomain);
 
-    fetch(`${API_URL}/organizations/by-domain/${encodeURIComponent(extractedDomain)}`)
+    // never keep the "Scanning your domain" screen up for more than 10 seconds
+    fetch(`${API_URL}/organizations/by-domain/${encodeURIComponent(extractedDomain)}`, { signal: AbortSignal.timeout(10000) })
       .then((r) => r.json())
       .then((data) => {
         if (data?.organization?._id) {

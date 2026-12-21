@@ -14,6 +14,7 @@ import DailyBrief from "@/components/capture/DailyBrief";
 import CheckInBot from "@/components/checkin/CheckInBot";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { fetchDeduped, getAuthHeaders } from "@/lib/utils";
+import { displayNameOf, useSavedName } from "@/lib/displayName";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -57,6 +58,7 @@ interface KPIItem {
 
 export default function DashboardPage() {
   const { user, role, loading } = useAuth();
+  const storedName = useSavedName();
   const router = useRouter();
   const { setBreadcrumbs } = useUIStore();
   const { organization } = useOrganizationStore();
@@ -288,7 +290,7 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold">
-              Welcome back, {(user as any)?.user_metadata?.full_name || user?.email?.split("@")[0]}
+              Welcome back, {displayNameOf(user, storedName)}
             </h1>
             <p className="text-text-muted mt-1">
               Here's your agenda for {organization?.name || "your organization"} today.

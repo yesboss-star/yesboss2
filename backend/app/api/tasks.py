@@ -1187,9 +1187,16 @@ async def approve_task(task_id: str, current_user = Depends(get_current_user_opt
             task["_id"] = str(task["_id"])
             return {"task": task}
 
+        now_ts = datetime.utcnow()
         db.tasks.update_one(
             {"_id": ObjectId(task_id)},
-            {"$set": {"status": "approved", "approved_by": user_id, "updated_at": datetime.utcnow()}}
+            {"$set": {"status": "approved", "approved_by": user_id, "updated_at": now_ts}}
+        )
+        # The owner signed off the main task, so its steps are signed off with it. Left alone they stayed
+        # "pending" forever under an approved parent.
+        db.tasks.update_many(
+            {"parent_task_id": task_id, "organization_id": task.get("organization_id"), "status": {"$ne": "approved"}},
+            {"$set": {"status": "approved", "approved_by": user_id, "updated_at": now_ts}},
         )
 
         task_obj = db.tasks.find_one({"_id": ObjectId(task_id)})

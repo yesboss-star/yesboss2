@@ -35,6 +35,7 @@ import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { looksLikeBookingRequest } from "@/lib/bookingIntent";
 import { takeBookPrefill, takeDashboardTalk, talkText } from "@/lib/dashboardTalk";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
+import { displayNameOf, useSavedName } from "@/lib/displayName";
 import {
   Badge, Button,
 } from "@/components/ui";
@@ -397,8 +398,8 @@ const COMPOSE: Record<ComposeMode, { chip: string; colour: string; icon: typeof 
 const roundButton =
   "grid h-11 w-11 flex-shrink-0 cursor-pointer place-items-center rounded-full border-2 border-outline text-foreground transition-all hover:-translate-x-px hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-50";
 
-const firstNameOf = (user: { displayName?: string | null; email?: string | null } | null) => {
-  const word = (user?.displayName || user?.email?.split("@")[0] || "").split(/[\s._-]+/)[0];
+const firstNameOf = (user: { displayName?: string | null; email?: string | null } | null, stored = "") => {
+  const word = displayNameOf(user, stored).split(/[\s._-]+/)[0];
   return word ? word.charAt(0).toUpperCase() + word.slice(1) : "";
 };
 const greetingFor = (hour: number, name: string) => `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}${name ? `, ${name}` : ""}`;
@@ -480,6 +481,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   // journal replies can be read aloud, as in the Journal page's Talk mode
   const speaker = useJournalSpeaker();
   const { user, role } = useAuth();
+  const savedNameNow = useSavedName();
   const { organization } = useOrganizationStore();
   const { members } = useOrgChartStore();
 
@@ -2545,7 +2547,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         {!hasMessages && (
           <div className="order-0 flex-shrink-0 pb-4 pt-1 text-center">
             <h1 suppressHydrationWarning className="text-[28px] font-bold leading-tight text-accent md:text-4xl">
-              {greetingFor(new Date(nowMs()).getHours(), firstNameOf(user))}
+              {greetingFor(new Date(nowMs()).getHours(), firstNameOf(user, savedNameNow))}
             </h1>
             <p className="mt-1 text-text-muted">What&apos;s on your mind?</p>
           </div>

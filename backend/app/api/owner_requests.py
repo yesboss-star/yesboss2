@@ -49,7 +49,7 @@ _request_approved_page = """<!DOCTYPE html>
     <div class="check">&#10003;</div>
     <h1>Request Approved</h1>
     <p>The user has been added as a co-owner. They will be notified via email.</p>
-    {{fallback_html}}
+    {fallback_html}
   </div>
 </body>
 </html>"""
@@ -71,7 +71,7 @@ _request_rejected_page = """<!DOCTYPE html>
     <div class="x">&#10007;</div>
     <h1>Request Declined</h1>
     <p>The request has been declined. The user will be notified via email.</p>
-    {{fallback_html}}
+    {fallback_html}
   </div>
 </body>
 </html>"""

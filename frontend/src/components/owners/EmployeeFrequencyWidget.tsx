@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge } from "@/components/ui";
 import { Users, AlertTriangle, Loader2, BarChart3 } from "lucide-react";
 import { getAuthHeaders } from "@/lib/utils";
+import { nameFromEmail } from "@/lib/displayName";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -49,7 +50,7 @@ export default function EmployeeFrequencyWidget({ orgId }: { orgId?: string }) {
             <div key={emp.email} className="space-y-1">
               <div className="flex items-center justify-between text-sm">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="truncate font-medium">{emp.email.split("@")[0]}</span>
+                  <span className="truncate font-medium">{nameFromEmail(emp.email)}</span>
                   {isOverloaded && <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />}
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">

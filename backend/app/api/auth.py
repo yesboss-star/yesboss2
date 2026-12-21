@@ -615,7 +615,8 @@ async def set_session(request: SetSessionRequest):
         except Exception as e:
             logger.warning("Failed to self-heal custom claims for %s: %s", user.uid, e)
 
-    full_name = getattr(user, "display_name", "")
+    # Web sign-ups never put the name on the sign-in account, so the saved profile is where the real name is
+    full_name = getattr(user, "display_name", "") or ((db_user or {}).get("full_name") or "")
     email = getattr(user, "email", "")
     org_id = db_user.get("organization_id") if db_user else None
     org_completed = db_user.get("organization_completed", False) if db_user else False
@@ -733,8 +734,9 @@ async def sync_user(request: SyncUserRequest, current_user=Depends(get_current_u
             user_doc = {
                 "uid": request.uid,
                 "email": request.email or "",
-                "full_name": request.full_name or "",
-                "phone": request.phone or "",
+                # a sync that carries no name (a later sign-in, say) must never blank the name saved at sign-up
+                "full_name": request.full_name or existing.get("full_name") or "",
+                "phone": request.phone or existing.get("phone") or "",
                 "role": existing_role,
                 "phone_verified": request.phone_verified,
                 "organization_id": existing.get("organization_id"),

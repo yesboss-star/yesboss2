@@ -14,6 +14,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useOrganizationStore } from "@/stores/organizationStore";
 import { useUIStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
+import { displayNameOf, useSavedName } from "@/lib/displayName";
 
 type SectionId = ProfileSection | SettingsTab | "appearance" | "understanding";
 
@@ -73,7 +74,8 @@ export default function ProfileHub({ initial }: { initial: SectionId }) {
   }, [isOwner, query]);
 
   const email = user?.email || "";
-  const name = email.split("@")[0] || "You";
+  const storedName = useSavedName();
+  const name = displayNameOf(user, storedName) || "You";
   const open = (id: Item["id"]) => {
     if (id === "signout") {
       void signOut();

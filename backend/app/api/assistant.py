@@ -754,8 +754,10 @@ async def delegate_task(request: DelegateRequest):
         if assignee_emails
         else [str(a["_id"]) for a in assignees if a.get("_id")]
     )
+    from ..core.identity import real_name_for
+
     assignee_names = [
-        (a.get("full_name") or a.get("name") or a.get("email")) for a in assignees
+        real_name_for(db, a.get("email"), a.get("full_name") or a.get("name")) for a in assignees
     ]
     assignee_email_primary = assignee_emails[0] if assignee_emails else None
 
@@ -1669,12 +1671,8 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                     ztoken = await ZohoOAuth(db).get_valid_token(zdoc["user_id"])
                     if ztoken:
                         provider_token = ("zoho", ztoken)
-        if not provider_token:
-            zdoc = db.zoho_tokens.find_one({}, sort=[("connected_at", -1)]) if db is not None else None
-            if zdoc and zdoc.get("user_id"):
-                ztoken = await ZohoOAuth(db).get_valid_token(zdoc["user_id"])
-                if ztoken:
-                    provider_token = ("zoho", ztoken)
+        # No fallback to "the latest calendar anyone connected": that was another company's account, so meetings
+        # (and their guests' details) were being created on a stranger's calendar.
 
     if not provider_token:
         return {"error": "No calendar account connected. Please connect Zoho or Google in Settings first."}
@@ -2116,7 +2114,14 @@ async def _cancel_meeting(db, org_id: str, meeting_meta: dict) -> dict[str, Any]
     from ..core.providers import get_provider_token
     from ..core.zoho import ZohoCalendar, ZohoOAuth
 
-    provider_token = await get_provider_token(db, meeting.get("created_by") or "")
+    # The booking saves the organizer's e-mail in created_by (not a user id), and the event lives on THEIR calendar,
+    # so find their token by e-mail first. Looking it up as a user id found nothing, and the delete then went to some
+    # other account in the company, missed the event and failed without a word.
+    created_by = (meeting.get("created_by") or "").strip()
+    from ..core.providers import resolve_token_for_email as _by_email
+    provider_token = await _by_email(db, created_by, org_id) if "@" in created_by else None
+    if not provider_token:
+        provider_token = await get_provider_token(db, created_by)
     if not provider_token and org_id:
         gdoc = db.google_tokens.find_one({"org_id": str(org_id)}) if db is not None else None
         if gdoc and gdoc.get("user_id"):
@@ -2132,6 +2137,7 @@ async def _cancel_meeting(db, org_id: str, meeting_meta: dict) -> dict[str, Any]
                     provider_token = ("zoho", ztoken)
 
     event_ids = meeting.get("event_ids") or {}
+    had_calendar_event = bool(meeting.get("google_event_id") or meeting.get("zoho_event_id") or event_ids)
     calendar_removed = False  # true only when the calendar service confirmed a delete, so callers can be honest about it
     if provider_token:
         provider, token = provider_token
@@ -2148,8 +2154,10 @@ async def _cancel_meeting(db, org_id: str, meeting_meta: dict) -> dict[str, Any]
                     zid = meeting.get("zoho_event_id")
                     if zid:
                         calendar_removed = bool(await ZohoCalendar.delete_event(token, cal, zid)) or calendar_removed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Cancel: could not delete the organizer's calendar event for %s: %s", meeting.get("_id"), exc)
+    elif had_calendar_event:
+        logger.warning("Cancel: no calendar account found to delete the event of meeting %s", meeting.get("_id"))
 
     # Best-effort delete attendee mirror events
     from ..core.providers import resolve_token_for_email
@@ -2167,8 +2175,8 @@ async def _cancel_meeting(db, org_id: str, meeting_meta: dict) -> dict[str, Any]
                 cal = await ZohoCalendar.get_default_calendar_uid(t)
                 if cal:
                     calendar_removed = bool(await ZohoCalendar.delete_event(t, cal, eid)) or calendar_removed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Cancel: could not delete %s's calendar copy: %s", email, exc)
 
     now = datetime.utcnow()
     db.meetings.update_one(
@@ -2188,7 +2196,20 @@ async def _cancel_meeting(db, org_id: str, meeting_meta: dict) -> dict[str, Any]
     except Exception:
         pass
 
-    return {"title": title, "meeting_id": str(meeting["_id"]), "calendar_removed": calendar_removed}
+    return {
+        "title": title,
+        "meeting_id": str(meeting["_id"]),
+        "calendar_removed": calendar_removed,
+        # true when a calendar event existed but the calendar service did not confirm deleting it
+        "calendar_left": had_calendar_event and not calendar_removed,
+    }
+
+
+def _cancel_message(result: dict[str, Any]) -> str:
+    msg = f"✅ Cancelled meeting **\"{result['title']}\"**."
+    if result.get("calendar_left"):
+        msg += " I could not remove it from the calendar itself, so please delete that event there by hand."
+    return msg
 
 
 def _parse_time_to_hhmm(text: str) -> str | None:
@@ -4297,7 +4318,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                         return AskResponse(type="answer", answer=result["error"], session_id=request.session_id)
                     return AskResponse(
                         type="answer",
-                        answer=f"✅ Cancelled meeting **\"{result['title']}\"**.",
+                        answer=_cancel_message(result),
                         session_id=request.session_id,
                     )
 
@@ -4686,7 +4707,7 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
                         mt = parsed.get("meeting") or {}
                         result = await _cancel_meeting(db, org_id, mt)
                         metadata["type"] = "answer"
-                        metadata["answer"] = result.get("error") or f"✅ Cancelled meeting **\"{result.get('title', '')}\"**."
+                        metadata["answer"] = result.get("error") or _cancel_message(result)
                     elif parsed_type == "meeting_reschedule":
                         mt = parsed.get("meeting") or {}
                         new_params = {

@@ -15,6 +15,8 @@ import {
 import { auth } from "@/lib/firebase";
 import { ConfirmationResult } from "firebase/auth";
 import { initRecaptcha, sendLinkOtp, resetRecaptcha } from "@/lib/phoneAuth";
+import { nameFromEmail } from "@/lib/displayName";
+import { resetMyProfile } from "@/lib/useMyProfile";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -166,13 +168,16 @@ export default function ProfileSections({ section }: { section: ProfileSection }
     ]).then(([empData, meData]) => {
       const emp = empData.employee || {};
       const me = meData.user || {};
+      // the backend now sends the best saved name (an AI/tidy guess only when nothing is saved) and the job title
+      const savedFullName = emp.full_name || empData.profile?.full_name || "";
+      const jobTitle = emp.title || empData.profile?.title || "";
 
       if (emp) {
         setProfile({
-          fullName: emp.full_name || userName || "",
+          fullName: savedFullName || userName || nameFromEmail(userEmailLocal),
           email: emp.email || userEmailLocal || "",
           department: emp.department || "",
-          role: emp.role || "",
+          role: jobTitle,
         });
         if (emp.avatar_style) setDicebearStyle(emp.avatar_style);
         setProfileError(false);
@@ -363,6 +368,7 @@ export default function ProfileSections({ section }: { section: ProfileSection }
       });
       if (res.ok) {
         useOrganizationStore.getState().setAvatarStyle(dicebearStyle);
+        resetMyProfile();
         const storedUser = localStorage.getItem("yesboss_user");
         if (storedUser) {
           const userData = JSON.parse(storedUser);
@@ -603,8 +609,8 @@ export default function ProfileSections({ section }: { section: ProfileSection }
                         />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <h2 className="text-xl font-bold truncate">{profile.fullName || profile.email.split("@")[0] || "User"}</h2>
-                        <p className="text-sm text-text-muted truncate">{profile.role || profile.email}</p>
+                        <h2 className="text-xl font-bold truncate">{profile.fullName || nameFromEmail(profile.email) || "User"}</h2>
+                        <p className="text-sm text-text-muted truncate">{profile.role || (role === "owner" ? "Owner" : "Team member")}</p>
 
                       </div>
                     </div>
@@ -651,7 +657,7 @@ export default function ProfileSections({ section }: { section: ProfileSection }
                         <Label>Full Name</Label>
                         <Input
                           value={profile.fullName}
-                          placeholder={profile.email.split("@")[0]}
+                          placeholder={nameFromEmail(profile.email) || "Your full name"}
                           onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
                         />
                       </div>

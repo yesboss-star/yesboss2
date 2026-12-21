@@ -94,7 +94,16 @@ async def analyze_company_from_domain(domain: str) -> dict:
 
     scraped = None
     try:
-        scraped = await scrape_company_data(domain)
+        import asyncio
+
+        from .social_detector import _domain_resolves
+
+        # A domain that does not exist cannot be scraped: skip it at once instead of waiting out every timeout,
+        # and never let a slow site hold the sign-up screen for more than 20 seconds.
+        if await _domain_resolves(domain):
+            scraped = await asyncio.wait_for(scrape_company_data(domain), timeout=20)
+        else:
+            logger.info("Domain %s does not resolve: skipping the website scan", domain)
     except Exception as e:
         logger.warning("Scrape failed for %s: %s", domain, e)
 

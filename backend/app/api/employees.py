@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from datetime import datetime
 
 from bson import ObjectId
@@ -120,6 +121,70 @@ async def get_employee_tasks(
     except Exception:
         return {"tasks": [], "pending_reviews": [], "team_updates": []}
 
+_SYSTEM_ROLES = {"owner", "employee", "co-owner", "admin", ""}
+
+
+def _tidy_name_from_email(email: str) -> str:
+    local = (email or "").split("@")[0]
+    return " ".join(w.capitalize() for w in re.split(r"[._\-+]+", local) if w and not w.isdigit())
+
+
+async def _guess_name_from_email(email: str) -> str:
+    """Last resort for someone with no name saved anywhere: ask the AI what a person's name most likely is
+    ("emp.asha" -> "Asha", "rahul.k" -> "Rahul K"). Only the part before the @ is sent. Falls back to a tidy guess."""
+    tidy = _tidy_name_from_email(email)
+    local = (email or "").split("@")[0]
+    if not local:
+        return ""
+    try:
+        from ..core.ai_client import get_ai_response
+
+        raw = await get_ai_response(
+            f"Email name part: {local}",
+            system_prompt=(
+                "You turn the part of a work email before the @ into the person's likely name, in Title Case. "
+                "Drop prefixes or labels that are not a name (emp, staff, hr, sales, info, dev, test, numbers). "
+                "Reply with only the name (1 to 3 words). If it is clearly not a person's name, reply with nothing."
+            ),
+            temperature=0,
+            max_tokens=16,
+        )
+        guess = re.sub(r"[^A-Za-z .'\-]", "", (raw or "").strip().splitlines()[0] if (raw or "").strip() else "").strip()
+        if guess and len(guess.split()) <= 3 and len(guess) <= 40:
+            return " ".join(w[:1].upper() + w[1:] for w in guess.split())
+    except Exception as exc:  # AI down or slow: the tidy guess is fine
+        logger.info("Name guess skipped: %s", exc)
+    return tidy
+
+
+async def _resolve_display(db, email: str, employee: dict | None, org_member: dict | None, allow_guess: bool) -> dict:
+    """Best real name and job title for one person. Name order: employee record, saved profile, org chart, then a guess."""
+    local = (email or "").split("@")[0].lower()
+
+    def real(n):
+        n = (n or "").strip()
+        return n if n and n.lower() != local else ""
+
+    profile = db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"full_name": 1, "guessed_name": 1}) or {}
+    name = real((employee or {}).get("full_name")) or real(profile.get("full_name")) or real((org_member or {}).get("full_name"))
+    guessed = False
+    if not name:
+        name = profile.get("guessed_name") or ""
+        guessed = bool(name)
+        if not name and allow_guess:
+            name = await _guess_name_from_email(email)
+            guessed = bool(name)
+            if name and profile:
+                db.users.update_one({"_id": profile["_id"]}, {"$set": {"guessed_name": name}})
+    title = ""
+    for cand in ((employee or {}).get("role"), (org_member or {}).get("title"), (org_member or {}).get("role")):
+        c = (cand or "").strip()
+        if c and c.lower() not in _SYSTEM_ROLES:
+            title = c if any(ch.isupper() for ch in c) else c.title()
+            break
+    return {"full_name": name, "name_is_guess": guessed, "title": title}
+
+
 @router.get("/by-email/{email}")
 async def find_employee_by_email(email: str, current_user = Depends(get_current_user)):
     db = get_database()
@@ -144,20 +209,26 @@ async def find_employee_by_email(email: str, current_user = Depends(get_current_
             raise HTTPException(status_code=403, detail="Access denied")
 
     employee = db.employees.find_one({"email": clean_email})
+    org_member = db.org_chart_members.find_one({"email": clean_email})
+    # Only the person themself triggers an AI name guess (and it is saved, so it runs once)
+    shown = await _resolve_display(db, clean_email, employee, org_member, allow_guess=(clean_email == own_email))
 
     if employee:
         employee["_id"] = str(employee["_id"])
+        employee.update(shown)
         return {"employee": employee}
 
-    org_member = db.org_chart_members.find_one({"email": clean_email})
     if org_member:
-        org_member["_id"] = str(org_member["_id"])
         return {"employee": {
-            "full_name": org_member.get("full_name", ""),
             "email": org_member.get("email", ""),
             "department": org_member.get("department", ""),
             "role": org_member.get("role") or org_member.get("title") or "",
+            **shown,
         }}
+
+    # an owner is on neither list: still give back their name
+    if clean_email == own_email and shown["full_name"]:
+        return {"employee": None, "profile": shown}
 
     return {"employee": None}
 
@@ -322,16 +393,26 @@ def _sync_to_org_chart(db, request: EmployeePersonaRequest) -> None:
         doc = {
             "organization_id": request.organization_id,
             "email": request.email,
-            "full_name": request.full_name or request.email.split("@")[0],
             "role": (request.role or "employee").strip().lower(),
             "department": request.department or "",
             "manager_email": manager_email,
             "title": request.role or "",
             "updated_at": now,
         }
+        # The person's real name wins: what they typed at sign-up, then what the owner typed in the org chart. The
+        # email prefix ("emp.asha") is only a last resort, and it never replaces a real name that is already saved.
+        real_name = (request.full_name or "").strip()
+        if not real_name:
+            profile = db.users.find_one({"email": {"$regex": f"^{re.escape(request.email.strip())}$", "$options": "i"}}, {"full_name": 1})
+            real_name = ((profile or {}).get("full_name") or "").strip()
+        insert_only = {"created_at": now}
+        if real_name:
+            doc["full_name"] = real_name
+        else:
+            insert_only["full_name"] = request.email.split("@")[0]  # only when this person is new to the chart
         db.org_chart_members.update_one(
             {"organization_id": request.organization_id, "email": request.email},
-            {"$set": doc, "$setOnInsert": {"created_at": now}},
+            {"$set": doc, "$setOnInsert": insert_only},
             upsert=True,
         )
     except Exception as e:
@@ -391,6 +472,15 @@ async def save_employee_persona(request: EmployeePersonaRequest, current_user = 
         raise HTTPException(status_code=403, detail="Access denied")
 
     existing = db.employees.find_one({"email": request.email})
+
+    # The onboarding form does not send a name. Use the one saved at sign-up or on the org chart so the employee
+    # record is not left nameless (a guess from the e-mail is never stored as if it were real).
+    if not (request.full_name or "").strip():
+        from ..core.identity import real_name_for, tidy_name_from_email
+
+        found = real_name_for(db, request.email)
+        if found and found != tidy_name_from_email(request.email):
+            request.full_name = found
 
     if existing:
         update_doc = {

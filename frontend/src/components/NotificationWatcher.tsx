@@ -62,9 +62,11 @@ export function NotificationWatcher({ children }: { children: React.ReactNode })
     try {
       const ws = new WebSocket(wsUrl);
       let closed = false;
+      let opened = false;
 
       ws.onopen = () => {
         closed = false;
+        opened = true;
         retryRef.current = 0;
       };
 
@@ -105,6 +107,9 @@ export function NotificationWatcher({ children }: { children: React.ReactNode })
       ws.onclose = () => {
         if (closed) return;
         closed = true;
+        // Refused before it ever opened = not a member of this company yet (a new person still joining).
+        // Try a few times, then stop: the next company or sign-in change connects again.
+        if (!opened && retryRef.current >= 3) return;
         const delay = Math.min(1000 * 2 ** retryRef.current, 15000);
         retryRef.current += 1;
         timerRef.current = setTimeout(() => connect(), delay);

@@ -427,13 +427,14 @@ async def search_org_members(
     if db is None:
         raise HTTPException(status_code=500, detail="Database not configured")
 
-    from ..dependencies.scope import is_org_member
+    from ..dependencies.scope import is_joining_member, is_org_member
 
     org_id = organization_id or get_user_org_id(current_user)
     if not org_id:
         raise HTTPException(status_code=400, detail="Organization ID required")
 
-    if not await is_org_member(db, org_id, current_user):
+    # a new employee picking their manager is not on the org chart yet, but is joining this company
+    if not (await is_org_member(db, org_id, current_user) or await is_joining_member(db, org_id, current_user)):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not q:
@@ -1113,10 +1114,10 @@ async def get_role_suggestions(
     if db is None:
         raise HTTPException(status_code=500, detail="Database not configured")
 
-    from ..dependencies.scope import is_org_member
+    from ..dependencies.scope import is_joining_member, is_org_member
 
     org_id = organization_id or get_user_org_id(current_user)
-    if org_id and not await is_org_member(db, org_id, current_user):
+    if org_id and not (await is_org_member(db, org_id, current_user) or await is_joining_member(db, org_id, current_user)):
         raise HTTPException(status_code=403, detail="Access denied")
     suggestions = []
 

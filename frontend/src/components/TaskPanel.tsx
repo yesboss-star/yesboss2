@@ -9,6 +9,7 @@ import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { cn, getAuthHeaders } from "@/lib/utils";
 import { assigneeEmails, describeMove, isCreatedBy, isSharedWith, reviewersOf } from "@/lib/taskBoard";
 import { firstAssignee } from "@/components/TaskBoardCard";
+import { nameFromEmail } from "@/lib/displayName";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -82,7 +83,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
 
   const nameOf = useMemo(() => {
     const map = new Map(members.map((m) => [m.email.toLowerCase(), (m.full_name || "").trim()]));
-    return (email: string) => map.get(email.toLowerCase()) || email.split("@")[0];
+    return (email: string) => map.get(email.toLowerCase()) || nameFromEmail(email);
   }, [members]);
   const departmentOf = (email: string) => members.find((m) => m.email.toLowerCase() === email.toLowerCase())?.department || "";
 

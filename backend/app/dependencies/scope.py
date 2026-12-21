@@ -127,6 +127,21 @@ async def is_org_member(db, org_id: str, user) -> bool:
     return False
 
 
+async def is_joining_member(db, org_id: str, user) -> bool:
+    """Someone in the middle of joining: no org chart entry yet, but a PROVEN address on the company's verified domain
+    (the same rule that lets them auto-join). They may look up colleagues to pick a manager, nothing more."""
+    if user is None or not org_id:
+        return False
+    from bson import ObjectId
+
+    from ..core.org_domain import normalize_domain, org_domain_verified, user_proves_domain
+
+    org = db.organizations.find_one({"_id": ObjectId(org_id) if ObjectId.is_valid(str(org_id)) else org_id}, {"domain": 1, "domain_verified": 1, "owner_id": 1})
+    if not org or not org_domain_verified(db, org):
+        return False
+    return user_proves_domain(db, user, normalize_domain(org.get("domain")))
+
+
 async def primary_org_id(db, user) -> str:
     """The organization a user belongs to ('' if none). OAuth token records only carry an org id
     for owners, so employees need this to avoid acting on an empty / unscoped organization."""

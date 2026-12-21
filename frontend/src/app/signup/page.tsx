@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Eye, EyeOff, User, Mail, Lock, Shield, CheckCircle, AlertCircle, Loader2, MessageSquare, X, ArrowRight } from "lucide-react";
 import { auth } from "@/lib/firebase";
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { isSafeRedirect } from "@/lib/safeRedirect";
 import { LANDING_PATH } from "@/lib/landing";
 import { useAuth } from "@/contexts/AuthContext";
@@ -149,6 +149,10 @@ export default function SignupPage() {
         }
       }
       const firebaseUid = credential.user.uid;
+      // the name typed here belongs on the sign-in account too, so it shows everywhere (greeting, profile) and never falls back to the email
+      if (!resumed && formData.fullName.trim()) {
+        try { await updateProfile(credential.user, { displayName: formData.fullName.trim() }); } catch { /* the profile still keeps the name */ }
+      }
 
       const userData = {
         uid: firebaseUid,

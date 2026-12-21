@@ -6,6 +6,7 @@ import { CheckCircle, Loader2, Mail, Network, Send, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganizationStore } from "@/stores/organizationStore";
 import { useOrgChartStore, type InviteResult } from "@/stores/orgChartStore";
+import { displayNameOf, useSavedName } from "@/lib/displayName";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const ORG_CHART_HREF = "/dashboard/settings?section=org-chart";
@@ -128,7 +129,8 @@ export default function EmptyOrgNotice() {
     }
   };
 
-  const ownerName = (user?.displayName as string) || myEmail.split("@")[0] || "Your colleague";
+  const storedName = useSavedName();
+  const ownerName = displayNameOf(user, storedName) || "Your colleague";
 
   return (
     <div className="px-4 pb-2">

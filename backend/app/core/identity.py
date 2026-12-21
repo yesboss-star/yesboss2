@@ -346,3 +346,33 @@ def backfill_org_assignee_emails(db, org_id: str) -> dict[str, int]:
         logger.warning("backfill tasks failed: %s", e)
 
     return {"goals_updated": g_touched, "tasks_updated": t_touched}
+
+
+def tidy_name_from_email(email: str | None) -> str:
+    """'dev.patel@x.com' -> 'Dev Patel'. Only for when nobody saved a real name."""
+    local = str(email or "").split("@")[0]
+    return " ".join(w.capitalize() for w in re.split(r"[._\-+]+", local) if w and not w.isdigit())
+
+
+def real_name_for(db, email: str | None, known: str | None = None) -> str:
+    """The best name we hold for this person: a real name beats the e-mail prefix ("dev.patel") every time.
+    Order: the name already at hand, the saved profile, the employee record, the org chart, then a tidy guess."""
+    email = str(email or "").strip().lower()
+    local = email.split("@")[0]
+
+    def real(n):
+        n = str(n or "").strip()
+        return n if n and n.lower() != local and "@" not in n else ""
+
+    name = real(known)
+    if not name and db is not None and email:
+        pat = {"$regex": f"^{re.escape(email)}$", "$options": "i"}
+        for coll in ("users", "employees", "org_chart_members"):
+            try:
+                doc = db[coll].find_one({"email": pat}, {"full_name": 1})
+            except Exception:
+                doc = None
+            name = real((doc or {}).get("full_name"))
+            if name:
+                break
+    return name or tidy_name_from_email(email) or str(known or "")
