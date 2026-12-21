@@ -46,6 +46,7 @@ async def get_calendar_events(
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
+    detail: bool = Query(False, description="Ask Zoho for each event's full guest list (the plain list only has your own entry). Meant for a day's worth of events."),
     current_user=Depends(get_current_user_optional),
 ):
     user_id = get_user_id(current_user)
@@ -70,6 +71,15 @@ async def get_calendar_events(
     range_end = (to_date or (now + timedelta(days=30)).strftime("%Y%m%d")).replace("-", "")
 
     raw_events = await ZohoCalendar.get_events(token, cal_uid, range_start, range_end)
+
+    if detail and raw_events:
+        # the list answers with only your own guest entry; fetch the few events asked for one by one to get everyone invited
+        import asyncio
+        picked = [ev for ev in raw_events if ev.get("uid")][:25]
+        full = await asyncio.gather(*[ZohoCalendar.get_event(token, cal_uid, ev["uid"]) for ev in picked], return_exceptions=True)
+        for ev, f in zip(picked, full):
+            if isinstance(f, dict) and f.get("attendees"):
+                ev["attendees"] = f["attendees"]
 
     events = []
     token_doc = db.zoho_tokens.find_one({"user_id": user_id}) if db is not None else None

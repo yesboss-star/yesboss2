@@ -174,7 +174,7 @@ class GoogleCalendar:
             "title": ev.get("summary", ""),
             "start": start.get("dateTime") or start.get("date", ""),
             "end": end.get("dateTime") or end.get("date", ""),
-            "attendees": [{"email": a.get("email")} for a in ev.get("attendees", []) if a.get("email")],
+            "attendees": [{"email": a.get("email"), "name": a.get("displayName") or ""} for a in ev.get("attendees", []) if a.get("email") and not a.get("resource")],
             "location": ev.get("location", ""),
             "description": ev.get("description", ""),
         }

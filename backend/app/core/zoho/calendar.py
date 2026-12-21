@@ -71,6 +71,27 @@ class ZohoCalendar:
         return []
 
     @staticmethod
+    async def get_event(user_token: str, calendar_uid: str, event_uid: str) -> dict | None:
+        """One event with its full guest list. The events *list* only carries the signed-in person's own guest entry,
+        so the full list of who is invited has to be asked for event by event."""
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.get(
+                    f"{settings.ZOHO_CALENDAR_API_URL}/calendars/{calendar_uid}/events/{event_uid}",
+                    headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    events = data.get("events") if isinstance(data, dict) else None
+                    if isinstance(events, list) and events:
+                        return events[0]
+                    return data if isinstance(data, dict) else None
+                logger.info("get_event: status=%s", resp.status_code)
+        except Exception as e:
+            logger.warning("Get event error: %s", e)
+        return None
+
+    @staticmethod
     async def check_freebusy(
         user_token: str, email: str, start: str, end: str, strict: bool = False
     ) -> list[dict] | None:

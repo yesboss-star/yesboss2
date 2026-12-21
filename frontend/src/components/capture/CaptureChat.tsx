@@ -33,7 +33,7 @@ import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
 import RobotLoader from "@/components/RobotLoader";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { looksLikeBookingRequest } from "@/lib/bookingIntent";
-import { takeDashboardTalk, talkText } from "@/lib/dashboardTalk";
+import { takeBookPrefill, takeDashboardTalk, talkText } from "@/lib/dashboardTalk";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import {
   Badge, Button,
@@ -1063,6 +1063,19 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     if (!mode) return;
     window.history.replaceState(null, "", window.location.pathname);
     if (mode === "brainstorm" || mode === "need" || mode === "journal" || mode === "book") pickMode(mode);
+    // from a free slot on Today's Calendar: Book meeting is on, and the time is already in the box (not sent)
+    if (mode === "book") {
+      const pre = takeBookPrefill();
+      if (pre) {
+        setInput(pre);
+        setTimeout(() => {
+          const el = inputRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(pre.length, pre.length);
+        }, 60);
+      }
+    }
     // from a Dashboard box: the Dashboard tag on, and the question with its numbers waiting in the message box (not sent)
     if (mode === "dashboard") {
       const talk = takeDashboardTalk();

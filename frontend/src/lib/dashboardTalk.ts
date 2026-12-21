@@ -43,3 +43,27 @@ export function takeDashboardTalk(): DashboardTalk | null {
   }
   return null;
 }
+
+// ---- a free slot on the Today's Calendar: Let's Talk opens on "Book meeting" with the time already in the box ----
+const BOOK_KEY = "yb_book_prefill";
+
+/** Opens Let's Talk on "Book meeting" with `text` waiting in the message box (not sent). */
+export function openBookInLetsTalk(router: { push: (href: string) => void }, text: string) {
+  try {
+    sessionStorage.setItem(BOOK_KEY, text);
+  } catch {
+    /* private window: it just opens on Book meeting with an empty box */
+  }
+  router.push("/dashboard/home?mode=book");
+}
+
+/** Read the waiting booking text once, and forget it. */
+export function takeBookPrefill(): string {
+  try {
+    const v = sessionStorage.getItem(BOOK_KEY) || "";
+    sessionStorage.removeItem(BOOK_KEY);
+    return v;
+  } catch {
+    return "";
+  }
+}
