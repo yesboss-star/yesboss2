@@ -208,3 +208,27 @@ def test_the_route_endpoint_needs_sign_in_and_sane_input(client):
     client.signed_in["yes"] = True
     assert client.post("/api/v1/capture-chat/route", json={"message": "x" * 20_001}).status_code == 422
     assert client.post("/api/v1/capture-chat/route", json={"message": "hi", "last_route": "teleport"}).status_code == 422
+
+
+# ---------------------------------------------------------------- an order is never "meeting notes"
+BOOKING_WITH_AGENDA = (
+    "Book a meeting with Krishan and me and also add Mansi.\n"
+    "The meeting agenda is just to discuss the VIP.\n"
+    "The time slot is today.\n"
+    "It will be held two times today:\n"
+    "- 4 to 5 pm\n"
+    "- After 5, 5:30 to 6:30 pm"
+)
+
+
+def test_a_booking_request_with_an_agenda_and_several_lines_is_not_meeting_notes():
+    assert route(BOOKING_WITH_AGENDA)["route"] == "assistant"
+
+
+def test_the_same_request_pasted_with_a_file_attached_still_reads_as_notes():
+    assert route("Agenda attached", has_file=True)["route"] == "meeting_notes"
+
+
+def test_real_minutes_that_mention_an_order_word_inside_stay_notes():
+    minutes = "Minutes of meeting\nAttendees: Asha, Ravi\nAgenda: launch\nAction items: Ravi to assign the vendors"
+    assert route(minutes)["route"] == "meeting_notes"

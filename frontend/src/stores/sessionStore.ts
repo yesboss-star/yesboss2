@@ -29,6 +29,10 @@ export interface BookingParams {
   recurrence?: Record<string, any>;
   remind_before_minutes?: number;
   series_id?: string;
+  /** further meetings asked for in the same request (same day, same people): [{preferred_time, duration_minutes}] */
+  extra_slots?: { preferred_time: string; duration_minutes?: number }[];
+  /** who is coming, for the card */
+  attendee_details?: { name: string; email: string; display: string; found: boolean }[];
   available_slots?: BookingSlot[];
   booking_result?: Record<string, any>;
 }

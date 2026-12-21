@@ -656,3 +656,111 @@ def test_a_fully_booked_day_offers_the_next_days_instead_of_no_slots(cal, monkey
     days = [sl["date"] for sl in result["available_slots"]]
     assert days and DAY not in days and days == sorted(days)
     assert all(sl["start"] == "17:00" for sl in result["available_slots"]), "the same time on other days comes first"
+
+
+# ---------------------------------------------------------------- who is invited
+def _team(cal):
+    cal.db.org_chart_members.insert_many([
+        {"organization_id": cal.org, "email": "krisha@test.local", "full_name": "Krisha Suchak"},
+        {"organization_id": cal.org, "email": "mansi@test.local", "full_name": "Mansi Rao"},
+        {"organization_id": cal.org, "email": "prince.p@test.local", "full_name": "Prince Pandey"},
+        {"organization_id": cal.org, "email": "prince.r@test.local", "full_name": "Prince Redmi"},
+    ])
+
+
+def test_a_first_name_finds_the_one_person_who_has_it(cal):
+    _team(cal)
+    result = run(cal, preferred_time="10:00", attendee_names=["Mansi"])
+    assert result["needs_confirmation"] is True and result["attendees"] == ["mansi@test.local"]
+    assert result["attendee_details"][0]["display"] == "Mansi Rao"      # the card can show who is coming
+
+
+def test_me_means_the_person_asking(cal):
+    result = run(cal, preferred_time="10:00", attendee_names=["me", cal.owner_email])
+    assert result["attendees"] == [cal.owner_email], "me and my own address are one invitee, not two"
+
+
+def test_a_misspelt_name_is_asked_about_not_quietly_left_out(cal):
+    _team(cal)
+    result = run(cal, preferred_time="10:00", attendee_names=["Krishan", "Mansi"])
+    assert result["booked"] is False and result["needs_who"] is True
+    assert "Krishan" in result["message"] and "Did you mean **Krisha Suchak**" in result["message"]
+    assert result["available_slots"] == [] and "needs_confirmation" not in result
+    assert cal.calls == [] and cal.db.meetings.count_documents({}) == 0
+
+
+def test_a_name_nobody_resembles_is_asked_about_without_a_guess(cal):
+    _team(cal)
+    result = run(cal, preferred_time="10:00", attendee_names=["Zed Quark"])
+    assert result["needs_who"] is True and "Did you mean" not in result["message"] and "Zed Quark" in result["message"]
+
+
+def test_two_people_with_the_same_first_name_are_asked_about(cal):
+    _team(cal)
+    result = run(cal, preferred_time="10:00", attendee_names=["Prince"])
+    assert result["needs_who"] is True
+    assert "Prince Pandey" in result["message"] and "Prince Redmi" in result["message"]
+
+
+# ---------------------------------------------------------------- several meetings in one request
+SEVERAL = {"preferred_time": "10:00", "extra_slots": [{"preferred_time": "14:00", "duration_minutes": 30}]}
+
+
+def test_several_meetings_are_proposed_together_and_nothing_is_booked(cal):
+    result = run(cal, **SEVERAL)
+    assert result["needs_confirmation"] is True and result["meetings"] == 2
+    assert [s["start"] for s in result["slots"]] == ["10:00", "14:00"]
+    assert result["available_slots"] == result["slots"] and "2 meetings" in result["message"]
+    assert "Nothing is booked" in result["message"]
+    assert cal.calls == [] and cal.db.meetings.count_documents({}) == 0
+
+
+def test_if_one_of_several_meetings_cannot_happen_nothing_is_offered(cal):
+    cal.busy.append((14, 0))
+    result = run(cal, **SEVERAL)
+    assert result["booked"] is False and not result.get("needs_confirmation")
+    assert "14:00" in result["message"] and "nothing is booked" in result["message"].lower()
+    assert result["available_slots"] == [] and cal.calls == []
+
+
+def test_confirming_books_every_one_of_the_meetings(cal):
+    result = run(cal, confirmed=True, picked=True, **SEVERAL)
+    assert result["booked"] is True and result["meetings"] == 2
+    assert [c["slot"]["start"] for c in cal.calls] == ["10:00", "14:00"]
+    assert cal.db.meetings.count_documents({}) == 2
+
+
+def test_the_confirm_endpoint_books_all_the_meetings_and_says_so(cal):
+    request = request_for(cal, extra_slots=[{"preferred_time": "14:00", "duration_minutes": 30}])
+    out = asyncio.run(a.confirm_booking(request, current_user=owner(cal)))
+    assert out["type"] == "answer" and "Booked 2 meetings" in out["answer"]
+    assert "10:00" in out["answer"] and "14:00" in out["answer"]
+    assert len(cal.calls) == 2
+
+
+def test_extra_times_ignore_repeats_and_junk():
+    bp = {"preferred_time": "10:00", "duration_minutes": 45, "extra_slots": [
+        {"preferred_time": "10:00"}, {"preferred_time": "noon"}, "x", {"preferred_time": "14:30"}, {"preferred_time": "14:30"},
+    ]}
+    assert a._extra_slots(bp) == [{"preferred_time": "14:30", "duration_minutes": 45}]
+
+
+def test_several_meetings_are_never_booked_straight_from_the_request(cal):
+    bp = {"preferred_time": "10:00", "title": "Sync project", "attendee_names": [cal.emp], **{"extra_slots": SEVERAL["extra_slots"]}}
+    assert a._may_book_directly(bp, cal.db, cal.org, []) is False
+
+
+# ---------------------------------------------------------------- the person asking, by their own name
+def test_the_askers_own_name_counts_as_me_even_when_they_are_not_on_the_team_list(cal):
+    """The assistant often writes "Krisha" instead of "me"; asking who Krisha is would be absurd."""
+    cal.db.users.update_one({"email": cal.owner_email}, {"$set": {"full_name": "Olive Owner"}})
+    result = run(cal, preferred_time="10:00", attendee_names=["Olive Owner", "Olive"])
+    assert result["needs_confirmation"] is True and result["attendees"] == [cal.owner_email]
+    assert result["attendee_details"][0]["display"] == "Olive Owner"
+
+
+def test_a_first_name_the_team_shares_is_not_taken_for_the_asker(cal):
+    cal.db.users.update_one({"email": cal.owner_email}, {"$set": {"full_name": "Prince Boss"}})
+    _team(cal)           # two other Princes are on the team
+    result = run(cal, preferred_time="10:00", attendee_names=["Prince"])
+    assert result["needs_who"] is True

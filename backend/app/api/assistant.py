@@ -1345,28 +1345,144 @@ _GENERIC_MEETING_TITLES = {
 }
 
 
-def _resolve_attendees(db, org_id: str, names: list) -> tuple[list[str], list[str]]:
-    """Names (or e-mails) to e-mail addresses. Returns (emails, names that matched nobody)."""
-    emails: list[str] = []
-    unmatched: list[str] = []
-    for name in names or []:
-        name = str(name or "").strip()
+_ME_WORDS = {"me", "myself", "i", "self"}
+
+
+def _name_suggestions(db, org_id: str, name: str, limit: int = 3) -> list[str]:
+    """Team members whose name is spelled close to `name` ("Krishan" -> "Krisha Suchak"), for a "did you mean"."""
+    import difflib
+
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return []
+    people: dict[str, str] = {}
+    for col in ("employees", "org_chart_members"):
+        try:
+            for doc in getattr(db, col).find({"organization_id": org_id}).limit(500):
+                full = (doc.get("full_name") or "").strip()
+                if full:
+                    people.setdefault(full.lower(), full)
+        except Exception:
+            continue
+    scored: dict[str, float] = {}
+    for low, full in people.items():
+        # a whole name, or just the first name ("krishan" is close to the first name "krisha")
+        best = max(difflib.SequenceMatcher(None, wanted, part).ratio() for part in (low, low.split()[0]))
+        if best >= 0.75:
+            scored[full] = best
+    return [n for n, _ in sorted(scored.items(), key=lambda kv: -kv[1])[:limit]]
+
+
+def _display_for_email(db, org_id: str, email: str) -> str:
+    """The team member's full name for an e-mail address (the address itself when they are not on the team)."""
+    pattern = {"$regex": f"^{re.escape(email)}$", "$options": "i"}
+    for col in ("org_chart_members", "employees", "users"):
+        try:
+            doc = getattr(db, col).find_one({"email": pattern} if col == "users" else {"organization_id": org_id, "email": pattern})
+        except Exception:
+            doc = None
+        if doc and (doc.get("full_name") or "").strip():
+            return doc["full_name"].strip()
+    return email
+
+
+def _resolve_attendee_details(db, org_id: str, names: list, me_email: str = "") -> list[dict[str, Any]]:
+    """One entry per name: {name, email, display, found, suggestions}.
+
+    A name is found when it is a whole name or e-mail on the team, a first name only one person has, "me" (the person
+    asking), or an e-mail address typed in. A name that matches nobody carries `suggestions`: team members spelled close
+    to it, so the chat can ask "did you mean ...?" instead of quietly leaving that person out."""
+    details: list[dict[str, Any]] = []
+    my_full: str | None = None      # the asker's own name, looked up only if some name is not found on the team
+
+    def _is_me(name: str) -> bool:
+        """The asker's own name ("Krisha" for Krisha Suchak): the assistant often writes it in place of "me". A first name
+        counts only when nobody on the team shares it, so "Prince" is never taken for the asker when another Prince exists."""
+        nonlocal my_full
+        if not me_email:
+            return False
+        if my_full is None:
+            try:
+                doc = db.users.find_one({"email": {"$regex": f"^{re.escape(me_email)}$", "$options": "i"}})
+            except Exception:
+                doc = None
+            my_full = ((doc or {}).get("full_name") or "").strip().lower()
+        if not my_full:
+            return False
+        low = name.lower()
+        first = my_full.split()[0]
+        if low == my_full:
+            return True
+        if low != first:
+            return False
+        shares = {"organization_id": org_id, "full_name": {"$regex": r"\b" + re.escape(first) + r"\b", "$options": "i"}}
+        return not any(getattr(db, col).find_one(shares) for col in ("employees", "org_chart_members"))
+
+    for raw in names or []:
+        name = str(raw or "").strip()
         if not name:
             continue
-        member = db.org_chart_members.find_one({
-            "organization_id": org_id,
-            "$or": [
-                {"email": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
-                {"full_name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
-            ]
-        })
-        if member:
-            emails.append(member.get("email", "").lower())
-        elif "@" in name:
-            emails.append(name.lower())
+        email = ""
+        if name.lower() in _ME_WORDS and me_email:
+            email = me_email.lower()
         else:
-            unmatched.append(name)
-    return emails, unmatched
+            member = db.org_chart_members.find_one({
+                "organization_id": org_id,
+                "$or": [
+                    {"email": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+                    {"full_name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+                ]
+            })
+            if member and member.get("email"):
+                email = member["email"].lower()
+            elif "@" in name:
+                email = name.lower()
+            else:
+                person = _find_employee(db, org_id, name)
+                if person and person.get("email"):
+                    email = person["email"].lower()
+                elif _is_me(name):
+                    email = me_email.lower()
+        if email:
+            details.append({"name": name, "email": email, "display": _display_for_email(db, org_id, email),
+                            "found": True, "suggestions": []})
+        else:
+            details.append({"name": name, "email": "", "display": name, "found": False,
+                            "suggestions": _name_suggestions(db, org_id, name)})
+    return details
+
+
+def _resolve_attendees(db, org_id: str, names: list, me_email: str = "") -> tuple[list[str], list[str]]:
+    """Names (or e-mails) to e-mail addresses. Returns (emails, names that matched nobody)."""
+    details = _resolve_attendee_details(db, org_id, names, me_email)
+    emails: list[str] = []
+    for d in details:
+        if d["found"] and d["email"] not in emails:
+            emails.append(d["email"])
+    return emails, [d["name"] for d in details if not d["found"]]
+
+
+def _who_is_that(details: list[dict[str, Any]], emails: list[str]) -> dict[str, Any]:
+    """The answer when someone named for a meeting is not on the team: ask, and book nothing."""
+    missing = [d for d in details if not d["found"]]
+    parts = []
+    for d in missing:
+        if d["suggestions"]:
+            parts.append(f"I couldn't find **{d['name']}** on your team. Did you mean "
+                         + " or ".join(f"**{s}**" for s in d["suggestions"]) + "?")
+        else:
+            parts.append(f"I couldn't find **{d['name']}** on your team.")
+    first = missing[0]["name"]
+    return {
+        "booked": False,
+        "needs_who": True,
+        "message": " ".join(parts) + f" Tell me who to add (a name or an email), or say \"without {first}\" and I'll "
+                   "book it for the others. Nothing is booked yet.",
+        "attendees": emails,
+        "attendee_details": details,
+        "unmatched": [d["name"] for d in missing],
+        "available_slots": [],
+    }
 
 
 def _title_names_a_project(title) -> bool:
@@ -1455,6 +1571,8 @@ def _may_book_directly(bp: dict, db, org_id: str, history) -> bool:
         return False
     if bp.get("recurrence") and bp["recurrence"].get("frequency"):
         return False
+    if _extra_slots(bp):        # several meetings at once are always shown for confirmation first
+        return False
     if not (_title_names_a_project(bp.get("title")) or _project_already_asked(history)):
         return False
     names = bp.get("attendee_names") or []
@@ -1474,6 +1592,12 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
     from datetime import timedelta
     from zoneinfo import ZoneInfo
 
+    # Several meetings in one request ("4 to 5 pm and 5:30 to 6:30 pm"): each time is checked on its own, and one
+    # confirmation books them all.
+    extras = _extra_slots(booking_params)
+    if extras and not (booking_params.get("recurrence") or {}).get("frequency"):
+        return await _handle_several_meetings(booking_params, extras, db, org_id, user_id)
+
     attendee_names = booking_params.get("attendee_names", [])
     date_str = booking_params.get("date", "") or ""
     date_start = booking_params.get("date_start", "") or ""
@@ -1488,15 +1612,23 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
     remind_minutes = int(booking_params.get("remind_before_minutes", 30))
     series_id = booking_params.get("series_id") or str(uuid.uuid4())
 
-    attendee_emails, unmatched = _resolve_attendees(db, org_id, attendee_names)
+    organizer_email = (user_id or "").lower()
+    attendee_details = _resolve_attendee_details(db, org_id, attendee_names, organizer_email)
+    attendee_emails = []
+    for d in attendee_details:
+        if d["found"] and d["email"] not in attendee_emails:
+            attendee_emails.append(d["email"])
+    unmatched = [d["name"] for d in attendee_details if not d["found"]]
 
+    # Someone named is not on the team (a misspelling, a person who left): ask, rather than book without them
+    if unmatched and not booking_params.get("confirmed"):
+        return _who_is_that(attendee_details, attendee_emails)
     if not attendee_emails:
         return {"error": "Could not find any attendees in your team. Make sure they are added to the org chart."}
 
     from ..core.providers import get_provider_token, resolve_token_for_email
     from ..core.zoho import ZohoOAuth
 
-    organizer_email = (user_id or "").lower()
     provider_token = await get_provider_token(db, user_id)
     if not provider_token and organizer_email:
         provider_token = await resolve_token_for_email(db, organizer_email, org_id)
@@ -1713,6 +1845,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             "needs_confirmation": True,
             "title": title,
             "attendees": attendee_emails,
+            "attendee_details": attendee_details,
             "slot": chosen,
             "count": repeats,
             "last_date": last_date,
@@ -1721,7 +1854,6 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             "message": (
                 f"I can book **\"{title}\"** on {chosen['date']} at {chosen['start']}{repeat_note} with "
                 f"{len(attendee_emails)} attendee(s). Nothing is booked or sent until you confirm."
-                + (f" I couldn't find {', '.join(unmatched)} on your team, so they are not included." if unmatched else "")
                 + _unchecked_note(db, org_id, unchecked, organizer_email)
             ),
             "unchecked": unchecked,
@@ -1814,6 +1946,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
         "start": first["start"],
         "end": first["end"],
         "attendees": attendee_emails,
+        "attendee_details": attendee_details,
         "slot": first["slot"],
         "count": len(booked_records),
         "not_booked": not_booked,
@@ -1823,6 +1956,110 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             if not_booked
             else (f"Booked {len(instances)} occurrence(s)." if len(instances) > 1 else "Booked.")
         ),
+    }
+
+
+MAX_MEETINGS_PER_REQUEST = 5
+
+
+def _clock(value: Any) -> str:
+    """"4pm"-style or "16:00" or "4:30" as "HH:MM" ("" when it is not a clock time)."""
+    match = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*$", str(value or ""))
+    if not match:
+        return ""
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else ""
+
+
+def _extra_slots(booking_params: dict) -> list[dict[str, Any]]:
+    """The further meetings asked for in the same request: [{preferred_time: "HH:MM", duration_minutes}].
+    Duplicates of the first time (or of each other) and anything that is not a clock time are left out."""
+    first = _clock(booking_params.get("preferred_time"))
+    seen = {first} if first else set()
+    out: list[dict[str, Any]] = []
+    for item in booking_params.get("extra_slots") or []:
+        if not isinstance(item, dict):
+            continue
+        at = _clock(item.get("preferred_time"))
+        if not at or at in seen:
+            continue
+        seen.add(at)
+        try:
+            minutes_long = int(item.get("duration_minutes") or booking_params.get("duration_minutes") or 60)
+        except (TypeError, ValueError):
+            minutes_long = int(booking_params.get("duration_minutes") or 60)
+        out.append({"preferred_time": at, "duration_minutes": max(5, min(minutes_long, 480))})
+    return out[: MAX_MEETINGS_PER_REQUEST - 1]
+
+
+async def _handle_several_meetings(booking_params: dict, extras: list[dict[str, Any]], db, org_id: str, user_id: str) -> dict[str, Any]:
+    """Several meetings in one request. Each time is checked (or booked) with the same rules as a single meeting.
+
+    Proposal: one answer listing every meeting, only when ALL of them can happen; if one cannot, the answer says which
+    and nothing is offered, so nobody is half-booked. Confirmed: each meeting is booked; any the calendar refuses are
+    named in the answer."""
+    base = {k: v for k, v in booking_params.items() if k != "extra_slots"}
+    specs: list[tuple[str, int]] = []
+    first_time = _clock(booking_params.get("preferred_time"))
+    if first_time:
+        specs.append((first_time, int(booking_params.get("duration_minutes") or 60)))
+    specs.extend((e["preferred_time"], e["duration_minutes"]) for e in extras)
+
+    results: list[tuple[str, dict[str, Any]]] = []
+    for at, minutes_long in specs:
+        result = await handle_meeting_booking({**base, "preferred_time": at, "duration_minutes": minutes_long}, db, org_id, user_id)
+        if result.get("error") or result.get("needs_who"):
+            return result      # the same answer for every meeting: no calendar, or someone is not on the team
+        results.append((at, result))
+
+    organizer = (user_id or "").lower()
+    first = results[0][1]
+    if not booking_params.get("confirmed"):
+        problems = [(at, r) for at, r in results if not r.get("needs_confirmation")]
+        if problems:
+            parts = []
+            for at, r in problems:
+                text = (r.get("message") or "").rstrip().rstrip(":")
+                times = ", ".join(s["start"] for s in (r.get("available_slots") or [])[:4])
+                parts.append(f"For the {at} meeting: {text}" + (f": {times}." if times else "."))
+            return {
+                "booked": False,
+                "message": f"I can't fit all {len(results)} meetings, so nothing is booked yet. " + " ".join(parts)
+                           + " Tell me the times you'd like instead.",
+                "attendees": first.get("attendees", []),
+                "attendee_details": first.get("attendee_details"),
+                "available_slots": [],
+            }
+        slots = [r["slot"] for _, r in results]
+        title = first.get("title") or booking_params.get("title") or "Meeting"
+        when = ", ".join(f"{s['start']}–{s['end']}" for s in slots)
+        return {
+            **first,
+            "slot": slots[0],
+            "slots": slots,
+            "meetings": len(slots),
+            "available_slots": slots,
+            "message": (
+                f"I can book **\"{title}\"** as {len(slots)} meetings on {slots[0]['date']}: {when}, with "
+                f"{len(first.get('attendees', []))} attendee(s). Nothing is booked or sent until you confirm."
+                + _unchecked_note(db, org_id, first.get("unchecked") or [], organizer)
+            ),
+        }
+
+    booked = [(at, r) for at, r in results if r.get("booked")]
+    if not booked:
+        return results[0][1]
+    failed = [(at, r) for at, r in results if not r.get("booked")]
+    slots = [r["slot"] for _, r in booked]
+    return {
+        **booked[0][1],
+        "slot": slots[0],
+        "slots": slots,
+        "meetings": len(slots),
+        "count": 1,
+        "not_booked": len(failed),
+        "failed_times": [at for at, _ in failed],
+        "message": f"Booked {len(slots)} of {len(results)} meetings." if failed else f"Booked {len(slots)} meetings.",
     }
 
 
@@ -3326,6 +3563,7 @@ When the user asks to book/schedule a meeting (e.g. "add meeting with @john next
    - `recurrence` — if recurring ("every Friday", "daily", "weekly"), {"frequency":"weekly"} (or "daily") PLUS how long it lasts, but only what the user actually said: {"frequency":"weekly","count":8} for "for 8 weeks" / "8 times", or {"frequency":"weekly","until":"YYYY-MM-DD"} for "until the end of December" / "till 31 Jan" (resolve it from the Current date; the first meeting is the first matching day on or after the start date). NEVER invent a count or an end date. If they gave neither, send {"frequency":"weekly"} alone: the system then asks "How long should this meeting repeat?" itself, so never ask that yourself. When your recent message was that question, their reply ("for 3 months", "till March") IS the length: output a meeting_booking reusing the attendees, title, date, time and frequency from the earlier request, with the count or until it implies, and NEVER ask another question.
    - `remind_before_minutes` — 30 by default; set to their request if they say e.g. "remind me 10 min before".
    - `description` — optional meeting agenda or context
+   - `extra_slots` — ONLY when the user asks for SEVERAL meetings in one message on the same day with the same people and topic ("two times today: 4 to 5 pm and 5:30 to 6:30 pm"). Put the FIRST meeting in `preferred_time` (+ `duration_minutes`) and every OTHER one here as [{"preferred_time":"17:30","duration_minutes":60}]. A time range gives the length: "4 to 5 pm" is 16:00 for 60, "5:30 to 6:30" is 17:30 for 60, "2 to 2:30" is 14:00 for 30. If the lengths differ, give each in its own entry. Leave `extra_slots` out for a single meeting and for recurring ones ("every Friday").
 
 6. CRITICAL: Never ask for the date if they already said "today". Never ask what "today" means. Use the Current date provided above.
 
@@ -3335,11 +3573,15 @@ When the user asks to book/schedule a meeting (e.g. "add meeting with @john next
 
 9. **Project/goal:** put the project or goal the meeting is about in `title` (e.g. "test1 UAT Project"). Leave `title` empty if the user did not say — the system then asks "Which project or goal is this meeting for?" itself; never ask that yourself. If your recent message was that question, the user's reply IS the title (or "No project, just a meeting" → title "Meeting"): output a meeting_booking reusing the attendees, date and preferred_time from the earlier request in the chat, and NEVER ask another question.
 
+10. **Someone was not found:** if your recent message said it could not find a person for the meeting ("I couldn't find Krishan on your team"), the user's reply is the answer. A name or email means that person: output a meeting_booking reusing the other attendees, title, date and times from the earlier request, with that person in `attendee_names` in place of the one not found. "without X" means book it for the others only. NEVER ask another question in that case.
+
 ## MEETING BOOKING RESPONSE FORMAT
 
 {"type":"meeting_booking","booking_params":{"attendee_names":["John Smith","Sarah Jones"],"date":"2026-06-23","duration_minutes":60,"title":"Sprint Review","preferred_time":"15:00","description":"Weekly sprint sync"},"answer":"I'll check 3 PM on Tuesday for you."}
 
 Range + auto example: {"type":"meeting_booking","booking_params":{"attendee_names":["John Smith"],"date_start":"2026-06-22","date_end":"2026-06-26","duration_minutes":30,"title":"Check-in","auto":true},"answer":"I'll look for the first free slot next week and show it to you."}
+
+Several meetings example ("book Prince and me on the launch, twice today: 4 to 5 pm and 5:30 to 6:30 pm"): {"type":"meeting_booking","booking_params":{"attendee_names":["Prince","me"],"date":"2026-06-23","duration_minutes":60,"title":"Launch","preferred_time":"16:00","extra_slots":[{"preferred_time":"17:30","duration_minutes":60}]},"answer":"I'll check both times for you."}
 
 ## RESPONSE FORMATS
 
@@ -3496,6 +3738,10 @@ class BookingParams(BaseModel):
     recurrence: dict[str, Any] | None = None
     remind_before_minutes: int = 30
     series_id: str | None = None
+    # further meetings asked for in the same request, on the same day with the same people: [{preferred_time, duration_minutes}]
+    extra_slots: list[dict[str, Any]] | None = None
+    # who is coming, for the card: [{name, email, display, found}]
+    attendee_details: list[dict[str, Any]] | None = None
     available_slots: list[BookingSlot] | None = None
     booking_result: dict[str, Any] | None = None
 
@@ -3961,6 +4207,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
                     )
 
                 bp["attendee_emails"] = booking_result.get("attendees", [])
+                bp["attendee_details"] = booking_result.get("attendee_details")
                 bp["available_slots"] = booking_result.get("available_slots")
                 bp["booking_result"] = booking_result
 
@@ -4489,6 +4736,7 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
                             metadata["answer"] = f"I couldn't book the meeting: {booking_result['error']}"
                         else:
                             bp["attendee_emails"] = booking_result.get("attendees", [])
+                            bp["attendee_details"] = booking_result.get("attendee_details")
                             bp["available_slots"] = booking_result.get("available_slots")
                             bp["booking_result"] = booking_result
                             metadata["booking_params"] = BookingParams(**bp).model_dump()
@@ -4567,6 +4815,16 @@ async def confirm_booking(request: ConfirmBookingRequest, current_user=Depends(g
     result = await handle_meeting_booking(bp, db, request.organization_id, user_email)
     if result.get("error"):
         return {"type": "answer", "answer": f"I couldn't book the meeting: {result['error']}"}
+    if result.get("booked") and len(result.get("slots") or []) > 1:
+        slots = result["slots"]
+        when = ", ".join(f"{s.get('start', '')}–{s.get('end', '')}" for s in slots)
+        answer = (
+            f"✅ Booked {len(slots)} meetings **\"{result['title']}\"** on {slots[0].get('date', '')}: {when}, with "
+            f"{len(result.get('attendees', []))} attendee(s). Everyone will get a calendar invite for each."
+        )
+        if result.get("not_booked"):
+            answer += f" The calendar did not accept the {', '.join(result.get('failed_times') or [])} meeting, so that one is not booked."
+        return {"type": "answer", "answer": answer, "booking_result": result}
     if result.get("booked"):
         slot = result.get("slot", {})
         count = result.get("count", 1)

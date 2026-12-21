@@ -1356,7 +1356,11 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     if (composeMode === "book" && !attachedFile && typeof overrideText !== "string") {
       setComposeMode(null);
       const words = rawText.trim();
-      return sendMessage(/\b(book|schedule|set up|arrange)\b/i.test(words) ? words : `Book a meeting ${words}`);
+      // one plain booking request: it goes straight to the assistant. It is never read as meeting notes (an agenda and
+      // a few lines of times look like minutes to the sorter), and the several-requests check leaves it whole.
+      const oneBooking = looksLikeBookingRequest(words);
+      if (oneBooking) skipJournalSuggestionRef.current = true;
+      return sendMessage(/\b(book|schedule|set up|arrange)\b/i.test(words) ? words : `Book a meeting ${words}`, oneBooking ? { skipSplit: true } : undefined);
     }
     if (composeMode === "dashboard") setComposeMode(null); // the Dashboard tag was for opening the page; the message itself is an ordinary one
     const userMsg = rawText.trim();
@@ -1988,7 +1992,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     const s = activeSession || (await ensureSession());
     if (!s || !organization?.id) return;
     const when = `${slot.date ? `${slot.date} ` : ""}${slot.start}`;
-    const userMsg: SessionMessage = { role: "user", content: `Yes, book ${when}`, timestamp: Date.now() };
+    const meetings: number = params.booking_result?.slots?.length || 0;
+    const userMsg: SessionMessage = { role: "user", content: meetings > 1 ? `Yes, book all ${meetings} meetings` : `Yes, book ${when}`, timestamp: Date.now() };
     const updated = [...messages, userMsg];
     setMessages(updated);
     addMessage(s.id, userMsg);
@@ -3497,6 +3502,21 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   );
 }
 
+/** Who is invited, by name (a count alone tells nobody whether the right people are in). */
+function AttendeeNames({ params }: { params: BookingParams }) {
+  const names = (params.attendee_details || []).filter((d) => d.found).map((d) => d.display || d.name);
+  if (!names.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5" aria-label="Who is invited">
+      {names.map((name, i) => (
+        <span key={`${name}-${i}`} className="inline-flex items-center gap-1 rounded-full border-2 border-outline bg-primary/10 px-2.5 py-0.5 text-xs font-bold">
+          <AtSign className="h-3 w-3" /> {name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function BookingCard({
   params,
   onBook,
@@ -3515,26 +3535,64 @@ function BookingCard({
   const confirming = !!params.booking_result?.needs_confirmation;
   const people = params.attendee_emails?.length || 0;
 
+  // several meetings asked for in one message: one card lists them all and one button books them all
+  const allSlots: BookingSlot[] = params.booking_result?.slots || [];
+  const several: BookingSlot[] = allSlots.length > 1 ? allSlots : [];
+
   if (booked) {
     const r = params.booking_result;
     return (
       <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/20 p-4 space-y-2 min-w-[280px] max-w-[420px]">
         <div className="flex items-center gap-2 text-emerald-400 font-medium">
           <Check className="w-5 h-5" />
-          Meeting Booked
+          {several.length ? `${several.length} Meetings Booked` : "Meeting Booked"}
         </div>
         <p className="text-sm text-foreground font-medium">{r?.title || "Meeting"}</p>
-        <p className="text-xs text-text-muted">
-          {r?.slot?.date ? `${r.slot.date} · ` : ""}
-          {r?.slot?.start || ""} – {r?.slot?.end || ""}
-          {r?.count && r.count > 1 ? ` (${r.count} occurrences)` : ""}
-        </p>
+        {several.length ? (
+          <ul className="text-xs text-text-muted space-y-0.5">
+            {several.map((s, i) => (
+              <li key={i}>{s.date ? `${s.date} · ` : ""}{s.start} – {s.end}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-text-muted">
+            {r?.slot?.date ? `${r.slot.date} · ` : ""}
+            {r?.slot?.start || ""} – {r?.slot?.end || ""}
+            {r?.count && r.count > 1 ? ` (${r.count} occurrences)` : ""}
+          </p>
+        )}
+        <AttendeeNames params={params} />
         <p className="text-xs text-text-muted">{r?.attendees?.length || 0} attendee(s)</p>
       </div>
     );
   }
 
   if (!slots.length) return null;
+
+  if (confirming && several.length) {
+    return (
+      <div className="rounded-2xl bg-surface border border-border p-4 space-y-3 min-w-[280px] max-w-[420px]">
+        <p className="text-[10px] font-medium text-text-muted uppercase tracking-wider">Confirm {several.length} meetings</p>
+        <p className="text-sm font-bold">
+          {params.title || "Meeting"} <span className="font-normal text-text-muted">· {people} attendee{people === 1 ? "" : "s"}</span>
+        </p>
+        <AttendeeNames params={params} />
+        <ul className="space-y-1 text-sm text-foreground">
+          {several.map((s, i) => (
+            <li key={i}>{s.date ? `${s.date} · ` : ""}{s.start} – {s.end}</li>
+          ))}
+        </ul>
+        <button
+          onClick={() => onBook(several[0])}
+          disabled={disabled}
+          className="w-full px-3 py-2 rounded-lg border border-outline bg-highlight text-on-highlight text-sm font-bold transition-all cursor-pointer disabled:opacity-50"
+        >
+          Confirm all {several.length} and send invites
+        </button>
+        <p className="text-[10px] text-text-muted">{done ? "These meetings are booked and the invites are sent. To book more, just ask." : "Nothing is booked or sent until you confirm. To change a time, just say so."}</p>
+      </div>
+    );
+  }
 
   // the person named a time and it is free: one thing to confirm, not a list of times to pick from
   if (confirming && slots.length === 1) {
@@ -3547,6 +3605,7 @@ function BookingCard({
         <p className="text-sm font-bold">
           {params.title || "Meeting"} <span className="font-normal text-text-muted">· {people} attendee{people === 1 ? "" : "s"}</span>
         </p>
+        <AttendeeNames params={params} />
         <p className="text-sm text-foreground">
           {only.date ? `${only.date} · ` : ""}
           {only.start} – {only.end}

@@ -32,6 +32,11 @@ _COMMAND = re.compile(
     r"\b(assign|allocate|delegate|give (it|this) to|ask \w+ to|have \w+ (do|send|prepare)|schedule|book|reschedule|"
     r"cancel (the |my )?meeting|set up (a )?(meeting|call)|add (a )?(meeting|task|goal)|create (a )?(task|goal)|"
     r"remind|kpi|track this|send (it|this) to)\b", re.I)
+# A message that OPENS with an order ("Book a meeting with ...", "Assign Prince to ...") is a request, whatever words
+# follow it. Minutes never start like that, so one stray word ("agenda") on a few lines must not turn it into notes.
+_OPENS_WITH_COMMAND = re.compile(
+    r"^\s*(?:please\s+|pls\s+|can you\s+|could you\s+|would you\s+)?"
+    r"(?:book|schedule|reschedule|set up|arrange|assign|allocate|delegate|remind|cancel|create|add)\b", re.I)
 _MENTION = re.compile(r"(?<!\w)@\w+")
 _QUESTION_START = re.compile(
     r"^\s*(what|why|how|when|who|where|which|can|could|should|would|is|are|do|does|did|will|show|tell|give me|list|"
@@ -71,6 +76,8 @@ def rules_route(text: str, last_route: str | None = None, has_file: bool = False
     lines = [ln for ln in text.splitlines() if ln.strip()]
     moms = _mom_score(text)
 
+    if not has_file and moms < 2 and _OPENS_WITH_COMMAND.match(text):
+        return {"route": "assistant", "confidence": 0.9, "reason": "Opens with an order to do something."}
     if moms >= 2 or (moms >= 1 and len(lines) >= 4) or (has_file and moms >= 1):
         return {"route": "meeting_notes", "confidence": 0.85 if moms >= 2 else 0.7,
                 "reason": "Reads like minutes: attendees, agenda, decisions or action items."}
