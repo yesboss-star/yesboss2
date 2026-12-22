@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Check, Circle, ListChecks } from "lucide-react";
-import { Button, Card } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { dismissOnboarding } from "@/lib/employeeDashboard";
 import type { WidgetProps } from "./registry";
@@ -25,27 +24,32 @@ export default function OnboardingWidget({ home, reload }: WidgetProps) {
   };
 
   return (
-    <Card className="!rounded-2xl !p-4" aria-label="Getting started">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-extrabold uppercase tracking-wide" style={{ color: "var(--c-green)" }}>
+    <section className="aura-card space-y-3" aria-label="Getting started">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="aura-title flex items-center gap-2">
           <ListChecks className="h-4 w-4" /> Getting started
-          <span className="rounded-full border-2 border-outline bg-surface px-2 text-xs text-foreground">{list.done} of {list.items.length}</span>
         </h2>
-        <Button variant="ghost" size="sm" onClick={hide} disabled={hiding}>Hide</Button>
+        <button type="button" className="aura-btn aura-btn-quiet" onClick={hide} disabled={hiding}>Hide</button>
       </div>
-      <ul className="space-y-1.5">
+      <div className="flex items-center gap-3">
+        <div className="aura-track flex-1" role="progressbar" aria-valuenow={list.done} aria-valuemin={0} aria-valuemax={list.items.length} aria-label="Getting started progress">
+          <div className="aura-fill" style={{ width: `${list.items.length ? (100 * list.done) / list.items.length : 0}%`, background: "var(--c-yellow)" }} />
+        </div>
+        <span className="text-xs font-extrabold text-text-muted">{list.done} of {list.items.length}</span>
+      </div>
+      <ul className="space-y-2">
         {list.items.map((item) => {
           const label = (
-            <span className={cn("text-sm font-medium", item.done ? "text-text-muted line-through" : "text-foreground")}>{item.label}</span>
+            <span className={cn("text-sm font-bold", item.done ? "text-text-muted line-through" : "text-foreground")}>{item.label}</span>
           );
           return (
-            <li key={item.id} className="flex items-center gap-2">
-              {item.done ? <Check className="h-4 w-4 text-green-500" aria-label="Done" /> : <Circle className="h-4 w-4 text-text-muted" aria-label="Not done yet" />}
+            <li key={item.id} className="flex items-center gap-2.5">
+              {item.done ? <Check className="h-4 w-4 shrink-0 text-green-500" aria-label="Done" /> : <Circle className="h-4 w-4 shrink-0 text-text-muted" aria-label="Not done yet" />}
               {item.link && !item.done ? <Link href={item.link} className="cursor-pointer underline-offset-4 hover:underline">{label}</Link> : label}
             </li>
           );
         })}
       </ul>
-    </Card>
+    </section>
   );
 }

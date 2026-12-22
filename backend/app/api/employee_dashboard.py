@@ -165,8 +165,10 @@ def _meetings_today(db, org_id: str, email: str, today: date) -> list[dict[str, 
             end = datetime.strptime(str(m.get("end_dt")), "%Y%m%dT%H%M%S%z").strftime("%H:%M")
         except ValueError:
             pass
+        who = [str(a).strip().lower() for a in (m.get("attendees") or []) if a and "@" in str(a)]
         out.append({"id": str(m["_id"]), "title": m.get("title") or "Meeting", "start": start, "end": end,
-                    "people": len([a for a in (m.get("attendees") or []) if a])})
+                    "people": len([a for a in (m.get("attendees") or []) if a]),
+                    "attendees": who, "organizer": str(m.get("created_by") or "").strip().lower()})
     return out
 
 

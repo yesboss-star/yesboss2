@@ -25,8 +25,11 @@ export const WIDGETS = {
 
 export type WidgetId = keyof typeof WIDGETS;
 
-/** What each tab shows, top to bottom. The main tab's task sections are drawn by the page itself, below these. */
-export const LAYOUTS: Record<"main" | "pack", WidgetId[]> = {
-  main: ["suggestion", "onboarding", "brief"],
+/**
+ * Where each widget sits. On the main tab the page itself draws the next-up card, the counters and the task lists,
+ * and these widgets fill the slots around them: "top" above everything, "hero" beside the next-up card, "side" in the right column.
+ */
+export const LAYOUTS: { main: Record<"top" | "hero" | "side", WidgetId[]>; pack: WidgetId[] } = {
+  main: { top: ["suggestion"], hero: ["brief"], side: ["onboarding"] },
   pack: ["kpis", "weekly"],
 };

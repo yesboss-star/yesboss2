@@ -73,9 +73,10 @@ def _org_object_id(org_id: Any):
 
 
 def employee_dashboard_enabled(db, org_id: Any) -> bool:
-    """Is the employee dashboard switched on for this company? Off unless the company record says
-    ``features.employee_dashboard: true`` (set with ``PUT /employee-dashboard/enabled``), or the server is started
-    with ``EMPLOYEE_DASHBOARD_ALL=true``. This lets it be tried with one company before everyone gets it."""
+    """Is the employee dashboard switched on for this company? On by default. It is off only when the owner has switched
+    it off (``features.employee_dashboard: false``, set with ``PUT /employee-dashboard/enabled``). A company that has
+    never made that choice has no saved value and gets the dashboard. ``EMPLOYEE_DASHBOARD_ALL=true`` still forces it on
+    for every company."""
     import os
 
     if os.getenv("EMPLOYEE_DASHBOARD_ALL", "").strip().lower() in ("1", "true", "yes"):
@@ -83,10 +84,13 @@ def employee_dashboard_enabled(db, org_id: Any) -> bool:
     if not org_id:
         return False
     try:
-        org = db.organizations.find_one({"_id": _org_object_id(org_id)}, {"features": 1}) or {}
+        org = db.organizations.find_one({"_id": _org_object_id(org_id)}, {"features": 1})
     except Exception:
         return False
-    return bool((org.get("features") or {}).get("employee_dashboard"))
+    if not org:
+        return False                                          # no such company: nothing to show
+    saved = (org.get("features") or {}).get("employee_dashboard")
+    return True if saved is None else bool(saved)             # never chosen -> on; the owner's explicit choice wins
 
 
 def employee_landing_is_my_day(db, org_id: Any) -> bool:

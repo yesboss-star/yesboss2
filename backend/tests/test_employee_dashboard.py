@@ -146,6 +146,15 @@ def test_only_my_meetings_today(on):
     assert out[0]["start"] == "10:00" and out[0]["end"] == "11:00"
 
 
+def test_a_meeting_lists_who_is_in_it_and_who_booked_it(on):
+    env, today = on, today_local()
+    _meeting(env, today, [env.emp, "Guest@Outside.example", ""], title="With names")
+    m = _home(env)["meetings_today"][0]
+    assert m["attendees"] == [env.emp.lower(), "guest@outside.example"]
+    assert m["organizer"] == env.owner_email.lower()
+    assert m["people"] == 2
+
+
 def test_goals_show_progress_and_only_mine(on):
     env = on
     env.db.goals.insert_many([
@@ -175,12 +184,14 @@ def test_a_brand_new_person_gets_an_empty_but_working_page(on):
 
 
 # ---------------------------------------------------------------- the switch
-def test_off_by_default_for_employees_but_the_owner_can_preview(offline_db):
+def test_on_by_default_until_the_owner_switches_it_off(offline_db):
     env = offline_db
-    with pytest.raises(HTTPException) as err:
+    assert _home(env)["counts"]["open"] == 0                       # a company that never chose gets the dashboard
+    asyncio.run(ed.set_enabled(ed.EnabledBody(organization_id=env.org, enabled=False), current_user=_owner(env)))
+    with pytest.raises(HTTPException) as err:                      # the owner's explicit "off" wins
         _home(env)
     assert err.value.status_code == 403
-    assert _home(env, _owner(env))["counts"]["open"] == 0
+    assert _home(env, _owner(env))["counts"]["open"] == 0          # and the owner can still preview it
 
 
 def test_the_owner_switches_it_on_and_off(offline_db):
@@ -351,9 +362,10 @@ def _enabled(env, **body):
 
 def test_landing_needs_the_dashboard_and_is_off_until_the_owner_turns_it_on(offline_db):
     env = offline_db
-    assert asyncio.run(ed.get_settings(env.org, current_user=_owner(env))) == {"organization_id": env.org, "enabled": False, "landing": False}
+    assert asyncio.run(ed.get_settings(env.org, current_user=_owner(env))) == {"organization_id": env.org, "enabled": True, "landing": False}
+    _enabled(env, enabled=False)                                   # the owner switches the dashboard off
     with pytest.raises(HTTPException) as e:
-        _enabled(env, landing=True)                                # dashboard is still off
+        _enabled(env, landing=True)                                # dashboard is off
     assert e.value.status_code == 422
     assert _enabled(env, enabled=True)["landing"] is False         # turning the dashboard on does not change the front door
     assert _enabled(env, landing=True) == {"organization_id": env.org, "enabled": True, "landing": True}

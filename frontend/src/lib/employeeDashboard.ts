@@ -22,6 +22,9 @@ export interface HomeMeeting {
   start: string;
   end: string;
   people: number;
+  /** the invited people's emails and who booked it (so the page can show names) */
+  attendees?: string[];
+  organizer?: string;
 }
 
 export interface HomeGoal {

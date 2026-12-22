@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
-import { Button, Card } from "@/components/ui";
 import { ApiProblem, askForSuggestion } from "@/lib/employeeDashboard";
 import type { WidgetProps } from "./registry";
 
@@ -38,22 +37,22 @@ export default function SuggestionWidget({ home, reload }: WidgetProps) {
 
   if (waiting) {
     return (
-      <Card className="!rounded-2xl !p-4" aria-label="Dashboard suggestion">
+      <section className="aura-card" aria-label="Dashboard suggestion">
         <p className="flex items-start gap-2 text-sm font-medium text-foreground">
           <Sparkles className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--c-purple)" }} />
           <span>
             Based on your documents, the <span className="font-extrabold">{waiting.pack_label}</span> dashboard may fit you better. It changes only if your manager approves it.
           </span>
         </p>
-      </Card>
+      </section>
     );
   }
 
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <Button variant="ghost" size="sm" onClick={ask} disabled={busy}>
+      <button type="button" className="aura-btn aura-btn-quiet" onClick={ask} disabled={busy}>
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Suggest my dashboard from my documents
-      </Button>
+      </button>
       {message && <p role="status" className="text-xs font-bold text-text-muted">{message}</p>}
     </div>
   );

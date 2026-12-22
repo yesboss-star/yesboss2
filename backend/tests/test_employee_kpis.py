@@ -142,6 +142,7 @@ def test_there_is_a_daily_cap(sales):
 
 def test_the_dashboard_must_be_on(offline_db):
     offline_db.db.org_chart_members.update_one({"email": offline_db.emp}, {"$set": {"department": "Sales"}})
+    offline_db.db.organizations.update_one({"_id": ObjectId(offline_db.org)}, {"$set": {"features": {"employee_dashboard": False}}})   # the owner switched it off
     assert _err(ek.my_packs(current_user=_emp(offline_db))).status_code == 403
     assert _err(ek.add_entry(ek.EntryIn(kpi="calls_made", value=1), current_user=_emp(offline_db))).status_code == 403
 

@@ -45,7 +45,9 @@ def test_an_owner_who_is_in_no_list_can_look_themselves_up(world):
     """The owner is not an employee or an org-chart member: that is an empty profile, not a 403."""
     world.login("owner-uid-1", "owner@test.local")
     r = world.lookup("owner@test.local")
-    assert r.status_code == 200 and r.json() == {"employee": None}
+    body = r.json()
+    assert r.status_code == 200 and body["employee"] is None
+    assert body["profile"]["full_name"] and body["profile"]["title"] == ""   # a shown name, no job title yet
 
 
 def test_looking_yourself_up_is_case_insensitive_and_returns_your_record(world):

@@ -572,3 +572,140 @@ html[data-skin="paper"] [class*="hover:-translate"]:hover { transform: none; }
 /* a row that scrolls sideways without showing a scrollbar (the page-wide thin scrollbar rule is not layered, so it needs !important to lose) */
 .no-scrollbar { scrollbar-width: none !important; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* ================================================================ Aura
+   The soft look of the employee My Day page: floating cards with a gentle glow behind them.
+   It only reads the colour tokens above, so it follows Pop, Aurora and Paper, in light and dark.
+   Plain classes (not Tailwind shadow/rounded utilities) so the looks above do not reshape it. */
+.aura-page { position: relative; isolation: isolate; }
+.aura-glow {
+  position: absolute; z-index: -1; pointer-events: none;
+  inset: -48px -32px auto -32px; height: 480px;
+  background:
+    radial-gradient(440px 280px at 6% 0%, color-mix(in srgb, var(--c-yellow) 75%, transparent), transparent 70%),
+    radial-gradient(420px 280px at 96% 0%, color-mix(in srgb, var(--c-pink) 70%, transparent), transparent 70%),
+    radial-gradient(400px 260px at 52% 10%, color-mix(in srgb, var(--c-blue) 55%, transparent), transparent 70%);
+  opacity: 0.85;
+  /* fade out on every side, so the glow never shows a straight edge */
+  -webkit-mask-image: linear-gradient(#000 55%, transparent), linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  mask-image: linear-gradient(#000 55%, transparent), linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+[data-theme="dark"] .aura-glow { opacity: 0.4; }
+html[data-skin="paper"] .aura-glow { opacity: 0.45; }
+html[data-skin="paper"][data-theme="dark"] .aura-glow { opacity: 0.18; }
+
+.aura-card {
+  background: var(--surface);
+  color: var(--foreground);
+  border-radius: 28px;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid color-mix(in srgb, var(--border) 30%, transparent);
+  box-shadow: 0 1px 2px rgba(20, 16, 40, 0.06), 0 18px 40px -16px rgba(20, 16, 40, 0.22);
+}
+[data-theme="dark"] .aura-card { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -16px rgba(0, 0, 0, 0.6); }
+html[data-skin="aurora"] .aura-card { background: color-mix(in srgb, var(--surface) 80%, transparent); backdrop-filter: blur(14px) saturate(1.3); }
+html[data-skin="paper"] .aura-card { border-radius: 20px; }
+.aura-card-tint { border-color: transparent; }
+
+.aura-title { font-size: 1.125rem; font-weight: 800; color: var(--foreground); }
+.aura-eyebrow { font-size: 0.75rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+html[data-skin="paper"] .aura-title { font-family: "Newsreader", Georgia, serif; font-weight: 600; }
+
+.aura-pill { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; font-weight: 700; color: var(--text-muted); }
+.aura-chip {
+  display: inline-flex; align-items: center; flex: none; border-radius: 999px; padding: 0.25rem 0.7rem;
+  font-size: 0.75rem; font-weight: 800; color: #111; background: var(--c-yellow);
+}
+.aura-chip-quiet { background: var(--surface-light); color: var(--text-muted); }
+
+.aura-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; cursor: pointer;
+  border-radius: 999px; padding: 0.6rem 1.15rem; font-size: 0.875rem; font-weight: 800; white-space: nowrap;
+  background: var(--surface); color: var(--foreground); border: 0;
+  box-shadow: 0 1px 2px rgba(20, 16, 40, 0.08), 0 10px 24px -8px rgba(20, 16, 40, 0.22);
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+[data-theme="dark"] .aura-btn { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 24px -8px rgba(0, 0, 0, 0.6); }
+[data-theme="dark"] .aura-btn-quiet, [data-theme="dark"] .aura-btn-outline, [data-theme="dark"] .aura-btn-primary, [data-theme="dark"] .aura-dialog-close { box-shadow: none; }
+.aura-btn:hover { transform: translateY(-1px); }
+.aura-btn:disabled { opacity: 0.5; pointer-events: none; }
+.aura-btn:focus-visible, .aura-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.aura-btn-primary { background: var(--highlight); color: var(--on-highlight); box-shadow: none; }
+.aura-btn-outline { background: transparent; box-shadow: none; border: 1.5px solid var(--border-light); padding: 0.3rem 0.8rem; font-size: 0.78rem; }
+.aura-btn-quiet { background: transparent; box-shadow: none; color: var(--text-muted); padding: 0.3rem 0.6rem; font-size: 0.8rem; }
+.aura-btn-round { width: 2.75rem; height: 2.75rem; padding: 0; }
+.aura-btn-small { padding: 0.45rem 0.95rem; }
+
+.aura-tabs {
+  display: inline-flex; gap: 4px; padding: 5px; border-radius: 999px; max-width: 100%; overflow-x: auto;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  box-shadow: 0 1px 2px rgba(20, 16, 40, 0.06), 0 10px 24px -10px rgba(20, 16, 40, 0.2);
+}
+.aura-tab {
+  border: 0; border-radius: 999px; padding: 0.6rem 1.5rem; font-size: 0.875rem; font-weight: 800; cursor: pointer;
+  background: transparent; color: var(--text-muted); white-space: nowrap;
+}
+.aura-tab[data-state="active"] { background: var(--highlight); color: var(--on-highlight); }
+
+.aura-input {
+  width: 100%; min-width: 0; height: 2.6rem; border-radius: 14px; padding: 0 0.9rem; font-size: 0.875rem; font-weight: 700;
+  background: var(--surface-light); color: var(--foreground); border: 1.5px solid var(--border);
+}
+.aura-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.aura-track { height: 10px; border-radius: 99px; background: var(--surface-light); overflow: hidden; }
+.aura-fill { height: 100%; border-radius: 99px; }
+
+.aura-row { display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 0; border-top: 1px solid color-mix(in srgb, var(--border) 35%, transparent); }
+.aura-row:first-of-type { border-top: 0; }
+.aura-mark {
+  display: grid; place-items: center; flex: none; width: 1.65rem; height: 1.65rem; border-radius: 9px;
+  border: 2px solid var(--border-light); color: #fff;
+}
+.aura-mark-done { background: var(--c-green); border-color: var(--c-green); color: #111; }
+.aura-time { display: grid; place-items: center; flex: none; min-width: 3.9rem; border-radius: 12px; padding: 0.5rem 0; font-size: 0.875rem; font-weight: 800; color: #111; background: var(--c-blue); }
+.aura-stat-icon { display: grid; place-items: center; flex: none; width: 2.75rem; height: 2.75rem; border-radius: 14px; font-size: 1.25rem; font-weight: 800; color: #111; }
+
+@media (prefers-reduced-motion: reduce) { .aura-btn { transition: none; } .aura-btn:hover { transform: none; } }
+.aura-card-sm { padding: 1rem 1.1rem; border-radius: 22px; }
+html[data-skin="paper"] .aura-card-sm { border-radius: 16px; }
+@media (max-width: 767px) { .aura-glow { inset: -48px 0 auto 0; } }
+
+/* the meeting pop-up on My Day */
+@keyframes aura-fade { from { opacity: 0; } }
+@keyframes aura-pop { from { opacity: 0; transform: translate(-50%, -46%) scale(0.94); } }
+@keyframes aura-rise { from { opacity: 0; transform: translateY(10px) scale(0.97); } }
+@keyframes aura-live { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-green) 70%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
+.aura-overlay { position: fixed; inset: 0; z-index: 60; background: rgba(15, 12, 30, 0.45); backdrop-filter: blur(4px); animation: aura-fade 0.2s ease; }
+.aura-dialog {
+  position: fixed; z-index: 61; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(30rem, calc(100vw - 2rem)); display: flex; flex-direction: column;
+  background: var(--surface); color: var(--foreground); border-radius: 28px; padding: 1.5rem;
+  border: 1px solid color-mix(in srgb, var(--border) 30%, transparent);
+  box-shadow: 0 1px 2px rgba(20, 16, 40, 0.08), 0 32px 80px -20px rgba(20, 16, 40, 0.5);
+  animation: aura-pop 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+html[data-skin="paper"] .aura-dialog { border-radius: 20px; }
+.aura-dialog-close { position: absolute; right: 1rem; top: 1rem; width: 2.25rem; height: 2.25rem; box-shadow: none; background: var(--surface-light); }
+.aura-person { display: flex; align-items: center; gap: 0.75rem; padding: 0.55rem 0.6rem; border-radius: 16px; animation: aura-rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.aura-person:hover { background: var(--surface-light); }
+.aura-avatar { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; border-radius: 50%; font-size: 0.8rem; font-weight: 800; color: #111; background: var(--c-pink); }
+.aura-person:nth-child(4n+2) .aura-avatar { background: var(--c-blue); }
+.aura-person:nth-child(4n+3) .aura-avatar { background: var(--c-green); }
+.aura-person:nth-child(4n+4) .aura-avatar { background: var(--c-orange); }
+.aura-chip[data-over] { background: var(--surface-light); color: var(--text-muted); }
+.aura-live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c-green); animation: aura-live 2s ease-in-out infinite; }
+.aura-meeting { display: flex; width: 100%; align-items: center; gap: 0.75rem; padding: 0.55rem 0.6rem; margin: 0 -0.6rem; border-radius: 18px; text-align: left; cursor: pointer; background: transparent; border: 0; color: inherit; transition: background 0.15s ease, transform 0.15s ease; }
+.aura-meeting:hover { background: var(--surface-light); transform: translateX(2px); }
+.aura-meeting:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.aura-meeting[data-over] { opacity: 0.6; }
+.aura-meeting[data-live] { background: color-mix(in srgb, var(--c-green) 22%, transparent); }
+.aura-count { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; border-radius: 999px; padding: 0.2rem 0.6rem; font-size: 0.75rem; font-weight: 800; background: var(--surface-light); color: var(--foreground); }
+.aura-stat { cursor: pointer; text-align: left; transition: transform 0.15s ease; }
+.aura-stat:hover:not(:disabled) { transform: translateY(-2px); }
+.aura-stat:disabled { cursor: default; opacity: 0.85; }
+.aura-stat:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.aura-flash { animation: aura-flash 1.2s ease; }
+@keyframes aura-flash { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-yellow) 80%, transparent); } 40% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--c-yellow) 45%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .aura-overlay, .aura-dialog, .aura-person, .aura-live-dot, .aura-flash { animation: none; } .aura-meeting, .aura-stat { transition: none; } }
