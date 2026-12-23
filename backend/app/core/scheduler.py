@@ -882,6 +882,26 @@ def assignee_of_user(db, user_id: str) -> str:
     return (user.get("email") or "").strip().lower() or user_id
 
 
+async def announce_zoho_imports(user_id: str, org_id: str, imported: list[dict]) -> None:
+    """One notification per person per sync. A first sync brings in every open to-do, and one e-mail each floods
+    the inbox with the person's own tasks."""
+    if not imported:
+        return
+    from ..core.notification_service import create_and_deliver
+
+    if len(imported) == 1:
+        title = "New Task from Zoho Sync"
+        message = f"Task '{imported[0]['title']}' synced from your Zoho Mail"
+        link = f"/tasks/{imported[0]['_id']}"
+    else:
+        title = f"{len(imported)} Tasks from Zoho Sync"
+        names = ", ".join(f"'{t['title']}'" for t in imported[:5])
+        more = f" and {len(imported) - 5} more" if len(imported) > 5 else ""
+        message = f"{len(imported)} tasks synced from your Zoho Mail: {names}{more}"
+        link = "/dashboard/task"
+    await create_and_deliver(user_id=user_id, org_id=org_id, type="task_assigned", title=title, message=message, link=link)
+
+
 async def sync_zoho_tasks():
     try:
         from datetime import datetime
@@ -924,6 +944,7 @@ async def sync_zoho_tasks():
 
             zoho_tasks = await zmt.list_personal_tasks(token, since=last_sync)
             assignee = assignee_of_user(db, user_id)
+            imported: list[dict] = []
             for zt in zoho_tasks:
                 zoho_id = zt.get("id")
                 existing = db.tasks.find_one({"zoho_personal_task_id": zoho_id})
@@ -974,13 +995,9 @@ async def sync_zoho_tasks():
                     }
                     result = db.tasks.insert_one(new_task)
                     new_task["_id"] = str(result.inserted_id)
-                    from ..core.notification_service import create_and_deliver
-                    await create_and_deliver(
-                        user_id=user_id, org_id=org_id, type="task_assigned",
-                        title="New Task from Zoho Sync",
-                        message=f"Task '{new_task['title']}' synced from your Zoho Mail",
-                        link=f"/tasks/{new_task['_id']}",
-                    )
+                    imported.append(new_task)
+
+            await announce_zoho_imports(user_id, org_id, imported)
 
             db.zoho_tokens.update_one(
                 {"user_id": user_id},
