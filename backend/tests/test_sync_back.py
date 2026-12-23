@@ -70,9 +70,15 @@ class _TokensColl:
         return SimpleNamespace(matched_count=1)
 
 
+class _NoUsers:
+    def find_one(self, query):
+        return None
+
+
 class _FakeDB:
     def __init__(self, tasks, tokens_key, tokens):
         self.tasks = _FakeTaskColl(tasks)
+        self.users = _NoUsers()
         setattr(self, tokens_key, _TokensColl(tokens))
         self.organizations = None
 

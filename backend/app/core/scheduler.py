@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -857,6 +858,30 @@ async def send_auto_reports():
         logger.error(f"Auto-report send failed: {e}")
 
 
+def organization_of_user(db, user_id: str) -> str:
+    """The organisation a person belongs to, as owner, co-owner or member of the org chart; "" when there is none.
+
+    A Zoho connection carries an org_id only for the owner, so an employee's imported tasks must be placed by looking
+    the person up: a task with no organisation is on nobody's Task page."""
+    user = db.users.find_one({"uid": user_id}) or {}
+    email = (user.get("email") or "").strip()
+    ids = [i for i in (user_id, email) if i]
+    org = db.organizations.find_one({"$or": [{"owner_id": {"$in": ids}}, {"co_owners": {"$in": ids}}]})
+    if org:
+        return str(org["_id"])
+    if not email:
+        return ""
+    member = db.org_chart_members.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+    return str((member or {}).get("organization_id") or "")
+
+
+def assignee_of_user(db, user_id: str) -> str:
+    """How a task names its assignee: the e-mail address. The Task list matches people by it; an account id stored
+    there matches nothing."""
+    user = db.users.find_one({"uid": user_id}) or {}
+    return (user.get("email") or "").strip().lower() or user_id
+
+
 async def sync_zoho_tasks():
     try:
         from datetime import datetime
@@ -884,9 +909,12 @@ async def sync_zoho_tasks():
         users = list(db.zoho_tokens.find({"scope": {"$regex": "ZohoMail"}}))
         for token_doc in users:
             user_id = token_doc.get("user_id", "")
-            org_id = token_doc.get("org_id", "")
             if not user_id:
                 continue
+            # Not written back to the token: a token tagged with an organisation is used as a company-wide fallback.
+            org_id = token_doc.get("org_id") or organization_of_user(db, user_id)
+            if not org_id:
+                continue   # nothing is read, so last_task_sync_at stays and the tasks are imported once they join
             token = await zoho.get_valid_token(user_id)
             if not token:
                 continue
@@ -895,6 +923,7 @@ async def sync_zoho_tasks():
                 last_sync = "2000-01-01T00:00:00+05:30"
 
             zoho_tasks = await zmt.list_personal_tasks(token, since=last_sync)
+            assignee = assignee_of_user(db, user_id)
             for zt in zoho_tasks:
                 zoho_id = zt.get("id")
                 existing = db.tasks.find_one({"zoho_personal_task_id": zoho_id})
@@ -927,8 +956,8 @@ async def sync_zoho_tasks():
                         "description": zt.get("description", ""),
                         "priority": zt.get("priority", "normal").lower().replace("high", "high").replace("low", "low"),
                         "status": ZohoMailTasks.map_zoho_status(zt.get("status", "")),
-                        "assignee_id": [user_id],
-                        "assignee_email": user_id,
+                        "assignee_id": [assignee],
+                        "assignee_email": assignee,
                         "organization_id": org_id,
                         "due_date": normalize_due_date(ZohoMailTasks.parse_zoho_date(zt.get("dueDate", ""))),
                         "zoho_personal_task_id": zoho_id,
