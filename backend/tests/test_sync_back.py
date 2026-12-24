@@ -79,6 +79,7 @@ class _FakeDB:
     def __init__(self, tasks, tokens_key, tokens):
         self.tasks = _FakeTaskColl(tasks)
         self.users = _NoUsers()
+        self.zoho_removed_tasks = _TokensColl([])  # nothing moved aside
         setattr(self, tokens_key, _TokensColl(tokens))
         self.organizations = None
 

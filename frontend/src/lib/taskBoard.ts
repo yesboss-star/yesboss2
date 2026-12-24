@@ -143,7 +143,7 @@ const dayLabel = (day: string | null): string => {
 export function describeMove(move: DeadlineMove, nameOf: (email: string) => string): { change: string; by: string; when: string } {
   const change = !move.from ? `Set to ${dayLabel(move.to)}` : !move.to ? `Removed (was ${dayLabel(move.from)})` : `${dayLabel(move.from)} → ${dayLabel(move.to)}`;
   const person = move.by_name || (move.by_email ? nameOf(move.by_email) : "");
-  const by = move.source === "google_tasks" ? `Changed in Google Tasks${person ? `, in ${person}'s list` : ""}` : person ? `By ${person}` : "By someone";
+  const by = move.source === "google_tasks" ? `Changed in Google Tasks${person ? `, in ${person}'s list` : ""}` : move.source === "zoho_tasks" ? "Changed in Zoho" : person ? `By ${person}` : "By someone";
   const at = new Date(`${move.at}Z`);
   const when = Number.isNaN(at.getTime()) ? "" : at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   return { change, by, when };

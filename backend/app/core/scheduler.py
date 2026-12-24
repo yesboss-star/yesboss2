@@ -898,6 +898,7 @@ async def sync_zoho_tasks():
         from ..core.database import get_database
         from ..core.zoho import ZohoMailTasks, ZohoOAuth
         from ..core.zoho.mail_tasks import ZohoTasksIncomplete
+        from ..core.zoho_task_mirror import announce_removed, restore_returned, retire_missing, sync_due_date
 
         db = get_database()
         if db is None:
@@ -934,12 +935,22 @@ async def sync_zoho_tasks():
 
             complete = True
             try:
-                zoho_tasks = await zmt.list_personal_tasks(token, since=last_sync)
+                listed = await zmt.list_personal_tasks(token)   # everything: a task's absence matters too
             except ZohoTasksIncomplete as e:
                 # import what was read, but leave last_task_sync_at so the rest is asked for again
                 logger.warning(f"Zoho task list incomplete for {user_id}: {e}")
-                zoho_tasks, complete = e.tasks, False
+                listed, complete = e.tasks, False
             assignee = assignee_of_user(db, user_id)
+            present = {str(t.get("id")) for t in listed}
+            restore_returned(db, assignee, org_id, present)
+            # due dates are compared for every listed task, the rest only for those changed since the last sync
+            zoho_tasks = [t for t in listed if not (t.get("modifiedTime") and t["modifiedTime"] <= last_sync)]
+            changed = {str(t.get("id")) for t in zoho_tasks}
+            for zt in listed:
+                if str(zt.get("id")) not in changed:
+                    known = db.tasks.find_one({"zoho_personal_task_id": zt.get("id")})
+                    if known:
+                        sync_due_date(db, known, zt)
             imported: list[dict] = []
             for zt in zoho_tasks:
                 zoho_id = zt.get("id")
@@ -963,6 +974,7 @@ async def sync_zoho_tasks():
                     if updates:
                         updates["updated_at"] = datetime.utcnow()
                         db.tasks.update_one({"_id": existing["_id"]}, {"$set": updates})
+                    sync_due_date(db, existing, zt)
                 elif str(zoho_id) in linked_copies:
                     continue   # another assignee's copy of a YesBoss task: already linked, not a new task
                 elif ZohoMailTasks.map_zoho_status(zt.get("status", "")) == "completed":
@@ -978,6 +990,7 @@ async def sync_zoho_tasks():
                         "organization_id": org_id,
                         "due_date": normalize_due_date(ZohoMailTasks.parse_zoho_date(zt.get("dueDate", ""))),
                         "zoho_personal_task_id": zoho_id,
+                        "zoho_due_date": normalize_due_date(ZohoMailTasks.parse_zoho_date(zt.get("dueDate", ""))) or "",
                         "zoho_sync_status": "synced",
                         "zoho_last_synced_at": now_iso,
                         "source": "zoho_sync",
@@ -996,6 +1009,7 @@ async def sync_zoho_tasks():
             await announce_zoho_imports(user_id, org_id, imported)
 
             if complete:
+                await announce_removed(assignee, org_id, retire_missing(db, assignee, org_id, present))
                 db.zoho_tokens.update_one(
                     {"user_id": user_id},
                     {"$set": {"last_task_sync_at": now_iso}},

@@ -11,7 +11,7 @@ from typing import Any
 logger = logging.getLogger("yesboss.deadline_history")
 
 MAX_ENTRIES = 50
-SOURCES = ("yesboss", "google_tasks")
+SOURCES = ("yesboss", "google_tasks", "zoho_tasks")
 
 
 def _day(value: Any) -> str | None:

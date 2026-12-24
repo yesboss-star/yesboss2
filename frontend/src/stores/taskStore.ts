@@ -40,8 +40,8 @@ export interface DeadlineMove {
   to: string | null;
   by_name?: string | null;
   by_email?: string | null;
-  /** "yesboss" for a change made here, "google_tasks" for one pulled in from the assignee's Google Tasks list */
-  source?: "yesboss" | "google_tasks";
+  /** "yesboss" for a change made here, otherwise the to-do list the change was pulled in from */
+  source?: "yesboss" | "google_tasks" | "zoho_tasks";
   /** UTC, without a trailing Z */
   at: string;
 }
