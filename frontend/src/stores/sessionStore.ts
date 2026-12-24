@@ -167,6 +167,26 @@ interface SessionState {
 
 const SESSIONS_KEY = "yesboss-assistant-sessions";
 
+/**
+ * A new chat is first made here under a temporary "local_" id and gets its real id when the server answers (a second or two).
+ * Whatever started with the temporary id (a message, a reply still being written, a file) keeps working through this map.
+ */
+const idAliases = new Map<string, string>();
+const realId = (id: string): string => {
+  let cur = id;
+  for (let i = 0; i < 3 && idAliases.has(cur); i += 1) cur = idAliases.get(cur) as string;
+  return cur;
+};
+
+/** Chats made on this page. A chat list that arrives late from the server must never throw one of these away. */
+const madeHere = new Set<string>();
+
+/** The server's times have no time zone ("2026-12-23T10:00:00"), which the browser would read as local time. They are UTC. */
+const timeOf = (value: string | undefined): number => {
+  if (!value) return NaN;
+  return Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(value) ? value : `${value}Z`);
+};
+
 export const useSessionStore = create<SessionState>()(
   persist(
     (set, get) => ({
@@ -208,7 +228,7 @@ export const useSessionStore = create<SessionState>()(
                 };
               });
               const newerHere = s.sessions.filter(
-                (x) => !onServer.has(x.id) && (x.id.startsWith("local_") || Date.parse(x.created_at) >= requestedAt - 1000),
+                (x) => !onServer.has(x.id) && (madeHere.has(x.id) || x.id.startsWith("local_") || timeOf(x.created_at) >= requestedAt - 1000),
               );
               const sessions = [...newerHere, ...merged];
               const currentStillValid = !!s.activeSessionId && sessions.some((x) => x.id === s.activeSessionId);
@@ -237,6 +257,7 @@ export const useSessionStore = create<SessionState>()(
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
+        madeHere.add(localId);
         set((s) => ({
           sessions: [newSession, ...s.sessions],
           activeSessionId: newSession.id,
@@ -260,11 +281,38 @@ export const useSessionStore = create<SessionState>()(
               created_at: serverSession.created_at,
               updated_at: serverSession.updated_at,
             };
-            set((s) => ({
-              sessions: s.sessions.map((sess) => (sess.id === localId ? serverMapped : sess)),
-              activeSessionId: serverMapped.id,
-            }));
-            return serverMapped;
+            idAliases.set(localId, serverMapped.id);
+            madeHere.add(serverMapped.id);
+            // The person may already have said something while the server was answering. That lives only here,
+            // so it is kept on screen (not wiped by the empty server copy) and saved to the server below.
+            let unsaved: SessionMessage[] = [];
+            let unsavedContext: Record<string, string> = {};
+            let merged = serverMapped;
+            set((s) => {
+              const mine = s.sessions.find((x) => x.id === localId);
+              if (mine) {
+                unsaved = mine.messages.slice(serverMapped.messages.length);
+                unsavedContext = mine.context;
+                merged = {
+                  ...serverMapped,
+                  messages: mine.messages.length > serverMapped.messages.length ? mine.messages : serverMapped.messages,
+                  context: { ...serverMapped.context, ...mine.context },
+                  title: mine.title !== (title || "New Chat") ? mine.title : serverMapped.title,
+                };
+              }
+              return {
+                sessions: s.sessions.map((sess) => (sess.id === localId ? merged : sess)),
+                // only follow the chat if it is still the one open; the person may have opened another meanwhile
+                activeSessionId: s.activeSessionId === localId ? merged.id : s.activeSessionId,
+              };
+            });
+            for (const message of unsaved) {
+              fetch(`${API_URL}/assistant/sessions/${merged.id}/messages`, { method: "POST", headers: getAuthHeaders(), body: JSON.stringify({ message }) }).catch(() => {});
+            }
+            if (Object.keys(unsavedContext).length > 0) {
+              fetch(`${API_URL}/assistant/sessions/${merged.id}`, { method: "PUT", headers: getAuthHeaders(), body: JSON.stringify({ context: merged.context }) }).catch(() => {});
+            }
+            return merged;
           }
         } catch {
           // Use local session
@@ -272,7 +320,8 @@ export const useSessionStore = create<SessionState>()(
         return newSession;
       },
 
-      deleteSession: async (sessionId) => {
+      deleteSession: async (rawId) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.filter((sess) => sess.id !== sessionId),
           activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId,
@@ -284,7 +333,8 @@ export const useSessionStore = create<SessionState>()(
         }
       },
 
-      renameSession: async (sessionId, title) => {
+      renameSession: async (rawId, title) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id === sessionId ? { ...sess, title, updated_at: new Date().toISOString() } : sess
@@ -302,10 +352,11 @@ export const useSessionStore = create<SessionState>()(
       },
 
       setActiveSession: (sessionId) => {
-        set({ activeSessionId: sessionId });
+        set({ activeSessionId: sessionId ? realId(sessionId) : null });
       },
 
-      addMessage: async (sessionId, message) => {
+      addMessage: async (rawId, message) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id === sessionId
@@ -331,7 +382,8 @@ export const useSessionStore = create<SessionState>()(
         }
       },
 
-      setMessageResults: async (sessionId, timestamp, results) => {
+      setMessageResults: async (rawId, timestamp, results) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id !== sessionId
@@ -355,7 +407,8 @@ export const useSessionStore = create<SessionState>()(
         }
       },
 
-      updateLastMessage: (sessionId, patch) => {
+      updateLastMessage: (rawId, patch) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.map((sess) => {
             if (sess.id !== sessionId) return sess;
@@ -375,7 +428,8 @@ export const useSessionStore = create<SessionState>()(
         }
       },
 
-      updateSessionContext: (sessionId, context) => {
+      updateSessionContext: (rawId, context) => {
+        const sessionId = realId(rawId);
         set((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id === sessionId
