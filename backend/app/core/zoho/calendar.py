@@ -134,8 +134,31 @@ class ZohoCalendar:
         end_dt: str,
         timezone: str,
         attendees: list[dict[str, str]],
+        conference: bool = False,
     ) -> str | None:
+        made = await ZohoCalendar.create_event_full(
+            user_token, calendar_uid, title, description, start_dt, end_dt, timezone, attendees, conference)
+        return made["uid"] if made else None
+
+    @staticmethod
+    async def create_event_full(
+        user_token: str,
+        calendar_uid: str,
+        title: str,
+        description: str,
+        start_dt: str,
+        end_dt: str,
+        timezone: str,
+        attendees: list[dict[str, str]],
+        conference: bool = False,
+    ) -> dict | None:
+        """Create the event. Returns {"uid", "join_link", "start_link"} or None when Zoho did not take it.
+
+        conference=True asks Zoho to attach a Zoho Meeting (video room); Zoho then writes the join link into the invitation
+        mail itself. A connection made before Zoho Meeting permission was asked for is refused that option, so the event is
+        created again without it: the meeting is still booked, only without a room."""
         import json
+        from ..meeting_links import zoho_links
         eventdata: dict = {
             "title": title,
             "dateandtime": {
@@ -150,19 +173,30 @@ class ZohoCalendar:
             eventdata["richtext_description"] = description
         if attendees:
             eventdata["attendees"] = [{"email": a["email"], "status": "NEEDS-ACTION"} for a in attendees]
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(
-                    f"{settings.ZOHO_CALENDAR_API_URL}/calendars/{calendar_uid}/events",
-                    params={"eventdata": json.dumps(eventdata)},
-                    headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
-                )
-                if resp.status_code in (200, 201):
-                    data = resp.json()
-                    return data.get("events", [{}])[0].get("uid") if isinstance(data, dict) else None
-                logger.warning("Create event failed: %s %s", resp.status_code, resp.text)
-        except Exception as e:
-            logger.warning("Create event error: %s", e)
+        attempts = [True, False] if conference else [False]
+        for with_room in attempts:
+            payload = {**eventdata, "conference": "zmeeting"} if with_room else eventdata
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.post(
+                        f"{settings.ZOHO_CALENDAR_API_URL}/calendars/{calendar_uid}/events",
+                        params={"eventdata": json.dumps(payload)},
+                        headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
+                    )
+                    if resp.status_code in (200, 201):
+                        data = resp.json()
+                        ev = (data.get("events") or [{}])[0] if isinstance(data, dict) else {}
+                        uid = ev.get("uid") if isinstance(ev, dict) else None
+                        if not uid:
+                            return None
+                        links = zoho_links(ev) if with_room else {"join": "", "start": ""}
+                        if with_room:
+                            logger.info("Zoho Meeting asked for: join link %s", "found" if links["join"] else
+                                        f"NOT in Zoho's answer (event keys: {sorted(ev)})")
+                        return {"uid": uid, "join_link": links["join"], "start_link": links["start"]}
+                    logger.warning("Create event failed%s: %s %s", " (with Zoho Meeting)" if with_room else "", resp.status_code, resp.text)
+            except Exception as e:
+                logger.warning("Create event error: %s", e)
         return None
 
     @staticmethod

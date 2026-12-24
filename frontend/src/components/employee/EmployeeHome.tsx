@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, HandHelping, Loader2, MessageCircle, RefreshCw, Users } from "lucide-react";
+import { Check, HandHelping, Loader2, MessageCircle, RefreshCw, Users, Video } from "lucide-react";
 import { Button, Modal, ModalContent, ModalFooter, ModalHeader, ModalTitle, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from "@/components/ui";
 import MeetingDialog, { type Person } from "@/components/employee/MeetingDialog";
 import { LAYOUTS, WIDGETS } from "@/components/employee/widgets/registry";
@@ -104,9 +104,16 @@ function NextUpCard({ next, onOpen }: { next: NextUp; onOpen: (m: DayMeeting) =>
             {clock(next.meeting.start)}
             {` – ${clock(endOf(next.meeting))}`}
           </div>
-          <button type="button" className="aura-btn aura-btn-primary mt-1 self-start" onClick={() => onOpen(next.meeting)}>
-            <Users className="h-4 w-4" /> See who&apos;s in it
-          </button>
+          <div className="mt-1 flex flex-wrap gap-2 self-start">
+            {next.meeting.link && (
+              <a href={next.meeting.link} target="_blank" rel="noopener noreferrer" className="aura-btn aura-btn-primary">
+                <Video className="h-4 w-4" /> Join meeting
+              </a>
+            )}
+            <button type="button" className={next.meeting.link ? "aura-btn aura-btn-outline" : "aura-btn aura-btn-primary"} onClick={() => onOpen(next.meeting)}>
+              <Users className="h-4 w-4" /> See who&apos;s in it
+            </button>
+          </div>
         </>
       ) : (
         <>
@@ -164,7 +171,7 @@ function TaskRow({ task, onStuck, done, today }: { task: HomeTask; onStuck?: (ta
 function MeetingRow({ meeting, now, count, onOpen }: { meeting: DayMeeting; now: number; count: number; onOpen: (m: DayMeeting) => void }) {
   const over = now >= endOf(meeting);
   const live = !over && now >= meeting.start;
-  return (
+  const row = (
     <button type="button" className="aura-meeting" data-over={over || undefined} data-live={live || undefined} onClick={() => onOpen(meeting)} aria-label={`${meeting.title}, ${clock(meeting.start)}. ${count} ${count === 1 ? "person" : "people"}. Show who is in it.`}>
       <span className="aura-time">{clock(meeting.start)}</span>
       <span className="min-w-0 flex-1">
@@ -177,6 +184,15 @@ function MeetingRow({ meeting, now, count, onOpen }: { meeting: DayMeeting; now:
       </span>
       <span className="aura-count"><Users className="h-3.5 w-3.5" /> {count}</span>
     </button>
+  );
+  if (!meeting.link || over) return row;
+  return (
+    <div className="flex flex-col gap-1">
+      {row}
+      <a href={meeting.link} target="_blank" rel="noopener noreferrer" className="aura-btn aura-btn-outline self-start text-xs" aria-label={`Join ${meeting.title}`}>
+        <Video className="h-3.5 w-3.5" /> Join meeting
+      </a>
+    </div>
   );
 }
 

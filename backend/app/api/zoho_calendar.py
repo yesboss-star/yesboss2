@@ -14,6 +14,7 @@ from ..core.notification_service import create_and_deliver
 from ..core.zoho import ZohoCalendar, ZohoOAuth
 from ..core.zoho.calendar import parse_stamp
 from ..dependencies.auth import get_current_user_optional
+from ..core.meeting_links import zoho_links
 from ..dependencies.scope import email_is_org_member, primary_org_id
 
 logger = logging.getLogger("yesboss.zoho_calendar")
@@ -80,6 +81,10 @@ async def get_calendar_events(
         for ev, f in zip(picked, full):
             if isinstance(f, dict) and f.get("attendees"):
                 ev["attendees"] = f["attendees"]
+            if isinstance(f, dict):
+                for key in ("conference_data", "app_data", "location", "url"):
+                    if f.get(key) and not ev.get(key):
+                        ev[key] = f[key]
 
     events = []
     token_doc = db.zoho_tokens.find_one({"user_id": user_id}) if db is not None else None
@@ -99,6 +104,7 @@ async def get_calendar_events(
             "attendees": [{"email": a.get("email")} for a in ev.get("attendees", []) if a.get("email")],
             "location": ev.get("location", ""),
             "description": ev.get("description", ""),
+            "meeting_link": zoho_links(ev)["join"],
         }
         event["_id"] = zoho_id
         events.append(event)
@@ -307,7 +313,7 @@ async def book_event(
     if not cal_uid:
         raise HTTPException(status_code=400, detail="No calendar found in Zoho account")
 
-    event_id = await ZohoCalendar.create_event(
+    made = await ZohoCalendar.create_event_full(
         user_token=token,
         calendar_uid=cal_uid,
         title=request.title,
@@ -316,7 +322,10 @@ async def book_event(
         end_dt=request.end,
         timezone=request.timezone,
         attendees=request.attendees,
+        conference=True,
     )
+    event_id = made["uid"] if made else None
+    meeting_link = (made or {}).get("join_link") or ""
 
     if not event_id:
         raise HTTPException(status_code=502, detail="Failed to create event in Zoho Calendar")
@@ -337,6 +346,7 @@ async def book_event(
         "end": request.end,
         "attendees": [a.get("email") for a in request.attendees],
         "location": "",
+        "meeting_link": meeting_link,
         "raw_data": {},
         "synced_at": datetime.utcnow().isoformat(),
     }
@@ -422,4 +432,5 @@ async def book_event(
         "end": request.end,
         "attendees": request.attendees,
         "attendee_results": attendee_results,
+        "meeting_link": meeting_link,
     }

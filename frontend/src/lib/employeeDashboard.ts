@@ -25,6 +25,7 @@ export interface HomeMeeting {
   /** the invited people's emails and who booked it (so the page can show names) */
   attendees?: string[];
   organizer?: string;
+  meeting_link?: string;
 }
 
 export interface HomeGoal {

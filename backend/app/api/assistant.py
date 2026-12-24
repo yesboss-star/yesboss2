@@ -1280,26 +1280,33 @@ async def _book_provider_event(
     attendees = [{"email": e} for e in attendee_emails]
     event_ids: dict = {}
 
+    # Every booked meeting gets a video room (Zoho Meeting / Google Meet) so the invitation carries a link people can join.
     if is_google:
         cal = await GoogleCalendar.get_primary_calendar_id(organizer_token)
         if cal:
-            eid = await GoogleCalendar.create_event(
+            made = await GoogleCalendar.create_event_full(
                 user_token=organizer_token, calendar_id=cal, title=title,
                 description=description, start_dt=g_start, end_dt=g_end,
-                timezone=ref_tz_name, attendees=attendees,
+                timezone=ref_tz_name, attendees=attendees, conference=True,
             )
-            if eid:
-                event_ids["google"] = eid
+            if made:
+                event_ids["google"] = made["id"]
+                if made.get("join_link"):
+                    event_ids["meeting_link"] = made["join_link"]
     else:
         cal = await ZohoCalendar.get_default_calendar_uid(organizer_token)
         if cal:
-            eid = await ZohoCalendar.create_event(
+            made = await ZohoCalendar.create_event_full(
                 user_token=organizer_token, calendar_uid=cal, title=title,
                 description=description, start_dt=iso_start, end_dt=iso_end,
-                timezone=ref_tz_name, attendees=attendees,
+                timezone=ref_tz_name, attendees=attendees, conference=True,
             )
-            if eid:
-                event_ids["zoho"] = eid
+            if made:
+                event_ids["zoho"] = made["uid"]
+                if made.get("join_link"):
+                    event_ids["meeting_link"] = made["join_link"]
+                if made.get("start_link"):
+                    event_ids["meeting_start_link"] = made["start_link"]
 
     # The organizer's own event is the booking. If the calendar did not accept it, stop here: no copies on other
     # people's calendars, so nobody is left holding half a meeting.
@@ -1932,6 +1939,10 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
                 "created_at": datetime.utcnow(),
                 "updated_at": datetime.utcnow(),
             }
+            if event_ids.get("meeting_link"):
+                meeting_doc["meeting_link"] = event_ids["meeting_link"]
+            if event_ids.get("meeting_start_link"):
+                meeting_doc["meeting_start_link"] = event_ids["meeting_start_link"]
             if "google" in event_ids:
                 meeting_doc["google_event_id"] = event_ids["google"]
             if "zoho" in event_ids:
@@ -1950,19 +1961,24 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
 
     try:
         from ..core.notification_service import create_and_deliver
+        room = booked_records[0]["event_ids"].get("meeting_link") or ""
         for email in attendee_emails:
             asyncio.create_task(create_and_deliver(
                 user_id=email, org_id=org_id,
                 type="meeting_booked",
                 title=f"Meeting: {title}",
-                message=f"Booked {booked_records[0]['slot']['date']} at {booked_records[0]['slot']['start']}",
+                message=f"Booked {booked_records[0]['slot']['date']} at {booked_records[0]['slot']['start']}"
+                        + (f". Join the meeting: {room}" if room else ""),
+                link=room or None,      # the mail button then opens the video room itself
             ))
     except Exception:
         pass
 
     first = booked_records[0]
+    meeting_link = first["event_ids"].get("meeting_link") or ""
     return {
         "booked": True,
+        "meeting_link": meeting_link,
         "title": title,
         "start": first["start"],
         "end": first["end"],
@@ -1976,7 +1992,7 @@ async def handle_meeting_booking(booking_params: dict, db, org_id: str, user_id:
             f"Booked {len(booked_records)} of {len(instances)} occurrence(s); the calendar did not accept {not_booked}."
             if not_booked
             else (f"Booked {len(instances)} occurrence(s)." if len(instances) > 1 else "Booked.")
-        ),
+        ) + (f" Join link: {meeting_link}" if meeting_link else ""),
     }
 
 

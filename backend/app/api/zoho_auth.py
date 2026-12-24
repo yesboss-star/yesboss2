@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from ..core.database import get_database
 from ..core.oauth_state import sign_state, verify_state
 from ..core.zoho import ZohoOAuth
+from ..core.zoho.base import has_meeting_scope
 from ..dependencies.auth import get_current_user_optional
 
 logger = logging.getLogger("yesboss.zoho_auth")
@@ -46,6 +47,7 @@ def _request_origin(request: Request) -> str:
 async def get_auth_url(
     request: Request,
     mail: bool = Query(False, description="Also ask for permission to read the inbox (read-only). Opt-in."),
+    meeting: bool = Query(True, description="Also ask for Zoho Meeting permission, so booked meetings get a video room."),
     current_user=Depends(get_current_user_optional),
 ):
     user_id = get_user_id(current_user)
@@ -53,7 +55,7 @@ async def get_auth_url(
         raise HTTPException(status_code=401, detail="Not authenticated")
     zoho = ZohoOAuth(get_database())
     redirect_uri = f"{_request_origin(request)}/api/v1/zoho/callback"
-    url = zoho.get_auth_url(state=sign_state(user_id), redirect_uri=redirect_uri, with_mail=mail)
+    url = zoho.get_auth_url(state=sign_state(user_id), redirect_uri=redirect_uri, with_mail=mail, with_meeting=meeting)
     return {"url": url}
 
 
@@ -217,6 +219,8 @@ async def get_zoho_status(
         "email": token.get("zoho_mail_id", "") or get_user_email(current_user),
         "scopes": token.get("scope", "").split(","),
         "mail_enabled": bool(token.get("mail_enabled")),
+        # connected before Zoho Meeting permission was asked for: meetings are booked, but without a video room
+        "meeting_enabled": has_meeting_scope(token.get("scope")),
         "connected_at": token.get("connected_at", ""),
     }
 

@@ -288,7 +288,7 @@ async def book_event(
     if not cal_id:
         raise HTTPException(status_code=400, detail="No calendar found in Google account")
 
-    event_id = await GoogleCalendar.create_event(
+    made = await GoogleCalendar.create_event_full(
         user_token=token,
         calendar_id=cal_id,
         title=request.title,
@@ -297,7 +297,10 @@ async def book_event(
         end_dt=request.end,
         timezone=request.timezone,
         attendees=request.attendees,
+        conference=True,
     )
+    event_id = made["id"] if made else None
+    meeting_link = (made or {}).get("join_link") or ""
 
     if not event_id:
         raise HTTPException(status_code=502, detail="Failed to create event in Google Calendar")
@@ -318,6 +321,7 @@ async def book_event(
         "end": request.end,
         "attendees": [a.get("email") for a in request.attendees],
         "location": "",
+        "meeting_link": meeting_link,
         "raw_data": {},
         "synced_at": datetime.utcnow().isoformat(),
     }
@@ -397,4 +401,5 @@ async def book_event(
         "end": request.end,
         "attendees": request.attendees,
         "attendee_results": attendee_results,
+        "meeting_link": meeting_link,
     }

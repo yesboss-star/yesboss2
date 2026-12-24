@@ -168,7 +168,8 @@ def _meetings_today(db, org_id: str, email: str, today: date) -> list[dict[str, 
         who = [str(a).strip().lower() for a in (m.get("attendees") or []) if a and "@" in str(a)]
         out.append({"id": str(m["_id"]), "title": m.get("title") or "Meeting", "start": start, "end": end,
                     "people": len([a for a in (m.get("attendees") or []) if a]),
-                    "attendees": who, "organizer": str(m.get("created_by") or "").strip().lower()})
+                    "attendees": who, "organizer": str(m.get("created_by") or "").strip().lower(),
+                    "meeting_link": str(m.get("meeting_link") or "")})
     return out
 
 

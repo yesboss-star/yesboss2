@@ -251,7 +251,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                   <div>
                     <p className="text-sm font-medium">Zoho Mail & Calendar</p>
                     <p className="text-xs text-text-muted mt-1">
-                      Connect your Zoho account to sync tasks bidirectionally and access your calendar.
+                      Connect your Zoho account to sync tasks, use your calendar, and give every meeting you book a Zoho Meeting link people can join.
                     </p>
                   </div>
                   <ZohoConnectButton />

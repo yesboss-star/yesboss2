@@ -325,14 +325,21 @@ def test_a_refused_organizer_event_leaves_no_copies_on_other_calendars(cal):
         made.append(kw["user_token"])
         return None if kw["user_token"] == "tok-organizer" else "evt-copy"
 
+    async def create_full(**kw):             # the organizer's own event goes through this one
+        made.append(kw["user_token"])
+        return None
+
     ZohoCalendar_create, ZohoCalendar_uid = ZohoCalendar.create_event, ZohoCalendar.get_default_calendar_uid
+    ZohoCalendar_full = ZohoCalendar.create_event_full
     ZohoCalendar.create_event, ZohoCalendar.get_default_calendar_uid = staticmethod(create), staticmethod(cal_uid)
+    ZohoCalendar.create_event_full = staticmethod(create_full)
     try:
         ids = asyncio.run(_REAL_BOOK_PROVIDER_EVENT(
             cal.db, cal.org, cal.owner_email, "tok-organizer", False, "Asia/Kolkata",
             {"date": DAY, "start": "10:00", "end": "10:30"}, "Sync", "", [cal.emp], {cal.emp: ("zoho", "tok-attendee")}))
     finally:
         ZohoCalendar.create_event, ZohoCalendar.get_default_calendar_uid = ZohoCalendar_create, ZohoCalendar_uid
+        ZohoCalendar.create_event_full = ZohoCalendar_full
     assert ids == {} and made == ["tok-organizer"], "a copy was made on an attendee's calendar for a meeting that was never created"
 
 

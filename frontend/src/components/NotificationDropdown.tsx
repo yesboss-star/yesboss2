@@ -212,6 +212,15 @@ function NotificationItem({
     </div>
   );
 
+  if (notification.link && /^https?:\/\//i.test(notification.link)) {
+    // a video-room link leaves YesBoss: open it in its own tab
+    return (
+      <a href={notification.link} target="_blank" rel="noopener noreferrer" onClick={onClose}>
+        {content}
+      </a>
+    );
+  }
+
   if (notification.link) {
     return (
       <Link href={notification.link} onClick={onClose}>

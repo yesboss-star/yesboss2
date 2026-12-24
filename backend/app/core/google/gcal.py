@@ -24,6 +24,9 @@ def _to_rfc3339(value: str) -> str:
         return value
 
 
+from ..meeting_links import google_meet_link  # noqa: E402
+
+
 class GoogleCalendar:
     @staticmethod
     async def get_primary_calendar_id(user_token: str) -> str | None:
@@ -127,7 +130,28 @@ class GoogleCalendar:
         end_dt: str,
         timezone: str,
         attendees: list[dict[str, str]],
+        conference: bool = False,
     ) -> str | None:
+        made = await GoogleCalendar.create_event_full(
+            user_token, calendar_id, title, description, start_dt, end_dt, timezone, attendees, conference)
+        return made["id"] if made else None
+
+    @staticmethod
+    async def create_event_full(
+        user_token: str,
+        calendar_id: str,
+        title: str,
+        description: str,
+        start_dt: str,
+        end_dt: str,
+        timezone: str,
+        attendees: list[dict[str, str]],
+        conference: bool = False,
+    ) -> dict | None:
+        """Create the event. Returns {"id", "join_link"} or None. conference=True adds a Google Meet room; if Google
+        refuses that, the event is created again without it so the meeting is still booked."""
+        import uuid
+        from ..meeting_links import google_meet_link
         event = {
             "summary": title,
             "description": description or "",
@@ -136,20 +160,28 @@ class GoogleCalendar:
             "attendees": [{"email": a.get("email"), "responseStatus": "needsAction"} for a in attendees if a.get("email")],
             "reminders": {"useDefault": True},
         }
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(
-                    f"{_CALENDAR_API_URL}/calendars/{calendar_id}/events",
-                    params={"sendUpdates": "all"},
-                    json=event,
-                    headers=_bearer(user_token),
-                )
-                if resp.status_code in (200, 201):
-                    data = resp.json()
-                    return data.get("id")
-                logger.warning("create_event: non-200: %s %s", resp.status_code, resp.text)
-        except Exception as e:
-            logger.warning("create_event error: %s", e)
+        for with_room in ([True, False] if conference else [False]):
+            body = dict(event)
+            params = {"sendUpdates": "all"}
+            if with_room:
+                body["conferenceData"] = {"createRequest": {"requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+                params["conferenceDataVersion"] = "1"
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.post(
+                        f"{_CALENDAR_API_URL}/calendars/{calendar_id}/events",
+                        params=params,
+                        json=body,
+                        headers=_bearer(user_token),
+                    )
+                    if resp.status_code in (200, 201):
+                        data = resp.json()
+                        if not data.get("id"):
+                            return None
+                        return {"id": data["id"], "join_link": google_meet_link(data) if with_room else ""}
+                    logger.warning("create_event: non-200: %s %s", resp.status_code, resp.text)
+            except Exception as e:
+                logger.warning("create_event error: %s", e)
         return None
 
     @staticmethod
@@ -177,4 +209,5 @@ class GoogleCalendar:
             "attendees": [{"email": a.get("email"), "name": a.get("displayName") or ""} for a in ev.get("attendees", []) if a.get("email") and not a.get("resource")],
             "location": ev.get("location", ""),
             "description": ev.get("description", ""),
+            "meeting_link": google_meet_link(ev),
         }

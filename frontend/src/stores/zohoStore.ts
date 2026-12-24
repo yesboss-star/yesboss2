@@ -22,6 +22,8 @@ interface ZohoState {
   connectedAt: string;
   /** Permission to read this person's own inbox (read-only). Separate from the normal Zoho connection. */
   mailEnabled: boolean;
+  /** Permission to make Zoho Meeting rooms. A connection made before it was asked for needs one reconnect. */
+  meetingEnabled: boolean;
   loading: boolean;
   connecting: boolean;
   cliqStatus: CliqStatus | null;
@@ -44,6 +46,7 @@ export const useZohoStore = create<ZohoState>()((set, get) => ({
   scopes: [],
   connectedAt: "",
   mailEnabled: false,
+  meetingEnabled: false,
   loading: false,
   connecting: false,
   cliqStatus: null,
@@ -63,6 +66,7 @@ export const useZohoStore = create<ZohoState>()((set, get) => ({
           scopes: data.scopes || [],
           connectedAt: data.connected_at || "",
           mailEnabled: !!data.mail_enabled,
+          meetingEnabled: !!data.meeting_enabled,
         });
       }
     } catch {

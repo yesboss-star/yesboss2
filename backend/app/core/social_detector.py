@@ -480,20 +480,49 @@ async def _domain_resolves(domain: str, timeout: float = 3.0) -> bool:
         return False
 
 
-SCAN_TIME_LIMIT_SECONDS = 20
+# The scan runs in a worker thread, so a slow one no longer freezes the app and can be given a generous limit.
+SCAN_TIME_LIMIT_SECONDS = 60
+_SCAN_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_SCAN_RUNNING: dict[tuple[str, str], "object"] = {}
+_SCAN_CACHE_SECONDS = 600
+
+
+def _scan_in_own_loop(domain: str, company_name: str) -> dict:
+    """The scan reads web pages with blocking calls. Run on the server's own loop it froze every other request (the
+    profile page opening could hang the whole app for 40+ seconds), so it gets a worker thread with a loop of its own."""
+    import asyncio
+
+    return asyncio.run(_detect_social_presence(domain, company_name))
 
 
 async def detect_social_presence(domain: str, company_name: str = "") -> dict:
-    """Find a company's social pages. Gives up fast when the domain does not exist, and never runs past a hard limit."""
+    """Find a company's social pages. Gives up fast when the domain does not exist, never holds up the rest of the app,
+    and asks for the same company only once at a time. A recent answer for the same company is reused."""
     import asyncio
+    import time
 
-    if not await _domain_resolves(domain):
-        logger.info("Domain %s does not resolve: skipping the social scan", domain)
-        return _empty_social_result()
+    key = (domain.strip().lower(), (company_name or "").strip().lower())
+    hit = _SCAN_CACHE.get(key)
+    if hit and time.time() - hit[0] < _SCAN_CACHE_SECONDS:
+        return hit[1]
+    running = _SCAN_RUNNING.get(key)
+    if running is None:
+        if not await _domain_resolves(domain):
+            logger.info("Domain %s does not resolve: skipping the social scan", domain)
+            return _empty_social_result()
+        running = asyncio.ensure_future(asyncio.to_thread(_scan_in_own_loop, domain, company_name))
+        _SCAN_RUNNING[key] = running
+
+        def _finished(fut, key=key):
+            _SCAN_RUNNING.pop(key, None)
+            if not fut.cancelled() and fut.exception() is None:
+                _SCAN_CACHE[key] = (time.time(), fut.result())      # a late answer is kept for the next visit
+
+        running.add_done_callback(_finished)
     try:
-        return await asyncio.wait_for(_detect_social_presence(domain, company_name), timeout=SCAN_TIME_LIMIT_SECONDS)
+        return await asyncio.wait_for(asyncio.shield(running), timeout=SCAN_TIME_LIMIT_SECONDS)
     except asyncio.TimeoutError:
-        logger.warning("Social scan for %s took longer than %ss; returning nothing", domain, SCAN_TIME_LIMIT_SECONDS)
+        logger.warning("Social scan for %s took longer than %ss; returning nothing for now", domain, SCAN_TIME_LIMIT_SECONDS)
         return _empty_social_result()
 
 

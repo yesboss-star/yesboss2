@@ -29,6 +29,16 @@ SCOPE_MAIL_ACCOUNTS = "ZohoMail.accounts.READ"
 MAIL_SCOPE = f"{SCOPE_MAIL_READ},{SCOPE_MAIL_ACCOUNTS}"
 
 
+# Zoho Meeting: lets YesBoss attach a video room to every meeting it books, so the invitation carries a link people can join.
+SCOPE_MEETING = "ZohoMeeting.meeting.ALL"
+
+
+def has_meeting_scope(scope: str | None) -> bool:
+    """True when a stored/granted scope string includes permission to create Zoho Meeting rooms."""
+    granted = {s.strip() for s in (scope or "").replace(" ", ",").split(",") if s.strip()}
+    return SCOPE_MEETING in granted
+
+
 def has_mail_scope(scope: str | None) -> bool:
     """True when a stored/granted scope string includes permission to read mail (Zoho separates by comma or space)."""
     granted = {s.strip() for s in (scope or "").replace(" ", ",").split(",") if s.strip()}
@@ -53,10 +63,13 @@ class ZohoOAuth:
 
     # ── Public helpers ──────────────────────────────────────────────
 
-    def get_auth_url(self, state: str | None = None, redirect_uri: str | None = None, with_mail: bool = False) -> str:
+    def get_auth_url(self, state: str | None = None, redirect_uri: str | None = None, with_mail: bool = False,
+                     with_meeting: bool = True) -> str:
         state = state or secrets.token_urlsafe(32)
         rd = redirect_uri or _ZOHO_REDIRECT_URI
         scope = f"{FULL_SCOPE},{MAIL_SCOPE}" if with_mail else FULL_SCOPE
+        if with_meeting and settings.ZOHO_MEETING_ENABLED:
+            scope = f"{scope},{SCOPE_MEETING}"
         params = (
             f"client_id={_ZOHO_CLIENT_ID}"
             f"&redirect_uri={quote(rd, safe='')}"
@@ -132,6 +145,7 @@ class ZohoOAuth:
         }
         # recomputed on every connect: a normal reconnect drops mail reading, "Connect my inbox" turns it on
         doc["mail_enabled"] = has_mail_scope(doc["scope"])
+        doc["meeting_enabled"] = has_meeting_scope(doc["scope"])
         try:
             existing = self.db.zoho_tokens.find_one({"user_id": user_id})
             if existing:

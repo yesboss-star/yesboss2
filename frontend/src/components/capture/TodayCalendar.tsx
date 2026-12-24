@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Calendar, Check, Clock, Users } from "lucide-react";
+import { ArrowRight, Calendar, Check, Clock, Users, Video } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { getCalendarBase } from "@/lib/calendar";
 import { useOrgChartStore } from "@/stores/orgChartStore";
@@ -17,6 +17,8 @@ interface Meeting {
   emails: string[];
   /** names the calendar itself gives for guests (used when the company's member list does not have them) */
   guestNames: Record<string, string>;
+  /** the video room (Zoho Meeting / Google Meet), when the meeting has one */
+  link?: string;
 }
 
 type Load = "loading" | "ok" | "not_connected" | "failed";
@@ -100,7 +102,7 @@ export default function TodayCalendar() {
           const emails = guests.map((a) => String(a.email || "").toLowerCase()).filter(Boolean);
           const guestNames: Record<string, string> = {};
           for (const a of guests) if (a.email && a.name) guestNames[String(a.email).toLowerCase()] = String(a.name);
-          list.push({ id: String(ev._id || ev.google_event_id || ev.zoho_event_id || `${start}-${ev.title}`), title: String(ev.title || "Meeting"), start, end, emails, guestNames });
+          list.push({ id: String(ev._id || ev.google_event_id || ev.zoho_event_id || `${start}-${ev.title}`), title: String(ev.title || "Meeting"), start, end, emails, guestNames, link: ev.meeting_link ? String(ev.meeting_link) : undefined });
         }
         list.sort((a, b) => a.start - b.start);
         setMeetings(list);
@@ -237,6 +239,17 @@ export default function TodayCalendar() {
                     {count}
                   </span>
                 </button>
+                {m.link && !over && (
+                  <a
+                    href={m.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Join ${m.title}`}
+                    className="mb-2 ml-1.5 inline-flex items-center gap-1.5 rounded-full border-2 border-outline bg-primary px-3 py-1 text-xs font-extrabold text-on-primary hover:underline sm:ml-[10.25rem]"
+                  >
+                    <Video className="h-3.5 w-3.5" /> Join meeting
+                  </a>
+                )}
                 <div id={panel} className={cn("grid transition-[grid-template-rows] duration-500 ease-out", isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
                   <div className={cn("min-h-0 overflow-hidden", !isOpen && "invisible")}>
                     <ul role="list" aria-label={`People in ${m.title}`} className="flex flex-wrap gap-2 px-1.5 pb-3 pt-0.5 sm:pl-[10.25rem]">

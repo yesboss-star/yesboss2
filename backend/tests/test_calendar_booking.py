@@ -42,7 +42,12 @@ def zoho(offline_db, monkeypatch):
 
     monkeypatch.setattr(zcal_api.ZohoOAuth, "get_valid_token", valid_token)
     monkeypatch.setattr(zcal_api.ZohoCalendar, "get_default_calendar_uid", staticmethod(cal_uid))
+    async def create_event_full(**kw):      # the organizer's own event, made with a meeting room
+        written.append(kw["user_token"])
+        return {"uid": f"evt-{kw['user_token']}", "join_link": "", "start_link": ""}
+
     monkeypatch.setattr(zcal_api.ZohoCalendar, "create_event", staticmethod(create_event))
+    monkeypatch.setattr(zcal_api.ZohoCalendar, "create_event_full", staticmethod(create_event_full))
     o.written = written
     return o
 
@@ -69,7 +74,12 @@ def google(offline_db, monkeypatch):
 
     monkeypatch.setattr(gcal_api.GoogleOAuth, "get_valid_token", valid_token)
     monkeypatch.setattr(gcal_api.GoogleCalendar, "get_primary_calendar_id", staticmethod(cal_id))
+    async def create_event_full(**kw):
+        written.append(kw["user_token"])
+        return {"id": f"evt-{kw['user_token']}", "join_link": ""}
+
     monkeypatch.setattr(gcal_api.GoogleCalendar, "create_event", staticmethod(create_event))
+    monkeypatch.setattr(gcal_api.GoogleCalendar, "create_event_full", staticmethod(create_event_full))
     o.written = written
     return o
 

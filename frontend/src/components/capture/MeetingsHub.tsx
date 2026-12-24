@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Calendar, ChevronDown, Loader2, Trash2, Upload } from "lucide-react";
+import { Calendar, ChevronDown, Loader2, Trash2, Upload, Video } from "lucide-react";
 import CalendarBooking from "@/components/owners/CalendarBooking";
 import MeetingUploadModal from "@/components/owners/MeetingUploadModal";
 import MeetingsListCard from "@/components/capture/MeetingsListCard";
@@ -23,6 +23,8 @@ type Meeting = {
   google_event_id?: string;
   event_ids?: Record<string, string>;
   end_dt?: string;
+  /** The video room of a booked meeting (Zoho Meeting / Google Meet) */
+  meeting_link?: string;
   /** For a booked meeting that has ended: are its minutes in? ("missing" is the one we keep asking about) */
   mom_state?: "uploaded" | "not_needed" | "missing" | null;
 };
@@ -200,6 +202,11 @@ export default function MeetingsHub({ orgId, nameFor }: { orgId: string; nameFor
                                   </span>
                                 )}
                               </span>
+                              {m.meeting_link && m.status !== "cancelled" && startsInFuture(m) && (
+                                <a href={m.meeting_link} target="_blank" rel="noopener noreferrer" aria-label={`Join ${title}`} className={cn(pill, "flex-shrink-0 bg-primary text-on-primary")}>
+                                  <Video className="h-3.5 w-3.5" /> Join
+                                </a>
+                              )}
                               {m.mom_state === "missing" && (
                                 <span className="flex flex-shrink-0 items-center gap-2 text-xs font-bold">
                                   <button type="button" onClick={() => void setMom(m, "uploaded")} className="cursor-pointer text-text-muted hover:text-foreground">Already uploaded</button>
