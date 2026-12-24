@@ -8,6 +8,17 @@ from .base import ZohoOAuth
 
 logger = logging.getLogger("yesboss.zoho.mail_tasks")
 
+PAGE_SIZE = 200  # what Zoho was seen to return in one call, though its docs allow up to 499
+MAX_PAGES = 100  # a stop for a listing that never ends
+
+
+class ZohoTasksIncomplete(Exception):
+    """Zoho could not be read to the end. `tasks` holds what was read before it failed."""
+
+    def __init__(self, tasks: list[dict], reason: str):
+        super().__init__(reason)
+        self.tasks = tasks
+
 
 class ZohoMailTasks:
     def __init__(self, db):
@@ -210,36 +221,36 @@ class ZohoMailTasks:
         GET /tasks/me on its own returns open tasks only; a task someone ticks off in Zoho is only listed with
         status=closed. Without that second pass a completion made in Zoho never reached YesBoss.
         """
-        tasks = []
-        limit = 499
+        tasks: list[dict] = []
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 for status_filter in ("", "&status=closed"):
                     from_val = 0
-                    while True:
+                    seen: set = set()
+                    for _ in range(MAX_PAGES):
                         resp = await client.get(
-                            f"{settings.ZOHO_MAIL_API_URL}/tasks/me?from={from_val}&limit={limit}{status_filter}",
+                            f"{settings.ZOHO_MAIL_API_URL}/tasks/me?from={from_val}&limit={PAGE_SIZE}{status_filter}",
                             headers={"Authorization": f"Zoho-oauthtoken {user_token}"},
                         )
                         if resp.status_code != 200:
+                            raise ZohoTasksIncomplete(tasks, f"Zoho answered {resp.status_code} at task {from_val}")
+                        batch = resp.json().get("data", {}).get("tasks", [])
+                        # Ask until nothing new comes back: a short page is not proof that it was the last one.
+                        fresh = [t for t in batch if t.get("id") not in seen]
+                        if not fresh:
                             break
-                        data = resp.json().get("data", {})
-                        batch = data.get("tasks", [])
-                        if not batch:
-                            break
-                        for t in batch:
+                        for t in fresh:
+                            seen.add(t.get("id"))
                             if since:
                                 mt = t.get("modifiedTime", "")
                                 if mt and mt <= since:
                                     continue
                             tasks.append(t)
-                        paging = data.get("paging", {})
-                        if "nextPage" in paging and paging["nextPage"]:
-                            from_val += limit
-                        else:
-                            break
+                        from_val += len(batch)
+        except ZohoTasksIncomplete:
+            raise
         except Exception as e:
-            logger.warning("List personal tasks error: %s", e)
+            raise ZohoTasksIncomplete(tasks, str(e)) from e
         return tasks
 
     async def list_assigned_tasks(

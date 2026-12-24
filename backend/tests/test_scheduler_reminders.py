@@ -268,7 +268,7 @@ async def test_normal_priority_overdue_does_not_interrupt_owner(offline_db):
     assert not notifs(o.db, type="escalation_owner")
     assert not any(o.owner_email in m["to"] for m in o.mail)
     # the people doing the work were still told
-    assert len(notifs(o.db, title="Task Overdue")) >= 1
+    assert len(notifs(o.db, title="3 tasks are overdue")) == 1
 
 
 async def test_high_priority_one_day_overdue_interrupts_owner(offline_db):

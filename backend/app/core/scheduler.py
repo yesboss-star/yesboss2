@@ -309,11 +309,64 @@ async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str =
     return True
 
 
+# kind: (title, message, title for several tasks, wording of the Cliq webhook reminder)
+_DEADLINE_WORDING = {
+    "due_soon": ("Task Due Tomorrow", "Task '{}' is due tomorrow", "{} tasks are due tomorrow", "upcoming"),
+    "due_3_days": ("Task Due in 3 Days", "Task '{}' is due in 3 days", "{} tasks are due in 3 days", "upcoming"),
+    "overdue": ("Task Overdue", "Task '{}' is overdue!", "{} tasks are overdue", "overdue"),
+}
+REMINDER_ROW_LIMIT = 6  # tasks named in one message; the rest are counted
+
+
+async def _send_deadline_reminders(db, tasks: list[dict], kind: str, flags: dict, skip_for) -> None:
+    """One reminder per person: a single task is named as before, several are rolled into one message, so a bulk
+    import of old to-dos cannot send a reminder for each. Each task is marked with `flags` once it is covered."""
+    from ..core.notification_service import create_and_deliver
+    from ..core.zoho.taz import send_reminder, send_task_reminder
+
+    title, single, several, taz_kind = _DEADLINE_WORDING[kind]
+    by_person: dict[tuple[str, str], list[dict]] = {}
+    for task in tasks:
+        assignee = _first_assignee(task)
+        if assignee:
+            by_person.setdefault((task.get("organization_id", ""), assignee), []).append(task)
+
+    for (org_id, assignee), mine in by_person.items():
+        if len(mine) == 1:
+            task = mine[0]
+            heading = title
+            message = single.format(task.get("title"))
+            link = f"/tasks/{task.get('_id')}"
+            metadata = {"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))}
+        else:
+            heading = several.format(len(mine))
+            lines = [f"• {t.get('title') or 'Untitled task'}" for t in mine[:REMINDER_ROW_LIMIT]]
+            if len(mine) > REMINDER_ROW_LIMIT:
+                lines.append(f"… and {len(mine) - REMINDER_ROW_LIMIT} more")
+            message = "\n".join(lines)
+            link = "/dashboard/task"
+            metadata = {"task_ids": [str(t.get("_id", "")) for t in mine]}
+        # skip the bot only if the assigner's own account reminds about every one of these
+        skip = ("cliq",) if all(skip_for(t) for t in mine) else ()
+        await create_and_deliver(
+            user_id=assignee, org_id=org_id, type="task_deadline", title=heading, message=message,
+            link=link, metadata=metadata, skip_channels=skip,
+        )
+        if len(mine) == 1:
+            asyncio.create_task(send_task_reminder(
+                task_title=mine[0].get("title", ""), due_date=str(mine[0].get("due_date", ""))[:10],
+                assignee_email=assignee, task_id=str(mine[0].get("_id", "")), reminder_type=taz_kind,
+            ))
+        else:
+            asyncio.create_task(send_reminder(message, title=heading, assignee_email=assignee))
+        for task in mine:
+            db.tasks.update_one({"_id": task["_id"]}, {"$set": dict(flags)})
+
+
 async def check_deadline_reminders():
     try:
         from ..agents.task_interaction_agent import personal_reminders_cover
         from ..core.database import get_database
-        from ..core.notification_service import create_and_deliver
 
         db = get_database()
         if db is None:
@@ -334,30 +387,8 @@ async def check_deadline_reminders():
             "deadline_reminded_1day": {"$ne": True},
         }))
 
-        for task in tasks_due_soon:
-            assignee_id = _first_assignee(task)
-            if not assignee_id:
-                continue
-            await create_and_deliver(
-                user_id=assignee_id,
-                org_id=task.get("organization_id", ""),
-                type="task_deadline",
-                title="Task Due Tomorrow",
-                message=f"Task '{task.get('title')}' is due tomorrow",
-                link=f"/tasks/{task.get('_id')}",
-                metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
-                skip_channels=_no_bot_dm(task),
-            )
-            from ..core.zoho.taz import send_task_reminder as taz_remind
-            asyncio.create_task(taz_remind(
-                task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
-                assignee_email=assignee_id, task_id=str(task.get("_id", "")), reminder_type="upcoming",
-            ))
-
-            db.tasks.update_one(
-                {"_id": task["_id"]},
-                {"$set": {"deadline_reminded_1day": True}},
-            )
+        await _send_deadline_reminders(
+            db, tasks_due_soon, "due_soon", {"deadline_reminded_1day": True}, _no_bot_dm)
 
         tasks_due_3 = list(db.tasks.find({
             "due_date": {"$gte": tomorrow, "$lte": in_3_days},
@@ -365,29 +396,8 @@ async def check_deadline_reminders():
             "deadline_reminded_3day": {"$ne": True},
         }))
 
-        for task in tasks_due_3:
-            assignee_id = _first_assignee(task)
-            if not assignee_id:
-                continue
-            await create_and_deliver(
-                user_id=assignee_id,
-                org_id=task.get("organization_id", ""),
-                type="task_deadline",
-                title="Task Due in 3 Days",
-                message=f"Task '{task.get('title')}' is due in 3 days",
-                link=f"/tasks/{task.get('_id')}",
-                metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
-                skip_channels=_no_bot_dm(task),
-            )
-            from ..core.zoho.taz import send_task_reminder as taz_remind
-            asyncio.create_task(taz_remind(
-                task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
-                assignee_email=assignee_id, task_id=str(task.get("_id", "")), reminder_type="upcoming",
-            ))
-            db.tasks.update_one(
-                {"_id": task["_id"]},
-                {"$set": {"deadline_reminded_3day": True}},
-            )
+        await _send_deadline_reminders(
+            db, tasks_due_3, "due_3_days", {"deadline_reminded_3day": True}, _no_bot_dm)
 
         tasks_overdue = list(db.tasks.find({
             "due_date": {"$gt": "", "$lt": now},
@@ -395,29 +405,8 @@ async def check_deadline_reminders():
             "overdue_notified": {"$ne": True},
         }))
 
-        for task in tasks_overdue:
-            assignee_id = _first_assignee(task)
-            if not assignee_id:
-                continue
-            await create_and_deliver(
-                user_id=assignee_id,
-                org_id=task.get("organization_id", ""),
-                type="task_deadline",
-                title="Task Overdue",
-                message=f"Task '{task.get('title')}' is overdue!",
-                link=f"/tasks/{task.get('_id')}",
-                metadata={"task_id": str(task.get("_id", "")), "due_date": str(task.get("due_date", ""))},
-                skip_channels=_no_bot_dm(task),
-            )
-            from ..core.zoho.taz import send_task_reminder as taz_remind
-            asyncio.create_task(taz_remind(
-                task_title=task.get("title", ""), due_date=str(task.get("due_date", ""))[:10],
-                assignee_email=assignee_id, task_id=str(task.get("_id", "")), reminder_type="overdue",
-            ))
-            db.tasks.update_one(
-                {"_id": task["_id"]},
-                {"$set": {"overdue_notified": True, "overdue_notified_at": now_dt}},
-            )
+        await _send_deadline_reminders(
+            db, tasks_overdue, "overdue", {"overdue_notified": True, "overdue_notified_at": now_dt}, _no_bot_dm)
 
         # The owner is interrupted only for what needs them (core/owner_alerts.py): a high or critical task a day or more
         # overdue, or one blocked for a day, and at most a few a day. Everything else waits in the morning digest.
@@ -908,6 +897,7 @@ async def sync_zoho_tasks():
 
         from ..core.database import get_database
         from ..core.zoho import ZohoMailTasks, ZohoOAuth
+        from ..core.zoho.mail_tasks import ZohoTasksIncomplete
 
         db = get_database()
         if db is None:
@@ -942,7 +932,13 @@ async def sync_zoho_tasks():
             if not last_sync:
                 last_sync = "2000-01-01T00:00:00+05:30"
 
-            zoho_tasks = await zmt.list_personal_tasks(token, since=last_sync)
+            complete = True
+            try:
+                zoho_tasks = await zmt.list_personal_tasks(token, since=last_sync)
+            except ZohoTasksIncomplete as e:
+                # import what was read, but leave last_task_sync_at so the rest is asked for again
+                logger.warning(f"Zoho task list incomplete for {user_id}: {e}")
+                zoho_tasks, complete = e.tasks, False
             assignee = assignee_of_user(db, user_id)
             imported: list[dict] = []
             for zt in zoho_tasks:
@@ -999,10 +995,11 @@ async def sync_zoho_tasks():
 
             await announce_zoho_imports(user_id, org_id, imported)
 
-            db.zoho_tokens.update_one(
-                {"user_id": user_id},
-                {"$set": {"last_task_sync_at": now_iso}},
-            )
+            if complete:
+                db.zoho_tokens.update_one(
+                    {"user_id": user_id},
+                    {"$set": {"last_task_sync_at": now_iso}},
+                )
     except Exception as e:
         logger.warning(f"Zoho task sync error: {e}")
 
