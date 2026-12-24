@@ -13,7 +13,32 @@ export interface OrgMember {
   department: string;
   manager_email?: string;
   title?: string;
+  /** "primary" for the primary owner, "co" for a co-owner, null for everyone else */
+  owner?: "primary" | "co" | null;
+  /** false until the person has signed up; an owner cannot be made from someone without an account */
+  has_account?: boolean;
+  /** an owner who has an account but no row on the org chart list (shown on the chart, nothing to edit or remove) */
+  virtual?: boolean;
+  /** has no manager set (or the manager left the chart), so the chart shows them under the primary owner */
+  unplaced?: boolean;
   children?: OrgMember[];
+}
+
+/** What the signed-in person may do on the org chart, as the server decides it. */
+export interface OrgViewer {
+  is_owner: boolean;
+  is_primary: boolean;
+}
+
+/** The server's own words ("Only the primary owner can remove another owner.") beat a generic failure message. */
+async function failureOf(response: Response, fallback: string): Promise<Error> {
+  try {
+    const body = await response.json();
+    if (typeof body?.detail === "string" && body.detail) return new Error(body.detail);
+  } catch {
+    // no readable body
+  }
+  return new Error(fallback);
 }
 
 /** What happened to each address when the owner invited people by email. */
@@ -33,6 +58,7 @@ export interface MemberIntegrationStatus {
 interface OrgChartState {
   tree: OrgMember[];
   members: OrgMember[];
+  viewer: OrgViewer;
   loading: boolean;
   error: string | null;
   memberStatus: MemberIntegrationStatus[];
@@ -51,12 +77,17 @@ interface OrgChartState {
   inviteByEmail: (people: { email: string; name?: string }[], orgId?: string, message?: string) => Promise<InviteResult>;
   updateMember: (memberId: string, data: Partial<OrgMember>, orgId?: string) => Promise<void>;
   deleteMember: (memberId: string, orgId?: string) => Promise<void>;
+  /** Any owner can make a co-owner. They get the owner view. */
+  makeOwner: (memberId: string, orgId?: string) => Promise<void>;
+  /** Only the primary owner can take owner access away. */
+  makeEmployee: (memberId: string, orgId?: string) => Promise<void>;
 }
 
 export const useOrgChartStore = create<OrgChartState>()(
   (set, get) => ({
     tree: [],
     members: [],
+    viewer: { is_owner: false, is_primary: false },
     loading: false,
     error: null,
     memberStatus: [],
@@ -79,6 +110,7 @@ export const useOrgChartStore = create<OrgChartState>()(
         set({
           tree: (result.tree || []).map(normalize),
           members: (result.members || []).map(normalize),
+          viewer: result.viewer || { is_owner: false, is_primary: false },
           loading: false,
         });
       } catch (error: any) {
@@ -188,13 +220,25 @@ export const useOrgChartStore = create<OrgChartState>()(
           method: "DELETE",
           headers: getAuthHeaders(),
         });
-        if (!response.ok) throw new Error("Failed to delete member");
+        if (!response.ok) throw await failureOf(response, "Failed to delete member");
         await get().fetchOrgTree(orgId);
         set({ loading: false });
       } catch (error: any) {
         set({ error: error.message, loading: false });
         throw error;
       }
+    },
+
+    makeOwner: async (memberId, orgId?: string) => {
+      const response = await fetch(`${API_URL}/org-chart/members/${memberId}/make-owner`, { method: "POST", headers: getAuthHeaders() });
+      if (!response.ok) throw await failureOf(response, "Could not make this person an owner.");
+      await get().fetchOrgTree(orgId); // the chart always reads back from the database
+    },
+
+    makeEmployee: async (memberId, orgId?: string) => {
+      const response = await fetch(`${API_URL}/org-chart/members/${memberId}/make-employee`, { method: "POST", headers: getAuthHeaders() });
+      if (!response.ok) throw await failureOf(response, "Could not take owner access away.");
+      await get().fetchOrgTree(orgId);
     },
 
     fetchMemberStatus: async (orgId?: string) => {

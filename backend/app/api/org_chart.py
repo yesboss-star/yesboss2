@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from ..core.database import get_database
 from ..core.config import settings
 from ..core.email_service import is_email_configured, send_org_invite_email
+from ..core.firebase_admin import set_custom_user_claims
 from ..dependencies.auth import get_current_user
 from ..dependencies.scope import user_email, user_id
 
@@ -22,6 +23,91 @@ def get_user_org_id(user) -> str | None:
     if hasattr(user, 'user_metadata') and user.user_metadata:
         return user.user_metadata.get("organization_id")
     return None
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Who is an owner. The primary owner and every co-owner can open the owner view. Only owners may change the org chart.
+# The primary owner can make anyone a co-owner; a co-owner can make more co-owners. Taking owner access away again,
+# or removing an owner, is the primary owner's call, and nobody can touch the primary owner.
+# ---------------------------------------------------------------------------------------------------------------------
+def _lower(value) -> str:
+    return str(value or "").strip().lower()
+
+
+def _owner_refs(org: dict) -> tuple[set[str], set[str]]:
+    """(primary refs, co-owner refs) of a company, lower-cased. A ref is a uid or an email address."""
+    primary = {_lower(org.get("owner_id"))} - {""}
+    co = {_lower(x) for x in (org.get("co_owners") or [])} - {""}
+    return primary, co
+
+
+def _account_of(db, email: str) -> dict | None:
+    """The sign-up account (users record) behind an org chart email, or None if they have not signed up yet."""
+    email = _lower(email)
+    if not email:
+        return None
+    return db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}, "uid": {"$exists": True}})
+
+
+def _owner_kind(org: dict, email: str, uid: str | None) -> str | None:
+    primary, co = _owner_refs(org)
+    refs = {_lower(email), _lower(uid)} - {""}
+    if refs & primary:
+        return "primary"
+    if refs & co:
+        return "co"
+    return None
+
+
+def _is_primary_owner(org: dict, user) -> bool:
+    return _owner_kind(org, user_email(user) or "", user_id(user)) == "primary"
+
+
+def _audit(db, action: str, actor, org_id: str, detail: str) -> None:
+    """Who changed the org chart, and what they did. Read it back from the audit_log collection."""
+    who = user_email(actor) or user_id(actor) or "unknown"
+    logger.info("org chart %s by %s in %s: %s", action, who, org_id, detail)
+    try:
+        db.audit_log.insert_one({
+            "action": f"org_chart.{action}", "uid": user_id(actor), "actor_email": user_email(actor),
+            "organization_id": org_id, "detail": detail, "timestamp": datetime.utcnow().isoformat(),
+        })
+    except Exception as e:  # the change itself must not fail because the log could not be written
+        logger.warning("org chart audit write failed: %s", e)
+
+
+def _set_role(db, account: dict, role: str) -> None:
+    """The role lives in two places (the profile and the sign-in claim). Both move or neither does."""
+    uid = account["uid"]
+    before = {"role": account.get("role"), "updated_at": account.get("updated_at")}
+    db.users.update_one({"uid": uid}, {"$set": {"role": role, "updated_at": datetime.utcnow().isoformat()}})
+    try:
+        set_custom_user_claims(uid, {"role": role})
+    except Exception as e:
+        db.users.update_one({"uid": uid}, {"$set": before})
+        logger.warning("Could not set the %s role claim for %s: %s", role, uid, e)
+        raise HTTPException(status_code=500, detail="Could not change that person's role. Nothing was changed.")
+
+
+def _member_row(db, member_id: str) -> dict | None:
+    """The org chart person behind an id. An owner with an account but no chart row is shown on the chart under the id
+    "owner:<uid>"; that one has no row of its own, so it is built from the account (and marked virtual)."""
+    if str(member_id).startswith("owner:"):
+        uid = str(member_id).split(":", 1)[1]
+        user = db.users.find_one({"uid": uid}, {"email": 1, "full_name": 1})
+        org = db.organizations.find_one({"$or": [{"owner_id": uid}, {"co_owners": uid}]}, {"_id": 1})
+        if not user or not org:
+            return None
+        return {"_id": member_id, "organization_id": str(org["_id"]), "email": user.get("email") or "",
+                "full_name": user.get("full_name") or "", "virtual": True}
+    if not ObjectId.is_valid(str(member_id)):
+        return None
+    return db.org_chart_members.find_one({"_id": ObjectId(member_id)})
+
+
+def _drop_owner_refs(co_owners: list, uid: str, email: str) -> list:
+    gone = {_lower(uid), _lower(email)} - {""}
+    return [c for c in co_owners if _lower(c) not in gone]
+
 
 class OrgMemberCreate(BaseModel):
     email: str
@@ -218,6 +304,7 @@ async def upload_org_chart(
         logger.error(f"Org chart upload error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to process file: {str(e)}")
 
+    _audit(db, "upload", current_user, org_id, f"sheet {filename}: {inserted} people added or updated")
     invites_queued = _queue_invites(db, org_id, current_user, uploaded_people) if send_invites else 0
     return {"inserted": inserted, "errors": errors, "total": inserted + len(errors), "invites_queued": invites_queued}
 
@@ -257,6 +344,7 @@ async def add_org_member(
 
     result = db.org_chart_members.insert_one(doc)
     doc["_id"] = str(result.inserted_id)
+    _audit(db, "add_member", current_user, org_id, f"added {doc['email']}")
     invites_queued = _queue_invites(db, org_id, current_user, [(doc["email"], doc["full_name"])]) if member.send_invite else 0
     return {"member": doc, "invites_queued": invites_queued}
 
@@ -345,11 +433,25 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
     for m in members:
         m["_id"] = str(m["_id"])
 
+    # Who is an owner, and who has an account. The screen shows an "Owner" tag and decides which buttons to offer.
+    org = db.organizations.find_one({"_id": ObjectId(org_id)}) if ObjectId.is_valid(str(org_id)) else None
+    org = org or {}
+    emails = [_lower(m.get("email")) for m in members if m.get("email")]
+    accounts: dict[str, dict] = {}
+    if emails:
+        for u in db.users.find({"uid": {"$exists": True}, "$or": [{"email": {"$in": emails}}, {"organization_id": str(org_id)}]}, {"uid": 1, "email": 1}):
+            accounts[_lower(u.get("email"))] = u
+    me = user_email(current_user) or ""
+    viewer_kind = _owner_kind(org, me, user_id(current_user))
+
     member_map = {}
     name_map = {}
     for m in members:
         email = m["email"].strip().lower()
+        account = accounts.get(email)
         member_map[email] = {
+            "owner": _owner_kind(org, email, (account or {}).get("uid")),
+            "has_account": bool(account),
             "id": m["_id"],
             "email": m["email"],
             "full_name": m["full_name"],
@@ -362,6 +464,28 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
         name_key = m["full_name"].strip().lower()
         if name_key not in name_map:
             name_map[name_key] = email
+
+    # An owner with an account but no row on the chart still belongs on it (otherwise the owner you are looking for is missing).
+    for ref in [org.get("owner_id"), *(org.get("co_owners") or [])]:
+        if not ref:
+            continue
+        who = db.users.find_one({"$or": [{"uid": ref}, {"email": _lower(ref)}]}, {"uid": 1, "email": 1, "full_name": 1})
+        key = _lower((who or {}).get("email"))
+        if not who or not key or key in member_map:
+            continue
+        member_map[key] = {
+            "owner": _owner_kind(org, key, who.get("uid")),
+            "has_account": True,
+            "virtual": True,
+            "id": f"owner:{who['uid']}",
+            "email": who["email"],
+            "full_name": (who.get("full_name") or "").strip() or who["email"].split("@")[0],
+            "role": "owner",
+            "department": "",
+            "title": "",
+            "manager_email": None,
+            "children": [],
+        }
 
     def find_manager(m_data: dict) -> str | None:
         """The key of this person's manager on the chart, or None when they have none (or it is not on the chart)."""
@@ -387,6 +511,8 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
     for email, boss in list(parents.items()):
         if boss == email:
             parents[email] = None                     # "reports to themselves" is no manager: they sit at the top
+        elif boss and member_map[email]["owner"] and member_map[boss]["owner"]:
+            parents[email] = None                     # owners sit side by side at the top; they do not report to each other
     for email in parents:
         seen, cur = {email}, parents[email]
         while cur is not None:
@@ -395,6 +521,15 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
                 break
             seen.add(cur)
             cur = parents.get(cur)
+
+    # Someone with no manager (or one who is no longer on the chart) is shown under the primary owner, so nobody floats
+    # loose at the top. Their own record is not changed, and they move back by themselves once a manager is set.
+    primary_key = next((e for e, d in member_map.items() if d["owner"] == "primary"), None)
+    if primary_key:
+        for email in parents:
+            if parents[email] is None and email != primary_key and not member_map[email]["owner"]:
+                parents[email] = primary_key
+                member_map[email]["unplaced"] = True
 
     roots = []
     for email, m_data in member_map.items():
@@ -414,7 +549,9 @@ async def get_org_tree(organization_id: str | None = None, current_user = Depend
     return {
         "tree": roots,
         "members": list(member_map.values()),
-        "total": len(members)
+        "total": len(member_map),
+        # what this viewer may do: any owner can add, remove and make owners; only the primary owner can take owner access away
+        "viewer": {"is_owner": viewer_kind is not None, "is_primary": viewer_kind == "primary"},
     }
 
 @router.get("/members/search")
@@ -535,11 +672,13 @@ async def update_org_member(
 
     from ..dependencies.scope import is_org_owner
 
-    member = db.org_chart_members.find_one({"_id": ObjectId(member_id)})
+    member = _member_row(db, member_id)
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     if not await is_org_owner(db, member.get("organization_id"), current_user):
         raise HTTPException(status_code=403, detail="Access denied")
+    if member.get("virtual"):
+        raise HTTPException(status_code=400, detail="This owner is not on the org chart list, so there is nothing to edit here.")
 
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
@@ -572,6 +711,7 @@ async def update_org_member(
         {"$set": update_data}
     )
 
+    _audit(db, "update_member", current_user, org_id, f"edited {old_email}: {', '.join(sorted(k for k in update_data if k != 'updated_at')) or 'nothing'}")
     moved: dict[str, int] = {}
     if new_email and old_email:
         moved = cascade_member_email(db, org_id, old_email, new_email)
@@ -593,14 +733,121 @@ async def delete_org_member(member_id: str, current_user = Depends(get_current_u
 
     from ..dependencies.scope import is_org_owner
 
-    member = db.org_chart_members.find_one({"_id": ObjectId(member_id)})
+    member = _member_row(db, member_id)
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
-    if not await is_org_owner(db, member.get("organization_id"), current_user):
+    org_id = member.get("organization_id")
+    if not await is_org_owner(db, org_id, current_user):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    org = db.organizations.find_one({"_id": ObjectId(org_id)}) or {}
+    email = member.get("email") or ""
+    account = _account_of(db, email)
+    kind = _owner_kind(org, email, (account or {}).get("uid"))
+    if member.get("virtual"):
+        raise HTTPException(status_code=400, detail="This owner is not on the org chart list. Use Make employee to take their owner access away.")
+    if kind == "primary":
+        raise HTTPException(status_code=400, detail="The primary owner cannot be removed.")
+    if kind == "co" and not _is_primary_owner(org, current_user):
+        raise HTTPException(status_code=403, detail="Only the primary owner can remove another owner.")
+
     db.org_chart_members.delete_one({"_id": ObjectId(member_id)})
+
+    # Removing someone also ends their access to the company (unless they are still listed on the chart another time).
+    # Their tasks and goals stay where they are. An owner is taken off the owner list and goes back to employee.
+    still_listed = db.org_chart_members.find_one({"organization_id": org_id, "email": {"$regex": f"^{re.escape(_lower(email))}$", "$options": "i"}})
+    if account and not still_listed:
+        if kind == "co":
+            db.organizations.update_one(
+                {"_id": ObjectId(org_id)},
+                {"$set": {"co_owners": _drop_owner_refs(org.get("co_owners") or [], account["uid"], email), "updated_at": datetime.utcnow()}},
+            )
+            _set_role(db, account, "employee")
+        if str(account.get("organization_id") or "") == str(org_id):
+            db.users.update_one({"uid": account["uid"]}, {"$set": {"organization_id": None, "updated_at": datetime.utcnow().isoformat()}})
+    _audit(db, "remove_member", current_user, org_id, f"removed {_lower(email)}" + (" (was an owner)" if kind == "co" else ""))
     return {"success": True}
+
+
+@router.post("/members/{member_id}/make-owner")
+async def make_member_owner(member_id: str, current_user = Depends(get_current_user)):
+    """The primary owner or any co-owner can make someone else a co-owner. They get the owner view."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    from ..dependencies.scope import is_org_owner
+
+    member = _member_row(db, member_id)
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+    org_id = member.get("organization_id")
+    if not await is_org_owner(db, org_id, current_user):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    org = db.organizations.find_one({"_id": ObjectId(org_id)})
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    email = member.get("email") or ""
+    account = _account_of(db, email)
+    if not account:
+        raise HTTPException(status_code=409, detail="This person has not signed up yet. They need an account first.")
+    if account.get("organization_id") and str(account["organization_id"]) != str(org_id):
+        raise HTTPException(status_code=409, detail="This person belongs to another company.")
+    if _owner_kind(org, email, account["uid"]):
+        return {"success": True, "owner": _owner_kind(org, email, account["uid"]), "changed": False}
+
+    co_owners = list(org.get("co_owners") or [])
+    co_owners.append(account["uid"])
+    db.organizations.update_one({"_id": ObjectId(org_id)}, {"$set": {"co_owners": co_owners, "updated_at": datetime.utcnow()}})
+    try:
+        _set_role(db, account, "owner")
+    except HTTPException:
+        db.organizations.update_one({"_id": ObjectId(org_id)}, {"$set": {"co_owners": org.get("co_owners") or []}})
+        raise
+    if not account.get("organization_id"):
+        db.users.update_one({"uid": account["uid"]}, {"$set": {"organization_id": org_id}})
+    _audit(db, "make_owner", current_user, org_id, f"made {_lower(email)} a co-owner")
+    return {"success": True, "owner": "co", "changed": True}
+
+
+@router.post("/members/{member_id}/make-employee")
+async def make_member_employee(member_id: str, current_user = Depends(get_current_user)):
+    """Only the primary owner can take owner access away from a co-owner. The primary owner can never be changed."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database not configured")
+
+    member = _member_row(db, member_id)
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+    org_id = member.get("organization_id")
+    org = db.organizations.find_one({"_id": ObjectId(org_id)})
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if not _is_primary_owner(org, current_user):
+        raise HTTPException(status_code=403, detail="Only the primary owner can take owner access away.")
+
+    email = member.get("email") or ""
+    account = _account_of(db, email)
+    kind = _owner_kind(org, email, (account or {}).get("uid"))
+    if kind == "primary":
+        raise HTTPException(status_code=400, detail="The primary owner cannot be changed.")
+    if kind != "co" or not account:
+        return {"success": True, "owner": None, "changed": False}
+
+    co_before = list(org.get("co_owners") or [])
+    db.organizations.update_one(
+        {"_id": ObjectId(org_id)},
+        {"$set": {"co_owners": _drop_owner_refs(co_before, account["uid"], email), "updated_at": datetime.utcnow()}},
+    )
+    try:
+        _set_role(db, account, "employee")
+    except HTTPException:
+        db.organizations.update_one({"_id": ObjectId(org_id)}, {"$set": {"co_owners": co_before}})
+        raise
+    _audit(db, "make_employee", current_user, org_id, f"made {_lower(email)} an employee")
+    return {"success": True, "owner": None, "changed": True}
 
 
 # Common role titles used as fallback suggestions

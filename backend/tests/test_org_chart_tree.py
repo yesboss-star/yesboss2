@@ -35,10 +35,21 @@ def chart(offline_db):
             db.org_chart_members.insert_many([_member(offline_db.org, *r) for r in rows])
 
         @staticmethod
-        def tree():
+        def raw_tree():
             result = asyncio.run(org_chart.get_org_tree(organization_id=offline_db.org, current_user=owner))
             json.dumps(jsonable_encoder(result))       # what FastAPI does with it: must not blow up
             return result
+
+        @classmethod
+        def tree(cls):
+            """The chart without the primary owner's own box. The owner has no row in these tests, so the chart draws them
+            as a virtual top node and puts everyone without a valid manager under them; the checks below are about how the
+            people they added are arranged, so that one box is lifted away and its people become the top row."""
+            result = cls.raw_tree()
+            top = []
+            for node in result["tree"]:
+                top += node["children"] if node.get("virtual") and node.get("owner") == "primary" else [node]
+            return {**result, "tree": top}
 
     return C
 
@@ -85,9 +96,12 @@ def test_a_longer_loop_is_broken_too(chart):
     assert sorted(_emails(chart.tree()["tree"])) == ["a@x.test", "b@x.test", "c@x.test"]
 
 
-def test_a_manager_who_is_not_on_the_chart_leaves_the_person_at_the_top(chart):
+def test_a_manager_who_is_not_on_the_chart_puts_the_person_under_the_primary_owner(chart):
     chart.add(("a@x.test", "ghost@elsewhere.test"),)
-    assert _emails(chart.tree()["tree"]) == ["a@x.test"]
+    top = chart.raw_tree()["tree"]
+    assert len(top) == 1 and top[0]["owner"] == "primary"                  # the owner is the top of the chart
+    assert [c["email"] for c in top[0]["children"]] == ["a@x.test"]        # nobody floats loose beside them
+    assert top[0]["children"][0]["unplaced"] is True
 
 
 # ---------------------------------------------------------------- not saving it in the first place

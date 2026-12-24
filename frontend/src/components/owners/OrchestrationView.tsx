@@ -1,6 +1,7 @@
 "use client";
 
 import MemberEmailEditor from "@/components/owners/MemberEmailEditor";
+import OrgChartCanvas from "@/components/owners/OrgChartCanvas";
 import { useEffect, useState, useRef } from "react";
 import { useOrgChartStore, OrgMember } from "@/stores/orgChartStore";
 import { useTaskStore } from "@/stores/taskStore";
@@ -13,8 +14,6 @@ import {
   UserPlus,
   Mail,
   Loader2,
-  Plus,
-  Minus,
   Trash2,
   Send,
   ArrowRight,
@@ -27,6 +26,7 @@ import {
   Building2,
   ChevronDown,
   Check,
+  ShieldCheck,
 } from "lucide-react";
 import {
   Card,
@@ -64,131 +64,8 @@ function getRoleColor(role: string) {
   }
 }
 
-function TreeNode({
-  node,
-  onAdd,
-  onDelete,
-  onSelect,
-  statusMap,
-  filter,
-}: {
-  node: OrgMember;
-  onAdd: (parentEmail: string) => void;
-  onDelete: (memberId: string) => void;
-  onSelect: (member: OrgMember) => void;
-  statusMap?: Map<string, { integrated: boolean }>;
-  filter?: "all" | "integrated" | "not";
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const hasChildren = node.children && node.children.length > 0;
-  const st = statusMap?.get(node.email?.toLowerCase() || "");
-  const isIntegrated = st?.integrated === true;
-  const isDimmed = filter === "integrated" ? !isIntegrated : filter === "not" ? isIntegrated : false;
-
-  const isRoot =
-    node.role?.toLowerCase() === "ceo" ||
-    node.role?.toLowerCase() === "founder" ||
-    node.role?.toLowerCase() === "owner";
-
-  return (
-    <div className="flex items-start">
-      <div className="relative group flex-shrink-0">
-        <div
-          onClick={() => onSelect(node)}
-          className={`relative w-52 p-3 rounded-xl border transition-all duration-200 cursor-pointer hover:shadow-lg hover:border-primary/30 ${isDimmed ? "opacity-40 grayscale" : ""} ${
-            isRoot
-              ? "bg-gradient-to-br from-primary/10 to-purple-500/10 border-primary/30 shadow-md"
-              : "bg-surface/80 border-border/50 hover:bg-surface"
-          }`}
-        >
-          {/* Integration dot */}
-          <div
-            className={`absolute -top-1 -left-1 w-3 h-3 rounded-full border-2 border-background shadow-sm ${isIntegrated ? "bg-emerald-500" : "bg-gray-400"} ${isDimmed ? "opacity-50" : ""}`}
-            title={isIntegrated ? "Integrated" : "Not integrated"}
-          />
-          {/* Role + Department badges */}
-          <div className="flex items-center gap-1.5 flex-wrap mb-2.5">
-            <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${getRoleColor(node.role)}`}>
-              {node.role}
-            </span>
-            {node.department && (
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface border border-border/50 text-text-muted">
-                {node.department}
-              </span>
-            )}
-          </div>
-          {/* Avatar + Name + Email */}
-          <div className="flex items-center gap-3">
-            <div
-              className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm ${
-                isRoot
-                  ? "bg-gradient-to-br from-primary to-purple-500"
-                  : "bg-gradient-to-br from-primary/30 to-purple-500/30"
-              }`}
-            >
-              <span className="text-sm font-bold text-white">{node.full_name?.charAt(0) || "?"}</span>
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold truncate">{node.full_name}</p>
-              <p className="text-[10px] text-text-muted truncate">{node.email}</p>
-            </div>
-          </div>
-          {/* Hover actions */}
-          <div className="absolute -top-1.5 -right-1.5 flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              onClick={(e) => { e.stopPropagation(); onAdd(node.email); }}
-              className="w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center hover:bg-primary/80 transition-all hover:scale-110 cursor-pointer shadow-sm"
-              title="Add direct report"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-            <button
-              onClick={(e) => { e.stopPropagation(); onDelete(node.id); }}
-              className="w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center hover:bg-rose-600 transition-all hover:scale-110 cursor-pointer shadow-sm"
-              title="Remove member"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-          {/* Expand/Collapse */}
-          {hasChildren && (
-            <button
-              onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}
-              className="absolute -right-2 top-1/2 -translate-y-1/2 translate-x-full w-5 h-5 rounded-full bg-surface border border-border flex items-center justify-center hover:bg-primary/10 hover:border-primary/30 transition-all z-10 cursor-pointer shadow-sm"
-              title={expanded ? "Collapse" : "Expand"}
-            >
-              {expanded ? (
-                <Minus className="w-3 h-3 text-text-muted" />
-              ) : (
-                <Plus className="w-3 h-3 text-primary" />
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Children */}
-      {hasChildren && expanded && (
-        <div className="flex items-stretch ml-1">
-          <div className="w-4 flex items-center">
-            <div className="h-px bg-border/60 w-full" />
-          </div>
-          <div className="border-l-2 border-border/60 pl-4 flex flex-col gap-2">
-            {node.children!.map((child, i) => (
-              <div key={child.id || i} className="relative">
-                <div className="absolute left-0 top-1/2 -translate-x-full w-4 h-px bg-border/60" />
-                <TreeNode node={child} onAdd={onAdd} onDelete={onDelete} onSelect={onSelect} statusMap={statusMap} filter={filter} />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function OrchestrationView() {
-  const { tree, members, loading, fetchOrgTree, uploadFile, addMember, deleteMember, memberStatus, statusLoading, provider, fetchMemberStatus, sendReminder } =
+  const { tree, members, loading, fetchOrgTree, uploadFile, addMember, deleteMember, makeOwner, makeEmployee, viewer, memberStatus, statusLoading, provider, fetchMemberStatus, sendReminder } =
     useOrgChartStore();
   const { organization } = useOrganizationStore();
   const { user } = useAuth();
@@ -454,9 +331,32 @@ export default function OrchestrationView() {
     if (!memberToRemove) return;
     const { id } = memberToRemove;
     setMemberToRemove(null);
-    await deleteMember(id, organization?.id);
+    try {
+      await deleteMember(id, organization?.id);
+      setRoleError(null);
+      if (selectedMember?.id === id) setSelectedMember(null);
+    } catch (e) {
+      setRoleError(e instanceof Error ? e.message : "Could not remove this person.");
+    }
     fetchMemberStatus(organization?.id);
   };
+
+  // making someone an owner (or an employee again) saves to the database at once, then the chart reloads from it
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const changeOwnerAccess = async (member: OrgMember, toOwner: boolean) => {
+    setRoleBusy(true);
+    setRoleError(null);
+    try {
+      await (toOwner ? makeOwner : makeEmployee)(member.id, organization?.id);
+    } catch (e) {
+      setRoleError(e instanceof Error ? e.message : "Could not change this person's access.");
+    } finally {
+      setRoleBusy(false);
+    }
+  };
+  // the side panel shows the freshest copy of the person (the chart reloads after every change)
+  const panelMember = selectedMember ? members.find((m) => m.id === selectedMember.id) ?? selectedMember : null;
 
   const getInitialView = () => {
     if (members.length === 0) return "empty";
@@ -596,21 +496,25 @@ export default function OrchestrationView() {
         </Card>
       ) : (
         <div className="flex items-center gap-3 mb-2">
-          <Button
-            onClick={() => setShowManualModal(true)}
-            size="sm"
-            className="cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4 mr-1" /> Add Member
-          </Button>
-          <Button
-            onClick={() => setShowUploadModal(true)}
-            variant="outline"
-            size="sm"
-            className="cursor-pointer"
-          >
-            <Upload className="w-4 h-4 mr-1" /> Upload CSV/Excel
-          </Button>
+          {viewer.is_owner && (
+            <>
+              <Button
+                onClick={() => setShowManualModal(true)}
+                size="sm"
+                className="cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 mr-1" /> Add Member
+              </Button>
+              <Button
+                onClick={() => setShowUploadModal(true)}
+                variant="outline"
+                size="sm"
+                className="cursor-pointer"
+              >
+                <Upload className="w-4 h-4 mr-1" /> Upload CSV/Excel
+              </Button>
+            </>
+          )}
           <Button
             onClick={() => setShowAssignModal(true)}
             variant="outline"
@@ -638,29 +542,26 @@ export default function OrchestrationView() {
               <Share2 className="w-5 h-5 text-primary" />
               <CardTitle>Organization Structure</CardTitle>
               <Badge variant="default" className="text-[10px] ml-2">
-                {tree.length} {tree.length === 1 ? "root" : "roots"}
+                {members.length} {members.length === 1 ? "person" : "people"}
               </Badge>
             </div>
             <CardDescription>
-              Hierarchical view of your team — who reports to whom
+              Who reports to whom. Click a person to see their details.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="overflow-x-auto pb-4">
-              <div className="flex flex-col gap-6 min-w-max">
-                {tree.map((rootNode, i) => (
-                  <TreeNode
-                    key={rootNode.id || i}
-                    node={rootNode}
-                    onAdd={handleAddChild}
-                    onDelete={handleDeleteMember}
-                    onSelect={setSelectedMember}
-                    statusMap={statusMap}
-                    filter={statusFilter}
-                  />
-                ))}
-              </div>
-            </div>
+            <OrgChartCanvas
+              tree={tree}
+              meEmail={user?.email}
+              canEdit={viewer.is_owner}
+              isPrimaryViewer={viewer.is_primary}
+              statusMap={statusMap}
+              filter={statusFilter}
+              selectedId={selectedMember?.id ?? null}
+              onSelect={setSelectedMember}
+              onAdd={handleAddChild}
+              onDelete={handleDeleteMember}
+            />
           </CardContent>
         </Card>
       )}
@@ -1116,12 +1017,42 @@ export default function OrchestrationView() {
                     </div>
                   </div>
                 )}
-                <MemberEmailEditor
-                  key={selectedMember.id}
-                  member={selectedMember}
-                  orgId={organization?.id}
-                  onChanged={(email) => setSelectedMember({ ...selectedMember, email })}
-                />
+                {panelMember && (
+                  <div className="p-3 rounded-xl bg-surface border border-border/50 space-y-2">
+                    <div className="flex items-center gap-3">
+                      <ShieldCheck className="w-4 h-4 text-text-muted flex-shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[10px] text-text-muted">Access</p>
+                        <p className="text-sm font-medium">
+                          {panelMember.owner === "primary" ? "Primary owner" : panelMember.owner === "co" ? "Owner (sees the owner view)" : "Employee"}
+                        </p>
+                      </div>
+                    </div>
+                    {viewer.is_owner && !panelMember.owner && (
+                      panelMember.has_account ? (
+                        <Button size="sm" onClick={() => void changeOwnerAccess(panelMember, true)} disabled={roleBusy} className="cursor-pointer w-full">
+                          {roleBusy ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <ShieldCheck className="w-3 h-3 mr-1" />}Make owner
+                        </Button>
+                      ) : (
+                        <p className="text-xs text-text-muted">Not signed up yet. They need an account before they can be made an owner.</p>
+                      )
+                    )}
+                    {viewer.is_primary && panelMember.owner === "co" && (
+                      <Button size="sm" variant="outline" onClick={() => void changeOwnerAccess(panelMember, false)} disabled={roleBusy} className="cursor-pointer w-full">
+                        {roleBusy && <Loader2 className="w-3 h-3 animate-spin mr-1" />}Make employee
+                      </Button>
+                    )}
+                    {roleError && <p className="text-xs text-rose-400" role="alert">{roleError}</p>}
+                  </div>
+                )}
+                {viewer.is_owner && !selectedMember.virtual && (
+                  <MemberEmailEditor
+                    key={selectedMember.id}
+                    member={selectedMember}
+                    orgId={organization?.id}
+                    onChanged={(email) => setSelectedMember({ ...selectedMember, email })}
+                  />
+                )}
                 {selectedMember.department && (
                   <div className="flex items-center gap-3 p-3 rounded-xl bg-surface border border-border/50">
                     <Building2 className="w-4 h-4 text-text-muted flex-shrink-0" />
