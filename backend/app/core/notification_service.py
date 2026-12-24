@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from ..api.websocket import manager as ws_manager
 from ..core.database import get_database
 from ..core.email_service import is_email_configured, send_notification_email
+from ..core.recipients import has_account
 from ..core.ws_bridge import safe_ws
 
 logger = logging.getLogger("yesboss.notification_service")
@@ -120,6 +121,11 @@ def is_channel_enabled(prefs: dict, channel: str, notif_type: str) -> bool:
     return channel_prefs.get(notif_type, True)
 
 
+# Task notices that are not emailed to someone with an account, who sees them in YesBoss, Cliq and their to-do list.
+# Someone invited but not signed up has no such place, so is still emailed.
+NO_EMAIL_FOR_ACCOUNTS = ("task_assigned", "task_deadline")
+
+
 async def create_and_deliver(
     user_id: str,
     org_id: str,
@@ -173,6 +179,8 @@ async def create_and_deliver(
 
     if "email" not in skip and is_channel_enabled(prefs, "email", type) and is_email_configured():
         user_email = email or get_user_email(user_id)
+        if type in NO_EMAIL_FOR_ACCOUNTS and (has_account(db, user_id) or has_account(db, user_email)):
+            user_email = None
         if user_email and _check_email_rate_limit(org_id):
             absolute_link = _to_absolute_link(link)
             asyncio.create_task(asyncio.to_thread(

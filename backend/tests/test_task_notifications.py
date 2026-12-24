@@ -45,6 +45,7 @@ async def create(o, title="Ship the report", assignee=None):
 
 async def test_assignment_notifies_and_emails_the_assignee(offline_db):
     o = offline_db
+    o.db.users.delete_many({"email": o.emp})  # invited, not signed up: email is how they hear of it
     await create(o)
     assert o.db.notifications.count_documents({"type": "task_assigned", "user_id": {"$in": [o.emp, "emp-uid"]}}) >= 1
     assert await wait_until(lambda: any(o.emp in m["to"] for m in o.mail)), "assignee got no email"
@@ -60,6 +61,7 @@ async def test_assignment_email_does_not_go_to_unrelated_people(offline_db):
 
 async def test_task_title_markup_is_escaped_in_the_assignment_email(offline_db):
     o = offline_db
+    o.db.users.delete_many({"email": o.emp})  # only someone without an account is emailed an assignment
     await create(o, title='<a href="http://evil.test">Click to verify</a>')
     assert await wait_until(lambda: any(o.emp in m["to"] for m in o.mail))
     mails = [m for m in o.mail if o.emp in m["to"]]

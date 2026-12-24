@@ -30,6 +30,7 @@ from .owner_alerts import (
     group_for_digest,
     open_items_of,
 )
+from .recipients import is_current_member
 
 logger = logging.getLogger("yesboss.followups")
 
@@ -78,7 +79,7 @@ async def send_overdue_followups(db: Any, now: datetime | None = None) -> int:
     for task in db.tasks.find({"due_date": {"$gt": ""}, "status": {"$nin": list(DONE_STATUSES)}, "source": {"$ne": "daily_checkin"}}):
         org_id = task.get("organization_id") or ""
         who = _assignee(task)
-        if org_id and who and is_due_for_followup(task, now):
+        if org_id and who and is_due_for_followup(task, now) and is_current_member(db, org_id, who):
             by_person.setdefault((org_id, who), []).append(task)
 
     messaged = 0
@@ -166,7 +167,7 @@ async def send_manager_rollups(db: Any, now: datetime | None = None) -> int:
             await create_and_deliver(
                 user_id=mgr,
                 org_id=org_id,
-                type="task_deadline",
+                type="team_digest",
                 title=title.replace("Your daily digest", "Your team today", 1),
                 message=message,
                 link="/dashboard/task",

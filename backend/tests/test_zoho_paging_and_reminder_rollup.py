@@ -65,7 +65,7 @@ async def test_many_overdue_tasks_make_one_reminder(offline_db):
     sent = notifs(o.db, type="task_deadline")
     assert [n["title"] for n in sent] == ["30 tasks are overdue"]
     assert "and 24 more" in sent[0]["message"]
-    assert len([m for m in o.mail if o.emp in m["to"]]) == 1
+    assert not o.mail  # account holders are not emailed task reminders
     assert o.db.tasks.count_documents({"overdue_notified": True}) == 30
 
 

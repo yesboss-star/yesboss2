@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from ..core.deadline_history import record_change
+from ..core.recipients import is_current_member
 from ..utils.dates import google_due_change, normalize_due_date
 from ..utils.dates import parse_meeting_dt as _parse_meeting_dt
 
@@ -266,13 +267,15 @@ async def check_meeting_reminders():
 async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str = "tasks") -> bool:
     """Tell the owner now about one task or goal. False when there is no owner or today's interrupts are used up
     (the item is in the morning digest and tries again tomorrow)."""
-    from ..core.email_service import send_notification_email
     from ..core.notification_service import create_and_deliver
     from ..core.owner_alerts import take_interrupt_slot
 
     if item.get("source") == "daily_checkin":      # belt and braces: never interrupt the owner about their own check-in list
         return False
     org_id = item.get("organization_id", "")
+    assigned_to = _first_assignee(item)
+    if assigned_to and (item.get("assignee_email") or item.get("assignee_id")) and not is_current_member(db, org_id, assigned_to):
+        return False   # that person has been removed
     owner_id, owner_email = await get_org_owner_info(db, org_id)
     if not owner_id or not take_interrupt_slot(db, org_id, owner_id, now_dt):
         return False
@@ -290,22 +293,8 @@ async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str =
         message=text,
         link=link,
         email=owner_email,
-        skip_channels=("email",),  # the one email below carries the detail
+        skip_channels=("email",),  # no email for these: the morning digest is the owner's one mail
     )
-    if owner_email:
-        asyncio.create_task(asyncio.to_thread(
-            send_notification_email,
-            owner_email,
-            subject,
-            text,
-            link=link,
-            template_name="escalation_owner",
-            template_data={
-                "task_name": title,
-                "assignee": str(assignee),
-                "days_overdue": _days_overdue(item.get("due_date")) or 0,
-            },
-        ))
     return True
 
 
@@ -328,7 +317,7 @@ async def _send_deadline_reminders(db, tasks: list[dict], kind: str, flags: dict
     by_person: dict[tuple[str, str], list[dict]] = {}
     for task in tasks:
         assignee = _first_assignee(task)
-        if assignee:
+        if assignee and is_current_member(db, task.get("organization_id", ""), assignee):
             by_person.setdefault((task.get("organization_id", ""), assignee), []).append(task)
 
     for (org_id, assignee), mine in by_person.items():
@@ -479,7 +468,7 @@ async def check_goal_deadlines(db):
 
         for g in goals_due_soon:
             aid = _first_assignee(g)
-            if not aid:
+            if not aid or not is_current_member(db, g.get("organization_id", ""), aid):
                 continue
             await create_and_deliver(
                 user_id=aid,
@@ -507,7 +496,7 @@ async def check_goal_deadlines(db):
 
         for g in goals_due_3:
             aid = _first_assignee(g)
-            if not aid:
+            if not aid or not is_current_member(db, g.get("organization_id", ""), aid):
                 continue
             await create_and_deliver(
                 user_id=aid,
@@ -535,7 +524,7 @@ async def check_goal_deadlines(db):
 
         for g in goals_overdue:
             aid = _first_assignee(g)
-            if not aid:
+            if not aid or not is_current_member(db, g.get("organization_id", ""), aid):
                 continue
             await create_and_deliver(
                 user_id=aid,
@@ -1625,7 +1614,10 @@ async def check_personal_reminders(db, now_utc: datetime | None = None):
                 if not kind:
                     continue
 
-                for email in _assignee_emails(task):
+                members = [e for e in _assignee_emails(task) if is_current_member(db, task.get("organization_id", ""), e)]
+                if not members:
+                    continue
+                for email in members:
                     if await send_reminder_as_assigner(db, task, email, kind):
                         sent += 1
                 db.tasks.update_one({"_id": task["_id"]}, {"$set": {flag: True}})

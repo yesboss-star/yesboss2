@@ -54,7 +54,19 @@ async def test_assignment_notification_and_email(offline_db):
     await ns.create_and_deliver(o.emp, o.org, "task_assigned", "New task", "Do it", "/tasks/1", email=o.emp)
     await settle()
     assert len(notifs(o.db, type="task_assigned")) == 1
-    assert any(o.emp in m["to"] for m in o.mail)
+    assert not o.mail  # they have an account: the notice is in YesBoss, not their inbox
+
+
+async def test_task_notices_are_emailed_only_to_people_without_an_account(offline_db):
+    o = offline_db
+    invited = "invited@test.local"
+    for kind in ("task_assigned", "task_deadline"):
+        await ns.create_and_deliver(invited, o.org, kind, "Task", "Do it", "/tasks/1", email=invited)
+        await ns.create_and_deliver(o.emp, o.org, kind, "Task", "Do it", "/tasks/1")
+    await ns.create_and_deliver(o.emp, o.org, "owner_digest", "Your daily digest", "Late: 1", "/dashboard")
+    await settle()
+    assert sum(invited in m["to"] for m in o.mail) == 2
+    assert sum(o.emp in m["to"] for m in o.mail) == 1  # only the digest
 
 
 async def test_email_respects_user_preference_off(offline_db):
@@ -127,7 +139,7 @@ async def test_escalation_to_owner_for_high_priority_overdue(offline_db):
     await settle()
     esc = notifs(o.db, type="escalation_owner")
     assert len(esc) == 1 and esc[0]["user_id"] == o.owner_uid
-    assert any(o.owner_email in m["to"] for m in o.mail)
+    assert not any(o.owner_email in m["to"] for m in o.mail)  # the digest is the owner's one mail
 
 
 async def test_old_overdue_task_escalated_once(offline_db):
@@ -277,7 +289,7 @@ async def test_high_priority_one_day_overdue_interrupts_owner(offline_db):
     await sched.check_deadline_reminders()
     await settle()
     assert len(notifs(o.db, type="escalation_owner")) == 1
-    assert sum(o.owner_email in m["to"] for m in o.mail) == 1  # one email, not two
+    assert not any(o.owner_email in m["to"] for m in o.mail)
 
 
 async def test_owner_interrupts_are_capped_per_day(offline_db):
