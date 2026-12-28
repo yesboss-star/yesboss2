@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
-from ..dependencies.scope import is_org_owner
 from .zoho import crm
 
 
@@ -14,17 +12,6 @@ def get(db, org_id: str, user_id: str) -> dict[str, Any] | None:
     if not org_id or not user_id:
         return None
     return db.crm_connections.find_one({"organization_id": org_id, "user_id": user_id})
-
-
-async def owner_company(db, org_id: str, exclude_user: str = "") -> str:
-    """The Zoho company id of the CRM an owner of this YesBoss company has connected ("" when none has)."""
-    for conn in db.crm_connections.find({"organization_id": org_id}):
-        if conn.get("user_id") == exclude_user:
-            continue
-        who = SimpleNamespace(id=conn.get("user_id"), uid=conn.get("user_id"), email=conn.get("user_email", ""))
-        if await is_org_owner(db, org_id, who):
-            return str(conn.get("zgid") or "")
-    return ""
 
 
 def save(db, org_id: str, user_id: str, user_email: str, token_data: dict[str, Any], company: dict[str, str]) -> None:
@@ -66,8 +53,3 @@ async def forget(db, org_id: str | None = None, user_id: str = "", email: str = 
     if not who:
         return 0
     return await _drop(db, {"$or": who, **({"organization_id": str(org_id)} if org_id else {})})
-
-
-async def forget_other_companies(db, org_id: str, zgid: str) -> int:
-    """An owner connected a different CRM company: connections to the old one no longer belong here."""
-    return await _drop(db, {"organization_id": org_id, "zgid": {"$ne": zgid}})

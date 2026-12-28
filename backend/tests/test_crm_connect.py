@@ -1,4 +1,4 @@
-"""Zoho CRM connection: each person connects their own, read-only, and only within the owner's CRM company."""
+"""Zoho CRM connection: each person connects their own, read-only, whichever CRM account is theirs."""
 from types import SimpleNamespace
 
 import pytest
@@ -61,28 +61,11 @@ def test_token_is_only_ever_sent_to_zoho():
             crm.safe_api_domain(bad)
 
 
-async def test_owner_connects_first_then_employee_of_the_same_company(zoho):
+async def test_anyone_in_the_company_connects_their_own_crm_in_any_order(zoho):
     o = zoho
-    assert "Ask+your+company+owner" in connect(o, "emp-uid", "acme-1")
-    assert not companies(o) and o.revoked == ["rt-acme-1"]
-    assert "status=error" not in connect(o, o.owner_uid, "acme-2")
-    assert "status=error" not in connect(o, "emp-uid", "acme-3")
-    assert companies(o) == {o.owner_uid: "acme", "emp-uid": "acme"}
-
-
-async def test_employee_with_another_companys_crm_is_refused(zoho):
-    o = zoho
-    connect(o, o.owner_uid, "acme-1")
-    assert "different+company" in connect(o, "emp-uid", "other-1")
-    assert companies(o) == {o.owner_uid: "acme"} and "rt-other-1" in o.revoked
-
-
-async def test_owner_switching_company_drops_connections_to_the_old_one(zoho):
-    o = zoho
-    connect(o, o.owner_uid, "acme-1")
-    connect(o, "emp-uid", "acme-2")
-    connect(o, o.owner_uid, "newco-1")
-    assert companies(o) == {o.owner_uid: "newco"} and "rt-acme-2" in o.revoked
+    assert "status=error" not in connect(o, "emp-uid", "acme-1")  # before the owner
+    assert "status=error" not in connect(o, o.owner_uid, "other-1")  # and to a different CRM company
+    assert companies(o) == {"emp-uid": "acme", o.owner_uid: "other"} and not o.revoked
 
 
 async def test_outsiders_and_forged_states_connect_nothing(zoho):
@@ -99,9 +82,9 @@ async def test_status_and_disconnect_touch_only_your_own_connection(zoho):
     connect(o, o.owner_uid, "acme-1")
     connect(o, "emp-uid", "acme-2")
     mine = await crm_api.status(organization_id=o.org, current_user=person("emp-uid", o.emp))
-    assert mine["connected"] and not mine["is_owner"] and "rt-" not in str(mine) and "at-" not in str(mine)
+    assert mine["connected"] and "rt-" not in str(mine) and "at-" not in str(mine)
     other = await crm_api.status(organization_id=o.org, current_user=person("mgr-uid", o.mgr))
-    assert not other["connected"] and other["owner_connected"]
+    assert not other["connected"] and other["company_name"] is None
     await crm_api.disconnect(organization_id=o.org, current_user=person("emp-uid", o.emp))
     assert companies(o) == {o.owner_uid: "acme"} and o.revoked == ["rt-acme-2"]
     with pytest.raises(HTTPException) as no:

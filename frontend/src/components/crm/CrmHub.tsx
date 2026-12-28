@@ -13,8 +13,6 @@ interface CrmStatus {
   connected: boolean;
   company_name: string | null;
   connected_at: string | null;
-  is_owner: boolean;
-  owner_connected: boolean;
 }
 
 async function call<T>(path: string, organizationId: string, init?: RequestInit): Promise<T> {
@@ -81,8 +79,6 @@ export default function CrmHub() {
     }
   };
 
-  const waitingForOwner = status && !status.connected && !status.is_owner && !status.owner_connected;
-
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4 p-4 sm:p-6">
       <h1 className="text-2xl font-bold">CRM</h1>
@@ -113,8 +109,6 @@ export default function CrmHub() {
             </>
           ) : !status.configured ? (
             <p className="text-sm">Zoho is not set up on this server yet.</p>
-          ) : waitingForOwner ? (
-            <p className="text-sm">Your company owner needs to connect Zoho CRM first. After that you can connect yours.</p>
           ) : (
             <>
               <p className="font-semibold">Connect your own Zoho CRM</p>

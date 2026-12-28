@@ -4,7 +4,7 @@ A person only ever sees and removes their own connection: who they are comes fro
 request. The OAuth callback is the one route with no session (the browser arrives from Zoho); it is protected by a
 signed, expiring state token minted for the signed-in person.
 
-An owner connects first. An employee's sign-in is accepted only if it belongs to the same Zoho CRM company.
+Anyone in the company can connect at any time, to whichever Zoho CRM account is theirs.
 """
 import logging
 from types import SimpleNamespace
@@ -19,7 +19,7 @@ from ..core.database import get_database
 from ..core.oauth_state import sign_state, verify_state
 from ..core.zoho import crm
 from ..dependencies.auth import get_current_user
-from ..dependencies.scope import is_org_member, is_org_owner
+from ..dependencies.scope import is_org_member
 from .zoho_auth import _request_origin
 
 logger = logging.getLogger("yesboss.api.crm")
@@ -53,15 +53,12 @@ async def status(organization_id: str | None = None, current_user=Depends(get_cu
     db = _db()
     org_id = await _member(db, organization_id, current_user)
     conn = crm_connections.get(db, org_id, _uid(current_user))
-    owner = await is_org_owner(db, org_id, current_user)
     connected_at = (conn or {}).get("connected_at")
     return {
         "configured": crm.configured(),
         "connected": bool(conn),
         "company_name": (conn or {}).get("company_name"),
         "connected_at": connected_at.isoformat() + "Z" if connected_at else None,
-        "is_owner": owner,
-        "owner_connected": bool(await crm_connections.owner_company(db, org_id)),
     }
 
 
@@ -71,8 +68,6 @@ async def auth_url(request: Request, organization_id: str | None = None, current
     org_id = await _member(db, organization_id, current_user)
     if not crm.configured():
         raise HTTPException(status_code=503, detail="Zoho is not set up on this server yet.")
-    if not await is_org_owner(db, org_id, current_user) and not await crm_connections.owner_company(db, org_id):
-        raise HTTPException(status_code=409, detail="Ask your company owner to connect Zoho CRM first.")
     redirect_uri = f"{_request_origin(request)}/api/v1/crm/callback"
     return {"url": crm.auth_url(sign_state(f"crm~{org_id}~{_uid(current_user)}"), redirect_uri)}
 
@@ -110,20 +105,7 @@ async def callback(
         await crm.revoke(token_data.get("refresh_token", ""))
         return done(False, str(e).rstrip("."))
 
-    owner = await is_org_owner(db, org_id, user)
-    anchor = await crm_connections.owner_company(db, org_id, exclude_user=uid)
-    refusal = ""
-    if not owner and not anchor:
-        refusal = "Ask your company owner to connect Zoho CRM first"
-    elif anchor and anchor != company["zgid"]:
-        refusal = "This Zoho CRM belongs to a different company than the owner's"
-    if refusal:
-        await crm.revoke(token_data.get("refresh_token", ""))
-        return done(False, refusal)
-
     crm_connections.save(db, org_id, uid, email, token_data, company)
-    if owner:
-        await crm_connections.forget_other_companies(db, org_id, company["zgid"])
     return done(True)
 
 
