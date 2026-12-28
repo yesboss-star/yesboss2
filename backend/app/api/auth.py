@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 
+from ..core import crm_connections
 from ..core.config import settings
 from ..core.database import get_database
 from ..core.invites import is_invited, require_invite
@@ -986,6 +987,7 @@ async def delete_firebase_user(email: str, request: Request):
         db = get_database()
         if db is not None:
             db.users.delete_one({"uid": uid})
+            await crm_connections.forget(db, user_id=uid)
             db.organizations.delete_many({"owner_id": uid})
 
         _audit_log("user.delete", uid, f"email={email}")

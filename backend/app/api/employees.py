@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from ..core import crm_connections
 from ..core.database import get_database
 from ..core.org_domain import org_domain_verified
 from ..dependencies.auth import get_current_user
@@ -343,6 +344,8 @@ async def delete_employee(employee_id: str, current_user = Depends(get_current_u
         raise HTTPException(status_code=403, detail="Access denied")
 
     db.employees.delete_one({"_id": ObjectId(employee_id)})
+    if employee.get("email"):
+        await crm_connections.forget(db, employee.get("organization_id"), email=employee["email"])
 
     return {"success": True, "message": "Employee deleted"}
 
