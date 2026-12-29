@@ -25,6 +25,7 @@ from ..core import memory as _memory
 from ..core.ai_client import get_ai_response
 from ..core.config import settings
 from ..core.database import get_database
+from ..core.zoho import crm_data
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..utils.dates import today_local
 from .websocket import manager as ws_manager
@@ -2856,6 +2857,14 @@ async def _build_ask_prompt(
     checkin_block = "" if (journal_mode and not journal_with_data) else await _owner_checkin_block(
         db, org_id, user_id, user_email, text, session_context)
 
+    # The person's own Zoho CRM, only for a CRM question, and never when the message becomes a task or an invite
+    crm_block = ""
+    if (not journal_mode and crm_data.about_crm(text, conversation_history)
+            and not _TASK_INTENT_RE.search(text) and not (session_context or {}).get("pending_booking")):
+        crm_block = await crm_data.prompt_block(db, user_id, user_email, text)
+        if crm_block:
+            snap["crm_used"] = True
+
     if journal_with_data:
         my_work = _gather_my_work(db, org_id, user_id, user_email)
         my_meetings = _gather_my_meetings(db, org_id, user_id, user_email)
@@ -2888,6 +2897,7 @@ async def _build_ask_prompt(
         f"{insights_block}"
         f"{memory_block}\n"
         f"{checkin_block}"
+        f"{crm_block}\n"
         f"Recent chat:\n{history_block}\n\n"
         f"Current date: {datetime.now().strftime('%A, %Y-%m-%d')}\n\n"
         f"User's message:\n\"{text}\"\n\n"
@@ -4407,7 +4417,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
             action_items = parsed.get("action_items")
             if action_items and not isinstance(action_items, list):
                 action_items = None
-            if not journal_mode:
+            if not journal_mode and not snap.get("crm_used"):
                 asyncio.create_task(
                     _store_session_insight(db, org_id, request.session_id, answer_text, user_id=user_id, user_email=user_email, question_text=request.message)
                 )
@@ -4434,7 +4444,7 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
             suggestions = parsed.get("suggestions")
             if suggestions and not isinstance(suggestions, list):
                 suggestions = None
-            if not journal_mode:
+            if not journal_mode and not snap.get("crm_used"):
                 asyncio.create_task(
                     _store_session_insight(db, org_id, request.session_id, answer_text, user_id=user_id, user_email=user_email, question_text=request.message)
                 )
@@ -4825,7 +4835,7 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
             metadata["answer"] = full_content.strip()
 
         # Fire-and-forget insight storage for answer type
-        if not journal_mode and metadata["type"] == "answer" and metadata.get("answer"):
+        if not journal_mode and not snap.get("crm_used") and metadata["type"] == "answer" and metadata.get("answer"):
             asyncio.create_task(
                 _store_session_insight(db, org_id, request.session_id, metadata["answer"], user_id=user_id, user_email=user_email, question_text=request.message)
             )

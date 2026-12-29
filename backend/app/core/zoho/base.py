@@ -39,6 +39,27 @@ def has_meeting_scope(scope: str | None) -> bool:
     return SCOPE_MEETING in granted
 
 
+# Zoho CRM, asked for with the rest so that one "Connect Zoho" covers it. Read permissions only: nothing here can
+# create, change or delete anything in the CRM.
+SCOPE_CRM = ",".join([
+    "ZohoCRM.org.READ",              # which company's CRM this is
+    "ZohoCRM.settings.fields.READ",  # the company's own field and stage names
+    "ZohoCRM.coql.READ",
+    "ZohoCRM.modules.leads.READ",
+    "ZohoCRM.modules.accounts.READ",
+    "ZohoCRM.modules.contacts.READ",
+    "ZohoCRM.modules.deals.READ",
+    "ZohoCRM.modules.calls.READ",
+    "ZohoCRM.modules.events.READ",
+])
+
+
+def has_crm_scope(scope: str | None) -> bool:
+    """True when a stored/granted scope string includes permission to read CRM records."""
+    granted = {s.strip() for s in (scope or "").replace(" ", ",").split(",") if s.strip()}
+    return "ZohoCRM.modules.deals.READ" in granted
+
+
 def has_mail_scope(scope: str | None) -> bool:
     """True when a stored/granted scope string includes permission to read mail (Zoho separates by comma or space)."""
     granted = {s.strip() for s in (scope or "").replace(" ", ",").split(",") if s.strip()}
@@ -70,6 +91,8 @@ class ZohoOAuth:
         scope = f"{FULL_SCOPE},{MAIL_SCOPE}" if with_mail else FULL_SCOPE
         if with_meeting and settings.ZOHO_MEETING_ENABLED:
             scope = f"{scope},{SCOPE_MEETING}"
+        if settings.ZOHO_CRM_ENABLED:
+            scope = f"{scope},{SCOPE_CRM}"
         params = (
             f"client_id={_ZOHO_CLIENT_ID}"
             f"&redirect_uri={quote(rd, safe='')}"

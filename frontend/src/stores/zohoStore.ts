@@ -24,6 +24,8 @@ interface ZohoState {
   mailEnabled: boolean;
   /** Permission to make Zoho Meeting rooms. A connection made before it was asked for needs one reconnect. */
   meetingEnabled: boolean;
+  /** Read-only permission to Zoho CRM, part of the normal connection. */
+  crmEnabled: boolean;
   loading: boolean;
   connecting: boolean;
   cliqStatus: CliqStatus | null;
@@ -47,6 +49,7 @@ export const useZohoStore = create<ZohoState>()((set, get) => ({
   connectedAt: "",
   mailEnabled: false,
   meetingEnabled: false,
+  crmEnabled: false,
   loading: false,
   connecting: false,
   cliqStatus: null,
@@ -67,6 +70,7 @@ export const useZohoStore = create<ZohoState>()((set, get) => ({
           connectedAt: data.connected_at || "",
           mailEnabled: !!data.mail_enabled,
           meetingEnabled: !!data.meeting_enabled,
+          crmEnabled: !!data.crm_enabled,
         });
       }
     } catch {
@@ -153,7 +157,7 @@ export const useZohoStore = create<ZohoState>()((set, get) => ({
         credentials: "include",
         headers: { ...getAuthHeaders() },
       });
-      set({ connected: false, email: "", scopes: [], connectedAt: "", mailEnabled: false });
+      set({ connected: false, email: "", scopes: [], connectedAt: "", mailEnabled: false, crmEnabled: false });
     } catch (err) {
       console.error("Zoho disconnect failed:", err);
     } finally {
