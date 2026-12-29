@@ -37,6 +37,7 @@ import CheckInModal from "@/components/owners/CheckInModal";
 import IndustryBenchmarksCard from "@/components/owners/IndustryBenchmarksCard";
 import FinancialSection from "@/components/owners/FinancialSection";
 import CollapsibleSection from "@/components/owners/CollapsibleSection";
+import CrmSection from "@/components/owners/CrmSection";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
@@ -3233,6 +3234,9 @@ export default function DashboardView({ onCreateGoal }: { onCreateGoal?: () => v
       <DailyBrief />
 
       <AcceptedKPIBanner />
+
+      {/* the owner's own Zoho CRM (read-only), right above the money */}
+      <CrmSection organizationId={organization?.id || ""} />
 
       {/* the company's money: always open, it is the point of the page */}
       <CollapsibleSection title="Financial Metrics" icon={DollarSign} alwaysOpen>

@@ -11,6 +11,8 @@ export interface OrgMember {
   full_name: string;
   role: string;
   department: string;
+  /** everything the person works in, main one first (the signup lets a person pick several) */
+  departments?: string[];
   manager_email?: string;
   title?: string;
   /** "primary" for the primary owner, "co" for a co-owner, null for everyone else */

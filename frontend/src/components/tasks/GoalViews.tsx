@@ -99,7 +99,8 @@ export function GoalHeader({
   tasks: Task[];
   onBack: () => void;
   onNewTask: () => void;
-  onDetails: () => void;
+  /** the owner's goal details panel; left out for everyone else */
+  onDetails?: () => void;
 }) {
   const done = tasks.filter(isFinished).length;
   const doing = tasks.filter((t) => t.status === "in_progress").length;
@@ -143,13 +144,15 @@ export function GoalHeader({
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={onDetails}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-full border-[2.5px] border-outline bg-surface px-4 py-2 text-sm font-bold shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px"
-          >
-            <Settings2 className="h-4 w-4" /> Goal details
-          </button>
+          {onDetails && (
+            <button
+              type="button"
+              onClick={onDetails}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border-[2.5px] border-outline bg-surface px-4 py-2 text-sm font-bold shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px"
+            >
+              <Settings2 className="h-4 w-4" /> Goal details
+            </button>
+          )}
           <button
             type="button"
             onClick={onNewTask}

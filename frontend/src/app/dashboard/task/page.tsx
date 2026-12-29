@@ -154,8 +154,8 @@ function TaskPageContent() {
   const { goals, fetchGoals } = useGoalStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
 
-  // The owner lands on Goals first (an employee has no Goals view, so this is ignored for them)
-  const [mode, setMode] = useState<"tasks" | "goals">("goals");
+  // The owner lands on Goals first; an employee lands on Tasks and can switch to Goals (their own and their department's)
+  const [pickedMode, setMode] = useState<"tasks" | "goals" | null>(null);
   const [tabChoice, setTabChoice] = useState<TabId | null>(null);
   const [filter, setFilter] = useState<FilterId>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -174,6 +174,7 @@ function TaskPageContent() {
   const openId = useSearchParams().get("task");
 
   const isOwner = role === "owner";
+  const mode = pickedMode ?? (isOwner ? "goals" : "tasks");
   const userEmail = (user as any)?.email || "";
   const userId = (user as any)?.uid || (user as any)?.id || "";
 
@@ -286,8 +287,8 @@ function TaskPageContent() {
 
   const assigneeOf = (t: (typeof tasks)[number]) => firstNameOf(firstAssignee(t));
 
-  // Goals: only owners see the Goals view, as before (employees never had a goals list on this page).
-  const goalsMode = isOwner && mode === "goals";
+  // Goals: everyone has a Goals view. The server decides which goals a person sees (the owner: all; an employee: their own and their department's).
+  const goalsMode = mode === "goals";
   const openGoal = goalsMode ? goals.find((g) => g.id === openGoalId) : undefined;
   const kindsOn = GOAL_KINDS.filter((k) => goalKinds[k.id]);
   const allKinds = kindsOn.length === GOAL_KINDS.length;
@@ -460,12 +461,10 @@ function TaskPageContent() {
             </button>
           )}
           <div className={cn("flex flex-wrap gap-3", phone && "hidden")}>
-            {isOwner && (
-              <button type="button" onClick={() => setShowGoalModal(true)} className={cn(pill, "bg-surface text-foreground")}>
-                <Target className="h-4 w-4" />
-                New goal
-              </button>
-            )}
+            <button type="button" onClick={() => setShowGoalModal(true)} className={cn(pill, "bg-surface text-foreground")}>
+              <Target className="h-4 w-4" />
+              New goal
+            </button>
             <Button onClick={() => newTask()} className="flex cursor-pointer items-center gap-2">
               <Plus className="h-4 w-4" />
               New task
@@ -479,7 +478,7 @@ function TaskPageContent() {
             tasks={goalTasks}
             onBack={() => setOpenGoalId("")}
             onNewTask={() => newTask(openGoal.id)}
-            onDetails={() => setShowGoalDetails(true)}
+            onDetails={isOwner ? () => setShowGoalDetails(true) : undefined}
           />
         ) : (
           phone ? (
@@ -499,17 +498,15 @@ function TaskPageContent() {
                   />
                 </div>
               )}
-              {isOwner && (
-                <PhoneSwitch
-                  label="Show"
-                  value={mode}
-                  onChange={chooseMode}
-                  items={[
-                    { id: "goals", label: "Goals", count: goals.length },
-                    { id: "tasks", label: "Tasks", count: tasks.length },
-                  ]}
-                />
-              )}
+              <PhoneSwitch
+                label="Show"
+                value={mode}
+                onChange={chooseMode}
+                items={[
+                  { id: "goals", label: "Goals", count: goals.length },
+                  { id: "tasks", label: "Tasks", count: tasks.length },
+                ]}
+              />
               {goalsMode ? (
                 <UnderTabs
                   label="Goal type"
@@ -563,17 +560,15 @@ function TaskPageContent() {
           ) : (
           <>
             <div className="flex flex-wrap items-center gap-3">
-              {isOwner && (
-                <Segment
-                  label="Show"
-                  value={mode}
-                  onChange={chooseMode}
-                  items={[
-                    { id: "goals", label: "Goals", count: goals.length },
-                    { id: "tasks", label: "Tasks", count: tasks.length },
-                  ]}
-                />
-              )}
+              <Segment
+                label="Show"
+                value={mode}
+                onChange={chooseMode}
+                items={[
+                  { id: "goals", label: "Goals", count: goals.length },
+                  { id: "tasks", label: "Tasks", count: tasks.length },
+                ]}
+              />
               <div className="relative ml-auto w-full sm:w-64">
                 <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-text-muted" />
                 <Input

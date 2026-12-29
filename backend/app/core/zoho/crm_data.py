@@ -30,8 +30,8 @@ QUIET_DAYS = 7
 MODULES: dict[str, tuple[str, str, int]] = {
     "Deals": ("Deal_Name,Amount,Stage,Probability,Closing_Date,Owner,Account_Name,Modified_Time", "Modified_Time", 10),
     "Leads": ("Full_Name,Company,Lead_Status,Lead_Source,Owner,Created_Time,Last_Activity_Time", "Created_Time", 5),
-    "Calls": ("Subject,Call_Type,Call_Start_Time,Owner,What_Id", "Created_Time", 1),
-    "Events": ("Event_Title,Start_DateTime,Owner,What_Id", "Created_Time", 1),
+    "Calls": ("Subject,Call_Type,Call_Status,Call_Start_Time,Owner,What_Id", "Created_Time", 3),
+    "Events": ("Event_Title,Start_DateTime,Owner,What_Id", "Created_Time", 2),
 }
 
 # Words that make a message about the CRM. Kept narrow: CRM records reach the AI only when one of these is used.
@@ -47,6 +47,10 @@ _locks: dict[str, asyncio.Lock] = {}
 
 class CrmReadError(Exception):
     """The CRM could not be read. The message is safe to show the person."""
+
+
+class CrmReconnect(CrmReadError):
+    """The saved Zoho sign-in no longer works: the person has to connect Zoho again."""
 
 
 def about_crm(text: str, history: list[dict[str, str]] | None = None) -> bool:
@@ -70,6 +74,12 @@ async def _get(token: str, module: str) -> tuple[list[dict[str, Any]], bool]:
             resp = await client.get(f"{_api()}/{module}", params={
                 "fields": fields, "sort_by": sort_by, "sort_order": "desc", "per_page": PER_PAGE, "page": page,
             })
+            if page == 1 and resp.status_code not in (200, 204) and "Call_Status" in fields:
+                # a company whose Calls have no status field: read them without it rather than not at all
+                fields = fields.replace("Call_Status,", "")
+                resp = await client.get(f"{_api()}/{module}", params={
+                    "fields": fields, "sort_by": sort_by, "sort_order": "desc", "per_page": PER_PAGE, "page": page,
+                })
             if resp.status_code == 204:
                 return rows, False
             if resp.status_code != 200:
@@ -96,7 +106,7 @@ async def read(db, user_id: str) -> dict[str, Any] | None:
             return hit[1]
         token = await zoho.get_valid_token(user_id)
         if not token:
-            raise CrmReadError("The Zoho connection has expired. Reconnect Zoho under Profile, Integrations.")
+            raise CrmReconnect("The Zoho connection has expired. Reconnect Zoho under Profile, Integrations.")
         results = await asyncio.gather(*(_get(token, m) for m in MODULES), return_exceptions=True)
         data: dict[str, Any] = {"unreadable": [], "partial": []}
         for module, result in zip(MODULES, results):
@@ -110,8 +120,17 @@ async def read(db, user_id: str) -> dict[str, Any] | None:
                     data["partial"].append(module)
         if len(data["unreadable"]) == len(MODULES):
             raise CrmReadError("Zoho CRM could not be read just now. This account may not have CRM access.")
+        data["read_at"] = time.time()
         _cache[user_id] = (time.monotonic(), data)
         return data
+
+
+def forget(user_id: str, min_age: float = 30) -> None:
+    """Drop what was read for this person so the next read is fresh (the dashboard's Refresh button).
+    Ignored when it was read less than `min_age` seconds ago, so Refresh cannot hammer Zoho."""
+    hit = _cache.get(user_id)
+    if hit and time.monotonic() - hit[0] >= min_age:
+        _cache.pop(user_id, None)
 
 
 # ── turning records into figures ────────────────────────────────────

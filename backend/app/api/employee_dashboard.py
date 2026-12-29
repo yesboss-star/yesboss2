@@ -276,6 +276,7 @@ def build_home(db, org_id: str, email: str, uid: str, member: dict[str, Any] | N
             "email": email,
             "name": _nice_name((member or {}).get("full_name"), email),
             "department": profile["primary_department"],
+            "departments": profile["department_packs"],
             "pack": profile["pack"], "pack_label": profile["pack_label"], "extra_packs": profile["extra_packs"],
         },
         "manager": _manager(db, org_id, member),

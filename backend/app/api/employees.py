@@ -351,7 +351,8 @@ class EmployeePersonaRequest(BaseModel):
     email: str | None = None
     full_name: str | None = None
     organization_id: str | None = None
-    department: str | None = None
+    department: str | None = None           # the main department (what the rest of the app reads)
+    departments: list[str] | None = None    # everything the person works in, main one first
     role: str | None = None
     manager_id: str | None = None
     subordinate_ids: list[str] | None = None
@@ -399,6 +400,8 @@ def _sync_to_org_chart(db, request: EmployeePersonaRequest) -> None:
             "title": request.role or "",
             "updated_at": now,
         }
+        if request.departments is not None:
+            doc["departments"] = request.departments
         # The person's real name wins: what they typed at sign-up, then what the owner typed in the org chart. The
         # email prefix ("emp.asha") is only a last resort, and it never replaces a real name that is already saved.
         real_name = (request.full_name or "").strip()
@@ -452,6 +455,14 @@ async def save_employee_persona(request: EmployeePersonaRequest, current_user = 
     is_self = bool(own_email) and request.email == own_email
     org_id = request.organization_id
 
+    if request.departments is not None:
+        # the list is clean (trimmed, no repeats, at most 5); the first one is the main department
+        from ..core.dashboard_profiles import normalise_departments
+
+        request.departments = normalise_departments(request.departments)
+        if request.departments and not (request.department or "").strip():
+            request.department = request.departments[0]
+
     if org_id:
         if not await is_org_owner(db, org_id, current_user):
             # Non-owners may only save their own persona, and only into an organization they
@@ -485,6 +496,7 @@ async def save_employee_persona(request: EmployeePersonaRequest, current_user = 
     if existing:
         update_doc = {
             "department": request.department,
+            **({"departments": request.departments} if request.departments is not None else {}),
             "role": request.role,
             "manager_id": request.manager_id,
             "subordinate_ids": request.subordinate_ids,
@@ -515,6 +527,7 @@ async def save_employee_persona(request: EmployeePersonaRequest, current_user = 
             "full_name": request.full_name,
             "organization_id": request.organization_id,
             "department": request.department,
+            **({"departments": request.departments} if request.departments is not None else {}),
             "role": request.role,
             "manager_id": request.manager_id,
             "subordinate_ids": request.subordinate_ids or [],

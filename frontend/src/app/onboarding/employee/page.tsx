@@ -38,9 +38,13 @@ interface Employee {
   email: string;
   role: string;
   department: string;
+  departments?: string[];
   manager_id?: string;
   manager_email?: string;
 }
+
+/** The most departments one person can have (the server keeps five). */
+const MAX_DEPARTMENTS = 5;
 
 export default function EmployeeOnboarding() {
   const { user, signOut, refreshRole } = useAuth();
@@ -79,6 +83,7 @@ export default function EmployeeOnboarding() {
 
   const [empData, setEmpData] = useState({
     department: "",
+    departments: [] as string[],
     role: "",
     managerId: "",
     managerName: "",
@@ -157,6 +162,21 @@ export default function EmployeeOnboarding() {
     }
   }, [user?.email, empData.role]);
 
+  // Departments: pick as many as apply (up to five). The first one picked is the main department.
+  // `department` keeps the same list as plain text ("Sales, Operations") for the AI questions that read it.
+  const [customDept, setCustomDept] = useState("");
+  const setDepartments = (list: string[]) => setEmpData((d) => ({ ...d, departments: list, department: list.join(", ") }));
+  const hasDept = (name: string) => empData.departments.some((x) => x.toLowerCase() === name.toLowerCase());
+  const toggleDept = (name: string) => {
+    if (hasDept(name)) setDepartments(empData.departments.filter((x) => x.toLowerCase() !== name.toLowerCase()));
+    else if (empData.departments.length < MAX_DEPARTMENTS) setDepartments([...empData.departments, name]);
+  };
+  const addCustomDept = () => {
+    const name = customDept.trim().replace(/[,;|]+/g, " ").replace(/\s+/g, " ");
+    if (name && !hasDept(name) && empData.departments.length < MAX_DEPARTMENTS) setDepartments([...empData.departments, name]);
+    setCustomDept("");
+  };
+
   const searchManagers = async (query: string) => {
     setManagerSearch(query);
     if (query.length < 1) {
@@ -229,7 +249,9 @@ export default function EmployeeOnboarding() {
         const updates: Partial<typeof empData> = {};
 
         if (currentMember.department) {
-          updates.department = currentMember.department;
+          const saved = [currentMember.department, ...(currentMember.departments || [])].filter((d, i, all) => d && all.findIndex((x) => x.toLowerCase() === d.toLowerCase()) === i).slice(0, MAX_DEPARTMENTS);
+          updates.departments = saved;
+          updates.department = saved.join(", ");
         }
 
         const memberRole = currentMember.role || (currentMember as any).title;
@@ -389,7 +411,8 @@ export default function EmployeeOnboarding() {
         body: JSON.stringify({
           email: user?.email,
           organization_id: empData.orgId || undefined,
-          department: empData.department,
+          department: empData.departments[0] || empData.department,
+          departments: empData.departments.length ? empData.departments : undefined,
           role: empData.role,
           manager_id: empData.managerId || undefined,
           subordinate_ids: subordinates ?? empData.subordinates,
@@ -624,20 +647,30 @@ export default function EmployeeOnboarding() {
 
             </div>
 
+            <p className="text-center text-sm text-text-muted mb-4">
+              Pick every department you work in. The first one you pick is your main one.
+            </p>
+
             <div className="grid grid-cols-2 gap-3 mb-6">
-              {aiSuggestions.map((dept, i) => (
-                <button
-                  key={i}
-                  onClick={() => setEmpData({ ...empData, department: dept })}
-                  className={`p-4 rounded-xl border-2 transition-all cursor-pointer text-left ${
-                    empData.department === dept
-                      ? "border-primary bg-primary/10"
-                      : "border-border hover:border-border-light"
-                  }`}
-                >
-                  <span className="font-medium text-sm">{dept}</span>
-                </button>
-              ))}
+              {aiSuggestions.map((dept, i) => {
+                const picked = hasDept(dept);
+                const order = empData.departments.findIndex((x) => x.toLowerCase() === dept.toLowerCase()) + 1;
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={picked}
+                    onClick={() => toggleDept(dept)}
+                    className={`p-4 rounded-xl border-2 transition-all cursor-pointer text-left flex items-center justify-between gap-2 ${
+                      picked ? "border-primary bg-primary/10" : "border-border hover:border-border-light"
+                    }`}
+                  >
+                    <span className="font-medium text-sm">{dept}</span>
+                    {picked && <span className="text-xs font-bold text-primary">{order === 1 ? "Main" : order}</span>}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="relative mb-6">
@@ -649,13 +682,47 @@ export default function EmployeeOnboarding() {
               </div>
             </div>
 
-            <input
-              type="text"
-              value={empData.department}
-              onChange={(e) => setEmpData({ ...empData, department: e.target.value })}
-              placeholder="e.g. Product Design, Data Science..."
-              className="w-full px-4 py-3.5 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none transition-colors text-sm mb-6"
-            />
+            <div className="flex gap-2 mb-4">
+              <input
+                type="text"
+                value={customDept}
+                onChange={(e) => setCustomDept(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addCustomDept();
+                  }
+                }}
+                placeholder="e.g. Product Design, Data Science..."
+                aria-label="Type a department and press Add"
+                className="flex-1 min-w-0 px-4 py-3.5 rounded-xl bg-surface border border-border focus:border-primary focus:outline-none transition-colors text-sm"
+              />
+              <button
+                type="button"
+                onClick={addCustomDept}
+                disabled={!customDept.trim() || empData.departments.length >= MAX_DEPARTMENTS}
+                className="px-5 rounded-xl bg-surface border border-border hover:border-primary text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Add
+              </button>
+            </div>
+
+            <div className="mb-6 min-h-[2.5rem]" aria-live="polite">
+              {empData.departments.length === 0 ? (
+                <p className="text-sm text-text-muted text-center">Nothing picked yet.</p>
+              ) : (
+                <ul className="flex flex-wrap gap-2">
+                  {empData.departments.map((d, i) => (
+                    <li key={d} className="inline-flex items-center gap-2 rounded-full border-2 border-primary bg-primary/10 pl-3 pr-1.5 py-1 text-sm font-medium">
+                      {d}
+                      {i === 0 && empData.departments.length > 1 && <span className="text-[11px] font-bold text-primary">main</span>}
+                      <button type="button" onClick={() => toggleDept(d)} aria-label={`Remove ${d}`} className="grid h-5 w-5 place-items-center rounded-full hover:bg-primary/20 cursor-pointer">×</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {empData.departments.length >= MAX_DEPARTMENTS && <p className="mt-2 text-xs text-text-muted">That is the most you can pick ({MAX_DEPARTMENTS}).</p>}
+            </div>
 
             <div className="flex gap-3">
               <button
@@ -667,7 +734,7 @@ export default function EmployeeOnboarding() {
               </button>
               <button
                 onClick={() => setStep("manager")}
-                disabled={!empData.department}
+                disabled={empData.departments.length === 0}
                 className="flex-1 py-4 rounded-xl bg-accent hover:bg-accent-hover text-white font-semibold transition-all cursor-pointer hover:shadow-lg hover:shadow-accent/25 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 Continue

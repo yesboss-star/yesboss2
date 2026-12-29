@@ -308,6 +308,45 @@ async def _is_org_owner(db, org_id: str, user_id: str) -> bool:
     return await _scope_is_org_owner(db, org_id, SimpleNamespace(id=user_id, uid=user_id, email=None))
 
 
+
+
+# --------------------------------------------------------------------------- who may create and see which goals
+# The owner works with every goal. An employee can make goals for themselves and for their own department(s), and sees
+# goals they are on plus the goals of their department(s).
+
+def _dept_key(name: str | None) -> str:
+    return (name or "").strip().lower()
+
+
+def _my_departments(db, org_id: str, email: str) -> list[str]:
+    """The departments this person works in (org chart), main one first."""
+    if not email:
+        return []
+    from ..core.dashboard_profiles import member_departments
+
+    member = db.org_chart_members.find_one({"organization_id": org_id, "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+    return member_departments(member) if member else []
+
+
+def _dept_patterns(departments: list[str]) -> list[re.Pattern[str]]:
+    return [re.compile(f"^\\s*{re.escape(d)}\\s*$", re.IGNORECASE) for d in departments]
+
+
+def _in_my_department(goal: dict, departments: list[str]) -> bool:
+    return bool(departments) and _dept_key(goal.get("department")) in {_dept_key(d) for d in departments}
+
+
+def _people_in_department(db, org_id: str, department: str) -> set[str]:
+    """Emails of everyone in the org chart who works in `department`."""
+    from ..core.dashboard_profiles import member_departments
+
+    out: set[str] = set()
+    for m in db.org_chart_members.find({"organization_id": org_id}, {"email": 1, "department": 1, "departments": 1}):
+        if _dept_key(department) in {_dept_key(d) for d in member_departments(m)} and m.get("email"):
+            out.add(str(m["email"]).strip().lower())
+    return out
+
+
 @router.post("")
 async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_optional)):
     db = get_database()
@@ -320,8 +359,24 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
 
     user_id = getattr(current_user, 'id', None) if current_user else None
 
+    # An employee (anyone who is not the owner) can make goals for themselves and for their own department(s).
+    employee_email = ""
+    my_depts: list[str] = []
+    if current_user is not None and user_id:
+        from ..dependencies.scope import is_org_member
+
+        if not await is_org_owner(db, org_id, current_user):
+            if not await is_org_member(db, org_id, current_user):
+                raise HTTPException(status_code=403, detail="Access denied")
+            employee_email = (getattr(current_user, "email", "") or "").strip().lower()
+            my_depts = _my_departments(db, org_id, employee_email)
+            if goal.department and _dept_key(goal.department) not in {_dept_key(d) for d in my_depts}:
+                raise HTTPException(status_code=403, detail="You can create goals for your own department only")
+            goal.is_default = False
+            goal.reviewer_id = goal.reviewer_name = None   # who reviews and approves a goal stays with the owner, as when editing
+
     department = goal.department
-    if not department:
+    if not department and not employee_email:
         try:
             from ..core.intelligence import analyze_goal_department
             department = await analyze_goal_department(
@@ -337,12 +392,34 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
     # analytics, filters and notifications resolving by the same key.
     from ..core.identity import canonical_assignee_payload
 
+    if employee_email:
+        # an employee's department is one of theirs: the one they chose, else what the AI picked if it is one of theirs, else their main one
+        if not department:
+            try:
+                from ..core.intelligence import analyze_goal_department
+                guess = await analyze_goal_department(title=goal.title, description=goal.description or "", industry="")
+            except Exception:
+                guess = None
+            department = next((d for d in my_depts if _dept_key(d) == _dept_key(guess)), my_depts[0] if my_depts else "")
+        if goal.assignee_id in (None, "", []) and not goal.assignee_email:
+            goal.assignee_id, goal.assignee_name, goal.assignee_email = None, None, employee_email   # no one picked: the goal is theirs
+
     canon = canonical_assignee_payload(
         db, org_id,
         assignee_id=goal.assignee_id,
         assignee_email=goal.assignee_email,
         assignee_name=goal.assignee_name,
     )
+    if employee_email:
+        allowed = {employee_email} | (_people_in_department(db, org_id, department) if department else set())
+        if any(str(a).strip().lower() not in allowed for a in canon["assignee_id"]):
+            raise HTTPException(status_code=403, detail="You can give a goal to yourself or to people in its department")
+        if goal.parent_goal_id and ObjectId.is_valid(goal.parent_goal_id):
+            from ..core.identity import is_person_involved
+
+            parent = db.goals.find_one({"_id": ObjectId(goal.parent_goal_id), "organization_id": org_id})
+            if not parent or not (is_person_involved(parent, user_id, employee_email) or _in_my_department(parent, my_depts)):
+                raise HTTPException(status_code=403, detail="You can only add a sub-goal to a goal you can see")
     assignee_ids = canon["assignee_id"]
     assignee_names = canon["assignee_name"]
     reviewer_ids = _normalize_list(goal.reviewer_id) or []
@@ -530,6 +607,10 @@ async def list_goals(
             {"reviewer_id": {"$in": [uid, email]}},
             {"reviewer_email": email},
         ]
+        # ...and the goals of the department(s) they work in
+        mine = _my_departments(db, org_id, email)
+        if mine:
+            query["$or"].append({"department": {"$in": _dept_patterns(mine)}})
 
     goals = list(db.goals.find(query).sort("created_at", -1))
 
@@ -716,7 +797,7 @@ async def get_goal(goal_id: str, current_user = Depends(get_current_user)):
     from ..core.identity import is_person_involved
 
     involved = is_person_involved(goal, uid, user_email)
-    if not is_owner and not involved:
+    if not is_owner and not involved and not _in_my_department(goal, _my_departments(db, goal.get("organization_id") or "", user_email)):
         raise HTTPException(status_code=403, detail="Access denied")
 
     goal["_id"] = str(goal["_id"])

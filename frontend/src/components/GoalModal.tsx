@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useAuth } from "@/contexts/AuthContext";
 import { useGoalStore } from "@/stores/goalStore";
 import { useOrgChartStore } from "@/stores/orgChartStore";
 import { useOrganizationStore } from "@/stores/organizationStore";
@@ -30,6 +31,15 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
   const { createGoal, loading } = useGoalStore();
   const { organization } = useOrganizationStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
+  const { user, role } = useAuth();
+  const isOwner = role === "owner";
+  // An employee makes goals for themselves and for their own department(s): the department is one of theirs, the goal is
+  // theirs unless they pick colleagues from that department, and who reviews it stays with the owner.
+  const me = members.find((m) => m.email?.toLowerCase() === ((user as { email?: string } | null)?.email || "").toLowerCase());
+  const myDepts = useMemo(() => {
+    const all = [me?.department, ...(me?.departments || [])].map((d) => (d || "").trim()).filter(Boolean);
+    return all.filter((d, i) => all.findIndex((x) => x.toLowerCase() === d.toLowerCase()) === i);
+  }, [me?.department, me?.departments]);
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -98,7 +108,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         body: JSON.stringify({ title, description: description || title, industry: "" }),
       });
       const data = await res.json();
-      if (data.department && !formData.department) {
+      if (isOwner && data.department && !formData.department) {
         setDetectedDept(data.department);
         setFormData((prev) => ({ ...prev, department: data.department }));
       }
@@ -107,15 +117,15 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
     } finally {
       setAnalyzing(false);
     }
-  }, []);
+  }, [isOwner]);
 
   useEffect(() => {
-    if (!formData.title.trim()) return;
+    if (!formData.title.trim() || !isOwner) return; // an employee's department is one of theirs, so the AI does not pick it
     const timer = setTimeout(() => {
       analyzeDepartment(formData.title, formData.description);
     }, 800);
     return () => clearTimeout(timer);
-  }, [formData.title, formData.description, analyzeDepartment]);
+  }, [formData.title, formData.description, analyzeDepartment, isOwner]);
 
   const fetchBreakdown = useCallback(async () => {
     if (!formData.title.trim() || !organization?.id) return;
@@ -128,7 +138,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
           title: formData.title,
           description: formData.description || "",
           goal_type: formData.goal_type,
-          department: formData.department || "",
+          department: formData.department || (isOwner ? "" : myDepts[0] || ""),
           industry: "",
         }),
       });
@@ -146,7 +156,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
     } finally {
       setFetchingBreakdown(false);
     }
-  }, [formData.title, formData.description, formData.goal_type, formData.department, organization?.id]);
+  }, [formData.title, formData.description, formData.goal_type, formData.department, organization?.id, isOwner, myDepts]);
 
   useEffect(() => {
     if (!formData.title.trim() || formData.title.trim().length < 4) {
@@ -161,6 +171,13 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
   }, [formData.title, formData.description, formData.goal_type, fetchBreakdown]);
 
   if (!isOpen) return null;
+
+  // what the form carries: an employee's department and assignee fall back to their own
+  const department = formData.department || (isOwner ? "" : myDepts[0] || "");
+  const selfIds = !isOwner && me ? [me.email] : [];
+  const assigneeIds = formData.assignee_id.length ? formData.assignee_id : selfIds;
+  const assigneeNames = formData.assignee_id.length ? formData.assignee_name : selfIds.map(() => me?.full_name || me?.email || "");
+  const pickable = isOwner || department ? members : me ? [me] : []; // with no department of their own, an employee can only give a goal to themselves
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,11 +206,11 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         priority: formData.priority,
         timeline: formData.timeline || undefined,
         due_date: formData.due_date || undefined,
-        department: formData.department || undefined,
-        assignee_id: formData.assignee_id.length > 0 ? formData.assignee_id : undefined,
-        assignee_name: formData.assignee_name.length > 0 ? formData.assignee_name : undefined,
-        reviewer_id: formData.reviewer_id.length > 0 ? formData.reviewer_id : undefined,
-        reviewer_name: formData.reviewer_name.length > 0 ? formData.reviewer_name : undefined,
+        department: department || undefined,
+        assignee_id: assigneeIds.length > 0 ? assigneeIds : undefined,
+        assignee_name: assigneeNames.length > 0 ? assigneeNames : undefined,
+        reviewer_id: isOwner && formData.reviewer_id.length > 0 ? formData.reviewer_id : undefined,
+        reviewer_name: isOwner && formData.reviewer_name.length > 0 ? formData.reviewer_name : undefined,
         organization_id: organization.id,
         goal_type: formData.goal_type,
         duration: formData.duration,
@@ -214,9 +231,9 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
               title: sg.title,
               description: sg.description || sg.title,
               priority: sg.priority || "medium",
-              department: sg.department || formData.department || "",
-              assignee_id: formData.assignee_id.length > 0 ? formData.assignee_id : undefined,
-              assignee_name: formData.assignee_name.length > 0 ? formData.assignee_name : undefined,
+              department: (isOwner ? sg.department : "") || department || "",
+              assignee_id: assigneeIds.length > 0 ? assigneeIds : undefined,
+              assignee_name: assigneeNames.length > 0 ? assigneeNames : undefined,
               organization_id: orgId,
               goal_type: "short_term",
               duration: "one_time",
@@ -244,8 +261,8 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
                 status: "pending",
                 goal_id: goalId,
                 organization_id: orgId,
-                assignee_name: formData.assignee_name.length > 0 ? formData.assignee_name.join(", ") : (t.assignee_hint || ""),
-                assignee_id: formData.assignee_id.length > 0 ? formData.assignee_id : undefined,
+                assignee_name: assigneeNames.length > 0 ? assigneeNames.join(", ") : (t.assignee_hint || ""),
+                assignee_id: assigneeIds.length > 0 ? assigneeIds : undefined,
               }),
             });
           } catch {}
@@ -345,36 +362,46 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         )}
       </div>
 
-      <Field label="Department" icon={Flag} htmlFor="goal-dept" hint="AI picks one, you can change it">
-        <DepartmentSelect id="goal-dept" value={formData.department} options={deptOptions} onChange={(d) => setFormData({ ...formData, department: d })} />
-        {analyzing && (
-          <div className="mt-1.5 flex items-center gap-1.5 text-xs text-primary">
-            <Loader2 className="h-3 w-3 animate-spin" /> AI analyzing...
-          </div>
-        )}
-        {detectedDept && !analyzing && formData.department === detectedDept && (
-          <div className="mt-1.5 flex items-center gap-1 text-xs text-emerald-400">
-            <CheckCircle2 className="h-3 w-3" /> AI detected: {detectedDept}
-          </div>
+      <Field label="Department" icon={Flag} htmlFor="goal-dept" hint={isOwner ? "AI picks one, you can change it" : "your own department"}>
+        {isOwner ? (
+          <>
+            <DepartmentSelect id="goal-dept" value={formData.department} options={deptOptions} onChange={(d) => setFormData({ ...formData, department: d })} />
+            {analyzing && (
+              <div className="mt-1.5 flex items-center gap-1.5 text-xs text-primary">
+                <Loader2 className="h-3 w-3 animate-spin" /> AI analyzing...
+              </div>
+            )}
+            {detectedDept && !analyzing && formData.department === detectedDept && (
+              <div className="mt-1.5 flex items-center gap-1 text-xs text-emerald-400">
+                <CheckCircle2 className="h-3 w-3" /> AI detected: {detectedDept}
+              </div>
+            )}
+          </>
+        ) : myDepts.length === 0 ? (
+          <p className="text-sm text-text-muted">Your department is not set yet, so this goal is just for you.</p>
+        ) : myDepts.length === 1 ? (
+          <span id="goal-dept" className="inline-flex items-center rounded-full border-2 border-outline bg-surface-light px-3 py-1 text-sm font-bold">{myDepts[0]}</span>
+        ) : (
+          <Segmented label="Department" value={department} onChange={(d) => setFormData({ ...formData, department: d })} options={myDepts.map((d) => ({ id: d, label: d }))} />
         )}
       </Field>
 
       <div>
         <PersonMultiSelect
           label="Assign to"
-          valueIds={formData.assignee_id}
-          valueNames={formData.assignee_name}
-          members={members}
-          filterDept={formData.department || null}
+          valueIds={assigneeIds}
+          valueNames={assigneeNames}
+          members={pickable}
+          filterDept={department || null}
           onChange={(ids, names) => setFormData({ ...formData, assignee_id: ids, assignee_name: names })}
         />
-        {formData.assignee_id.length > 0 && <p className="mt-1.5 text-xs text-text-muted">Tasks will be shown to these people in real-time</p>}
+        {assigneeIds.length > 0 && <p className="mt-1.5 text-xs text-text-muted">Tasks will be shown to these people in real-time</p>}
       </div>
 
 
           <button type="button" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-extrabold text-accent">
             <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showMore ? "rotate-180" : ""}`} strokeWidth={3} />
-            {showMore ? "Fewer details" : "More details: description, parent goal, reviewer"}
+            {showMore ? "Fewer details" : isOwner ? "More details: description, parent goal, reviewer" : "More details: description, parent goal"}
           </button>
 
           {showMore && (
@@ -438,14 +465,16 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
                 )}
               </div>
 
-              <PersonMultiSelect
-                label="Reviewer"
-                valueIds={formData.reviewer_id}
-                valueNames={formData.reviewer_name}
-                members={members}
-                filterDept={formData.department || null}
-                onChange={(ids, names) => setFormData({ ...formData, reviewer_id: ids, reviewer_name: names })}
-              />
+              {isOwner && (
+                <PersonMultiSelect
+                  label="Reviewer"
+                  valueIds={formData.reviewer_id}
+                  valueNames={formData.reviewer_name}
+                  members={members}
+                  filterDept={formData.department || null}
+                  onChange={(ids, names) => setFormData({ ...formData, reviewer_id: ids, reviewer_name: names })}
+                />
+              )}
             </div>
           )}
 

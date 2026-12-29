@@ -182,7 +182,7 @@ export function DepartmentSelect({ id, value, options, onChange }: { id: string;
   );
 }
 
-type Member = { id: string; email: string; full_name: string; department: string; role: string };
+type Member = { id: string; email: string; full_name: string; department: string; departments?: string[]; role: string };
 
 /** Pick one or more people (search by name or email). */
 export function PersonMultiSelect({
@@ -205,7 +205,8 @@ export function PersonMultiSelect({
   const ref = useClickOutside<HTMLDivElement>(() => setOpen(false), open);
 
   const filtered = members.filter((m) => {
-    const deptMatch = !filterDept || m.department?.toLowerCase() === filterDept.toLowerCase();
+    // a person in several departments is found under each of them
+    const deptMatch = !filterDept || [m.department, ...(m.departments || [])].some((d) => d?.trim().toLowerCase() === filterDept.trim().toLowerCase());
     const q = query.toLowerCase();
     return deptMatch && (m.full_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q));
   });

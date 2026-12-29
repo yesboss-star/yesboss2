@@ -151,6 +151,11 @@ def _member_departments(member: dict[str, Any]) -> list[str]:
     return merged[:MAX_DEPARTMENTS]
 
 
+def member_departments(member: dict[str, Any] | None) -> list[str]:
+    """Every department a person works in, main one first (for other features that need the list)."""
+    return _member_departments(member or {})
+
+
 def resolve_profile(member: dict[str, Any] | None) -> dict[str, Any]:
     """The dashboard profile for one org-chart member. Always returns a usable answer (generic at worst)."""
     member = member or {}
@@ -191,8 +196,15 @@ def resolve_profile(member: dict[str, Any] | None) -> dict[str, Any]:
         suggestion = {"pack": chosen, "pack_label": PACKS[chosen], "source": str(stored.get("source") or "ai"),
                       "confidence": stored.get("confidence"), "evidence": stored.get("evidence")}
 
+    # Each department with the dashboard it brings. The main one uses the person's chosen pack (an owner may have
+    # overridden it); the others are worked out from their name. "generic" means no department dashboard yet.
+    department_packs = [
+        {"name": name, "pack": pack if i == 0 else pack_for_family(family_for_text(name))}
+        for i, name in enumerate(departments)
+    ]
     return {
         "departments": departments,
+        "department_packs": department_packs,
         "primary_department": departments[0] if departments else "",
         "role_family": family or None,
         "pack": pack,

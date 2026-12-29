@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, HandHelping, Loader2, MessageCircle, RefreshCw, Users, Video } from "lucide-react";
 import { Button, Modal, ModalContent, ModalFooter, ModalHeader, ModalTitle, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from "@/components/ui";
+import DepartmentView from "@/components/employee/DepartmentView";
 import MeetingDialog, { type Person } from "@/components/employee/MeetingDialog";
 import { LAYOUTS, WIDGETS } from "@/components/employee/widgets/registry";
 import { cn } from "@/lib/utils";
@@ -393,8 +394,11 @@ export default function EmployeeHome() {
   const boss = data.manager?.name || "your manager";
   const nothing = counts.open === 0 && meetings.length === 0 && data.goals.length === 0 && counts.done_this_week === 0;
   const openStuck = (task: HomeTask | null) => setStuck({ task });
-  // A person in Sales (or in Sales and Finance) gets a tab per department next to the general "My Day" tab.
-  const packTabs = [data.me.pack, ...data.me.extra_packs].filter((p, i, all) => p !== "generic" && all.indexOf(p) === i);
+  // One department with its own dashboard: a tab named after it next to "My Day". Several departments: one "View" tab,
+  // with a chooser inside it (a person in Sales and Operations still gets it, because they work in more than one).
+  const departments = data.me.departments ?? [];
+  const multi = departments.length > 1 && departments.some((d) => d.pack !== "generic");
+  const packTabs = multi ? ["view"] : [data.me.pack, ...data.me.extra_packs].filter((p, i, all) => p !== "generic" && all.indexOf(p) === i);
   const activeTab = tab === "main" || packTabs.includes(tab) ? tab : "main";
 
   const next = pickNextUp(data, meetings, now);
@@ -434,7 +438,7 @@ export default function EmployeeHome() {
           <TabsList aria-label="Your dashboards" className="aura-tabs border-0 shadow-none">
             <TabsTrigger value="main" className="aura-tab">My Day</TabsTrigger>
             {packTabs.map((p) => (
-              <TabsTrigger key={p} value={p} className="aura-tab">{PACK_NAMES[p] ?? p}</TabsTrigger>
+              <TabsTrigger key={p} value={p} className="aura-tab">{p === "view" ? "View" : PACK_NAMES[p] ?? p}</TabsTrigger>
             ))}
           </TabsList>
         )}
@@ -531,10 +535,14 @@ export default function EmployeeHome() {
 
         {packTabs.map((p) => (
           <TabsContent key={p} value={p} className="mt-0 space-y-5">
-            {LAYOUTS.pack.map((id) => {
-              const Widget = WIDGETS[id];
-              return <Widget key={id} home={data} reload={load} pack={p} />;
-            })}
+            {p === "view" ? (
+              <DepartmentView data={data} reload={load} />
+            ) : (
+              LAYOUTS.pack.map((id) => {
+                const Widget = WIDGETS[id];
+                return <Widget key={id} home={data} reload={load} pack={p} />;
+              })
+            )}
           </TabsContent>
         ))}
       </Tabs>

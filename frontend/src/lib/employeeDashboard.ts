@@ -62,7 +62,7 @@ export interface EmployeeHomeData {
   brief: string[];
   onboarding: { show: boolean; items: OnboardingItem[]; done: number };
   suggestion: PackSuggestion | null;
-  me: { email: string; name: string; department: string; pack: string; pack_label: string; extra_packs: string[] };
+  me: { email: string; name: string; department: string; departments?: { name: string; pack: string }[]; pack: string; pack_label: string; extra_packs: string[] };
   manager: { email: string; name: string } | null;
   counts: { open: number; late: number; due_today: number; done_this_week: number };
   late: HomeTask[];
