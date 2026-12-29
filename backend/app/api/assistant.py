@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..core import chat_send
 from ..core import memory as _memory
 from ..core.ai_client import get_ai_response
 from ..core.config import settings
@@ -4095,6 +4096,19 @@ async def _mom_task_cards(db, org_id: str, user_id: str | None, user_email: str 
     return {"answer": "\n\n".join(lines[:1]) + "\n\n" + "\n".join(lines[1:-1]) + "\n\n" + lines[-1], "action_items": cards}
 
 
+async def _chat_send_reply(db, org_id, user_id, user_email, text: str, journal_mode: bool) -> str | None:
+    """A typed order to send a chat message is carried out at once. The sender is the signed-in person, never the request's."""
+    if journal_mode or db is None or not org_id or not user_id or chat_send.parse(text) is None:
+        return None
+    from types import SimpleNamespace
+
+    from ..dependencies.scope import is_org_member
+
+    if not await is_org_member(db, org_id, SimpleNamespace(id=user_id, uid=user_id, email=user_email)):
+        return None
+    return await chat_send.reply_if_chat_send(db, org_id, user_id, user_email or "", text)
+
+
 @router.post("/ask", response_model=AskResponse)
 async def smart_ask(request: AskRequest, current_user = Depends(get_current_user_optional)):
     """Ask a question. Understands intent → checks uploaded docs → answers directly or asks for missing info."""
@@ -4114,6 +4128,10 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
         special = await _journal_special_reply(db, org_id, user_id, user_email, text)
         if special:
             return AskResponse(type="answer", answer=special, session_id=request.session_id)
+
+    sent_reply = await _chat_send_reply(db, org_id, user_id, user_email, text, journal_mode)
+    if sent_reply:
+        return AskResponse(type="answer", answer=sent_reply, session_id=request.session_id)
 
     session_context = dict(request.session_context or {})
     det = None
@@ -4565,6 +4583,15 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
     org_id = ctx.organization_id
     db = get_database()
     journal_mode = (request.mode or "").strip().lower() == "journal"
+
+    sent_reply = await _chat_send_reply(db, org_id, user_id, user_email, text, journal_mode)
+    if sent_reply:
+
+        async def sent_stream():
+            yield f"event: metadata\ndata: {json.dumps({'type': 'answer', 'answer': sent_reply})}\n\n"
+            yield "event: done\ndata: [DONE]\n\n"
+
+        return StreamingResponse(sent_stream(), media_type="text/event-stream")
 
     session_context = dict(request.session_context or {})
     det = None

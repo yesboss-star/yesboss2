@@ -33,6 +33,7 @@ import EmptyOrgNotice from "@/components/capture/EmptyOrgNotice";
 import RobotLoader from "@/components/RobotLoader";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { looksLikeBookingRequest } from "@/lib/bookingIntent";
+import { looksLikeChatSend } from "@/lib/chatSendIntent";
 import { takeBookPrefill, takeDashboardTalk, talkText } from "@/lib/dashboardTalk";
 import { useJournalSpeaker } from "@/hooks/useJournalSpeaker";
 import { displayNameOf, useSavedName } from "@/lib/displayName";
@@ -1391,7 +1392,8 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     // The file is remembered by THIS chat (saved with it), so it survives a reload and never leaks into another chat.
     // The words must point at the file ("this", "it", "the notes", or just "action items"), so "assign Prince to fix the login" stays a normal request.
     const rememberedId = s.context?.notes_file_id || "";
-    if (!attachedFile && !opts?.viaAssistant && rememberedId && wantsTasks(userMsg) && (refersToFile(userMsg) || bareNotesInstruction(userMsg)) && userMsg.length <= 200) {
+    const chatSend = looksLikeChatSend(userMsg); // goes to the assistant exactly as typed
+    if (!chatSend && !attachedFile && !opts?.viaAssistant && rememberedId && wantsTasks(userMsg) && (refersToFile(userMsg) || bareNotesInstruction(userMsg)) && userMsg.length <= 200) {
       const fileId = rememberedId;
       const name = s.context?.notes_file_name || "Meeting notes";
       updateSessionContext(s.id, { notes_file_id: "", notes_file_name: "" });
@@ -1546,7 +1548,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
       return;
     }
 
-    if (isKpiIntent(userMsg) && organization?.id) {
+    if (!chatSend && isKpiIntent(userMsg) && organization?.id) {
       const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
       const title = extractKpiTitleFromAssistant(lastAssistant || "") || userMsg.replace(/add|track|make|create|set|turn|convert|this|as|a|kpi/gi, "").trim();
       if (title) {
@@ -1575,7 +1577,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
     // suggests the Journal, which the person opens on purpose. Everything else stays with the assistant.
     // a request ABOUT notes ("give me a summary for this mom") is a question for the assistant, never notes to turn into tasks
     const asksAboutNotes = /^\s*(?:please\s+)?(?:give|show|tell|summari[sz]e|explain|what|who|when|how|can you|could you|list|read)\b/i.test(userMsg) && userMsg.length < 200;
-    const route = skipJournalSuggestionRef.current || answerAboutFile || asksAboutNotes ? "assistant" : await routeMessage(userMsg);
+    const route = chatSend || skipJournalSuggestionRef.current || answerAboutFile || asksAboutNotes ? "assistant" : await routeMessage(userMsg);
     skipJournalSuggestionRef.current = false;
     if (route === "journal") {
       suggestJournal(userMsg, updated, s);
@@ -1589,7 +1591,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
 
     // One message that holds several requests becomes ONE confirmation card with a row for each, so none is dropped.
     // Anything else (one request, a question, or if the check fails) carries on below exactly as before.
-    if (!opts?.skipSplit && !answerAboutFile && organization?.id && userMsg.length >= 60) {
+    if (!chatSend && !opts?.skipSplit && !answerAboutFile && organization?.id && userMsg.length >= 60) {
       setLoading(true);
       setMessages([...updated, { role: "assistant", content: "", is_loading: true, timestamp: nowMs() }]);
       const found = await splitRequests(userMsg);
