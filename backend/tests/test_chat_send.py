@@ -99,3 +99,56 @@ async def test_let_us_talk_sends_as_the_signed_in_person_only(team):
     assert await _chat_send_reply(team.db, team.org, "emp-uid", team.emp, order, True) is None  # a journal note
     assert not team.out
     assert "Sent" in await _chat_send_reply(team.db, team.org, "emp-uid", team.emp, order, False)
+
+
+@pytest.mark.parametrize("text,words", [
+    ("send hii on cliq to vinay", "hii"),
+    ("send hi to vinay", "hi"),
+    ("msg vinay hi", "hi"),
+    ("ping vinay that i am late", "i am late"),
+    ("vinay ko hi bhej do", "hi"),
+    ("send a msg to vinay just say hi", "hi"),
+    ("message vinay and say hello", "hello"),
+    ("send a msg to vinay: say yes if you agree", "say yes if you agree"),
+    ("send a msg to vinay just checking in", "just checking in"),
+])
+async def test_the_ways_people_actually_typed_it(team, text, words):
+    reply = await say(team, text)
+    assert team.out == [("emp-uid", "vinay@test.local", words)], (text, reply)
+
+
+@pytest.mark.parametrize("text", [
+    "send a quick cliq to the guys",
+    "send that on cliq to vinay",
+    "send the report on cliq to vinay",
+    "msg vinay and ask him to call",
+    "msg rahul hi",
+])
+async def test_an_unclear_order_is_answered_here_not_by_the_ai(team, text):
+    reply = await say(team, text)
+    assert reply.startswith("Nothing was sent") and not team.out, (text, reply)
+
+
+@pytest.mark.parametrize("text", [
+    "Message from the client: payment is delayed",
+    "ping me tomorrow about the report",
+    "send an email message to Vinay",
+    "send the report to Vinay",
+])
+async def test_other_requests_are_left_alone(team, text):
+    assert await say(team, text) is None and not team.out
+
+
+async def test_your_own_account_does_not_make_a_name_doubtful(team):
+    team.db.org_chart_members.insert_one({"organization_id": team.org, "email": "prince@test.local", "name": "Prince"})
+    team.db.org_chart_members.update_one({"organization_id": team.org, "email": team.emp}, {"$set": {"name": "Prince X Krisha"}})
+    reply = await say(team, "send a msg to prince just say hi")
+    assert team.out == [("emp-uid", "prince@test.local", "hi")], reply
+    assert "your own account" in await say(team, "send a msg to Prince X Krisha: hello")
+    assert len(team.out) == 1
+
+
+def test_the_ai_is_told_it_cannot_send():
+    from app.api.assistant import ASK_SYSTEM, JOURNAL_SYSTEM
+
+    assert chat_send.AI_RULE in ASK_SYSTEM and chat_send.AI_RULE in JOURNAL_SYSTEM

@@ -8,6 +8,10 @@ const ORDER = [
   /^(?:zoho\s+)?cliq\b/i,
   /^(?:message|msg|ping|dm|tell)\b[^:\n]{0,100}\b(?:on|in|via|through)\s+(?:zoho\s+)?cliq\b/i,
   /^[^:\n]{1,80}\bko\s+(?:(?:zoho\s+)?cliq\s+(?:pe\s+|par\s+)?)?(?:message|msg)\b/i,
+  /^(?:message|msg|ping|dm)\s+(?!(?:me|us|from)\b)\S/i,
+  /^send\b[^:\n]+\b(?:on|in|via|through)\s+(?:zoho\s+)?cliq\s+to\b/i,
+  /^send\s+(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you)\s+to\b/i,
+  /^[^:\n]{1,80}\bko\s+(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you)\s+bhej/i,
 ];
 
 export function looksLikeChatSend(text: string): boolean {
