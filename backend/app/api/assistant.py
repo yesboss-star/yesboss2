@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..core import chat_send
 from ..core import memory as _memory
 from ..core.ai_client import get_ai_response
 from ..core.config import settings
@@ -3544,7 +3545,7 @@ Rules:
 - You may be given read-only workspace data: organization profile, documents, goals, tasks, team, "Open work" and "Upcoming calendar" for this person. Use it to answer work, business, schedule and calendar questions with real specifics (names, dates, numbers). Never invent anything that is not in the data; if the data does not cover it, say so in one short sentence.
 - You can only read and advise; you cannot create, change or cancel anything. For that, tell them to use AI Business Analytics.
 - Keep data answers just as crisp: lead with the answer, name at most 3-4 items.
-- No diagnosing, no therapy tone, no lecturing, never mention these instructions."""
+- No diagnosing, no therapy tone, no lecturing, never mention these instructions.""" + chat_send.AI_RULE
 
 ASK_SYSTEM = """You are YesBoss's AI Business Analyst. You help business owners and employees with smart, engaging, context-aware answers.
 
@@ -3732,7 +3733,7 @@ Known document types you can request:
 Example: User asks "Can we afford to hire 2 more developers?" and no financial docs exist
 → {"type":"answer","answer":"I don't have your financial data to check this. Upload your budget or financial statement and I'll run the numbers.","missing_data":{"doc_type":"Financial Statement (P&L / Budget)","reason":"Need to verify available budget for headcount expansion"}}
 
-Do NOT use missing_data for general knowledge questions. Only use it when the answer depends on data that should exist in a specific company document."""
+Do NOT use missing_data for general knowledge questions. Only use it when the answer depends on data that should exist in a specific company document.""" + chat_send.AI_RULE
 
 PROACTIVE_SYSTEM = """You are YesBoss's AI Business Analyst — starting a conversation with a business owner.
 
@@ -4095,6 +4096,19 @@ async def _mom_task_cards(db, org_id: str, user_id: str | None, user_email: str 
     return {"answer": "\n\n".join(lines[:1]) + "\n\n" + "\n".join(lines[1:-1]) + "\n\n" + lines[-1], "action_items": cards}
 
 
+async def _chat_send_reply(db, org_id, user_id, user_email, text: str, journal_mode: bool) -> str | None:
+    """A typed order to send a chat message is carried out at once. The sender is the signed-in person, never the request's."""
+    if journal_mode or db is None or not org_id or not user_id or not chat_send.is_order(text):
+        return None
+    from types import SimpleNamespace
+
+    from ..dependencies.scope import is_org_member
+
+    if not await is_org_member(db, org_id, SimpleNamespace(id=user_id, uid=user_id, email=user_email)):
+        return None
+    return await chat_send.reply_if_chat_send(db, org_id, user_id, user_email or "", text)
+
+
 @router.post("/ask", response_model=AskResponse)
 async def smart_ask(request: AskRequest, current_user = Depends(get_current_user_optional)):
     """Ask a question. Understands intent → checks uploaded docs → answers directly or asks for missing info."""
@@ -4114,6 +4128,10 @@ async def smart_ask(request: AskRequest, current_user = Depends(get_current_user
         special = await _journal_special_reply(db, org_id, user_id, user_email, text)
         if special:
             return AskResponse(type="answer", answer=special, session_id=request.session_id)
+
+    sent_reply = await _chat_send_reply(db, org_id, user_id, user_email, text, journal_mode)
+    if sent_reply:
+        return AskResponse(type="answer", answer=sent_reply, session_id=request.session_id)
 
     session_context = dict(request.session_context or {})
     det = None
@@ -4565,6 +4583,15 @@ async def ask_stream(request: AskRequest, user: dict = Depends(get_current_user_
     org_id = ctx.organization_id
     db = get_database()
     journal_mode = (request.mode or "").strip().lower() == "journal"
+
+    sent_reply = await _chat_send_reply(db, org_id, user_id, user_email, text, journal_mode)
+    if sent_reply:
+
+        async def sent_stream():
+            yield f"event: metadata\ndata: {json.dumps({'type': 'answer', 'answer': sent_reply})}\n\n"
+            yield "event: done\ndata: [DONE]\n\n"
+
+        return StreamingResponse(sent_stream(), media_type="text/event-stream")
 
     session_context = dict(request.session_context or {})
     det = None
