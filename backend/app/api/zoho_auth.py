@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from ..core.database import get_database
 from ..core.oauth_state import sign_state, verify_state
 from ..core.zoho import ZohoOAuth
-from ..core.zoho.base import has_meeting_scope
+from ..core.zoho.base import has_crm_scope, has_meeting_scope
 from ..dependencies.auth import get_current_user_optional
 
 logger = logging.getLogger("yesboss.zoho_auth")
@@ -221,6 +221,8 @@ async def get_zoho_status(
         "mail_enabled": bool(token.get("mail_enabled")),
         # connected before Zoho Meeting permission was asked for: meetings are booked, but without a video room
         "meeting_enabled": has_meeting_scope(token.get("scope")),
+        # connected before CRM was part of the connection (or CRM was not granted): one reconnect adds it
+        "crm_enabled": has_crm_scope(token.get("scope")),
         "connected_at": token.get("connected_at", ""),
     }
 

@@ -67,7 +67,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
   const [loading, setLoading] = useState(true);
   const [understanding, setUnderstanding] = useState<any>(null);
   const [understandingLoading, setUnderstandingLoading] = useState(true);
-  const { cliqStatus } = useZohoStore();
+  const { cliqStatus, connected: zohoConnected, crmEnabled, connecting: zohoConnecting, connect: connectZoho } = useZohoStore();
   const { organization } = useOrganizationStore();
 
   useEffect(() => {
@@ -251,11 +251,28 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
                   <div>
                     <p className="text-sm font-medium">Zoho Mail & Calendar</p>
                     <p className="text-xs text-text-muted mt-1">
-                      Connect your Zoho account to sync tasks, use your calendar, and give every meeting you book a Zoho Meeting link people can join.
+                      Connect your Zoho account to sync tasks, use your calendar, give every meeting you book a Zoho Meeting link people can join, and let YesBoss read your CRM.
                     </p>
                   </div>
                   <ZohoConnectButton />
                 </div>
+                {zohoConnected && (
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium">Zoho CRM</p>
+                      <p className="text-xs text-text-muted mt-1">
+                        {crmEnabled
+                          ? "Connected, read-only: YesBoss cannot change anything in your CRM."
+                          : "Not connected yet. Reconnect Zoho once to add it, read-only."}
+                      </p>
+                    </div>
+                    {crmEnabled ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border bg-emerald-500/10 text-emerald-400 border-emerald-500/20">CRM connected</span>
+                    ) : (
+                      <Button variant="secondary" size="sm" onClick={() => void connectZoho()} disabled={zohoConnecting}>Reconnect</Button>
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium">YesBoss Cliq bot (shared)</p>

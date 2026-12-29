@@ -9,7 +9,6 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from ..core import crm_connections
 from ..core.database import get_database
 from ..core.config import settings
 from ..core.email_service import is_email_configured, send_org_invite_email
@@ -766,8 +765,6 @@ async def delete_org_member(member_id: str, current_user = Depends(get_current_u
             _set_role(db, account, "employee")
         if str(account.get("organization_id") or "") == str(org_id):
             db.users.update_one({"uid": account["uid"]}, {"$set": {"organization_id": None, "updated_at": datetime.utcnow().isoformat()}})
-    if not still_listed and email:
-        await crm_connections.forget(db, org_id, user_id=(account or {}).get("uid") or "", email=email)
     _audit(db, "remove_member", current_user, org_id, f"removed {_lower(email)}" + (" (was an owner)" if kind == "co" else ""))
     return {"success": True}
 

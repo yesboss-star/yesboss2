@@ -78,6 +78,9 @@ class Settings:
     # Ask for Zoho Meeting permission when connecting Zoho, and attach a Zoho Meeting room to booked meetings.
     # Set to false if a Zoho data center refuses the permission, so connecting Zoho keeps working.
     ZOHO_MEETING_ENABLED: bool = os.getenv("ZOHO_MEETING_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+    # Ask for read-only Zoho CRM permission when connecting Zoho. Set to false if Zoho refuses the whole connection
+    # for people who have no CRM.
+    ZOHO_CRM_ENABLED: bool = os.getenv("ZOHO_CRM_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
     ZOHO_MAIL_API_URL: str = os.getenv("ZOHO_MAIL_API_URL", "https://mail.zoho.com/api")
     ZOHO_CALENDAR_API_URL: str = os.getenv("ZOHO_CALENDAR_API_URL", "https://calendar.zoho.com/api/v1")
 

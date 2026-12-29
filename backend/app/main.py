@@ -109,8 +109,6 @@ from .api.expert_agents import router as expert_agents_router
 from .api.file_processing import router as file_processing_router
 from .api.books import callback_router as books_callback_router
 from .api.books import router as books_router
-from .api.crm import callback_router as crm_callback_router
-from .api.crm import router as crm_router
 from .api.finance import router as finance_router
 from .api.finance_overview import router as finance_overview_router
 from .api.goals import router as goals_router
@@ -420,8 +418,5 @@ app.include_router(finance_overview_router, prefix="/api/v1/finance", tags=["Fin
 # session; it is protected by a signed, expiring state token instead.
 app.include_router(books_router, prefix="/api/v1/books", tags=["Zoho Books"], dependencies=[Depends(require_tenant)])
 app.include_router(books_callback_router, prefix="/api/v1/books", tags=["Zoho Books"])
-# Zoho CRM (read-only, one connection per person). The callback has no session, like Books above.
-app.include_router(crm_router, prefix="/api/v1/crm", tags=["Zoho CRM"], dependencies=[Depends(require_tenant)])
-app.include_router(crm_callback_router, prefix="/api/v1/crm", tags=["Zoho CRM"])
 app.include_router(sessions_router, prefix="/api/v1/sessions", tags=["Sessions"], dependencies=[Depends(require_tenant)])
 app.include_router(me_router, prefix="/api/v1/me", tags=["Me"])

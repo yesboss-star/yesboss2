@@ -20,7 +20,7 @@ import {
   Building2,
   Zap,
   MessageCircle,
-  Bell, Briefcase,
+  Bell,
   Sun,
 } from "lucide-react";
 import { Avatar, Badge, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui";
@@ -54,7 +54,6 @@ const navItems: NavItem[] = [
   { icon: Sun, label: "My Day", href: "/dashboard/me", employeeOnly: true },
   { icon: House, label: "Let's Talk", href: "/dashboard/home" },
   { icon: Zap, label: "Task", href: "/dashboard/task" },
-  { icon: Briefcase, label: "CRM", href: "/dashboard/crm" },
   // Profile, settings and the uploaded-data pages are one screen now
   { icon: User, label: "Profile", href: "/dashboard/profile", alsoActive: ["/dashboard/settings", "/dashboard/data"] },
 ];

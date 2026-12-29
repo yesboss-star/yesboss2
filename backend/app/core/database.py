@@ -232,7 +232,6 @@ def _ensure_indexes(db: Database):
         # Zoho Books: one connection and one latest-figures snapshot per YesBoss organization.
         db.books_connections.create_index("organization_id", unique=True)
         db.books_snapshots.create_index("organization_id", unique=True)
-        db.crm_connections.create_index([("organization_id", 1), ("user_id", 1)], unique=True)
         # which figure the owner chose when Zoho Books and an uploaded file disagree (one answer per figure)
         db.finance_choices.create_index([("organization_id", 1), ("metric", 1)], unique=True)
 
