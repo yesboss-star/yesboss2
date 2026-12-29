@@ -253,12 +253,20 @@ export default function ProfileSections({ section }: { section: ProfileSection }
     }
   }, [organization, detectSocialPresence]);
 
+  // Look for the company's social pages only when this part is open, and once per company per visit. It used to start on every
+  // profile section and every time the page opened, which is a slow web search that held up everything else.
   useEffect(() => {
-    if (!organization) return;
+    if (section !== "social" || !organization) return;
     const stored = (organization as unknown as { social_links?: Record<string, string> }).social_links;
     const hasAny = stored && Object.values(stored).some((v) => !!v);
-    if (!hasAny) runAutoDetect();
-  }, [organization, runAutoDetect]);
+    if (hasAny) return;
+    const asked = `yesboss_social_scan_${organization.id}`;
+    try {
+      if (sessionStorage.getItem(asked)) return;
+      sessionStorage.setItem(asked, "1");
+    } catch {}
+    runAutoDetect();
+  }, [section, organization, runAutoDetect]);
 
   // ---- Social link handlers ----
   const updateLink = (index: number, url: string) => {

@@ -82,7 +82,9 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
       .finally(() => setLoading(false));
   }, []);
 
+  // "About you" is written by the AI each time it is asked for (several seconds), so ask only when that part is open
   useEffect(() => {
+    if (tab !== "about-you") return;
     fetch(`${API_URL}/me/understanding`, { headers: getAuthHeaders() })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -90,7 +92,7 @@ export default function SettingsSections({ tab }: { tab: SettingsTab }) {
       })
       .catch(() => {})
       .finally(() => setUnderstandingLoading(false));
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
