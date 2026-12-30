@@ -798,6 +798,10 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
             raise HTTPException(status_code=403, detail="Only the owner can approve or reopen a task")
         if task.goal_id is not None and (task.goal_id or None) != (old_obj.get("goal_id") or None):
             raise HTTPException(status_code=403, detail="Only the owner can move a task to another goal")
+        # Once the work is finished (waiting for the owner's OK, or approved) the date is closed: only the owner moves it.
+        if task.due_date is not None and old_obj.get("status") in ("completed", "approved") \
+                and _normalize_due_date(task.due_date) != _normalize_due_date(old_obj.get("due_date")):
+            raise HTTPException(status_code=403, detail="Only the owner can change the due date of a finished task")
 
     new_goal_id = None
     if task.goal_id:

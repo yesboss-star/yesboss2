@@ -45,6 +45,17 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1
 /** How long a clear request waits, with an Undo, before it is assigned on its own. */
 const AUTO_ASSIGN_SECONDS = 8;
 
+/** Why an upload was refused, in the server's own words (a bare "Upload failed" left people guessing). */
+async function uploadErrorOf(res: Response): Promise<Error> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string" && body.detail.trim()) return new Error(body.detail.trim());
+  } catch { /* not JSON: fall through to the plain reasons below */ }
+  if (res.status === 413) return new Error("The file is too big to upload.");
+  if (res.status === 401 || res.status === 403) return new Error("You were signed out. Please sign in again and retry.");
+  return new Error(res.status >= 500 ? "The server had a problem. Please try again in a minute." : `The file could not be uploaded (error ${res.status}).`);
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -1870,7 +1881,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
         method: "POST",
         body: formData,
       });
-      if (!response.ok) throw new Error("Upload failed");
+      if (!response.ok) throw await uploadErrorOf(response);
       const data = await response.json();
       const fileName = attachedFile.name;
       setAttachedFile(null);
@@ -2126,7 +2137,7 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
           method: "POST",
           body: formData,
         });
-        if (!uploadRes.ok) throw new Error("Upload failed");
+        if (!uploadRes.ok) throw await uploadErrorOf(uploadRes);
         const uploadData = await uploadRes.json();
         const fileId = uploadData.file_id;
         if (!fileId) throw new Error("No file_id in upload response");

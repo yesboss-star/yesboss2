@@ -330,14 +330,20 @@ async def upload_and_analyze(
     from ..core.file_processor import (
         _run_deep_analysis,
         chunk_text,
-        extract_text,
+        extract_text_or_read,
         generate_embeddings,
         store_embeddings_in_qdrant,
     )
 
-    text = extract_text(contents, file.filename)
+    text = await extract_text_or_read(contents, file.filename)
     if not text:
-        raise HTTPException(status_code=400, detail="Could not extract text from file")
+        if ext in (".png", ".jpg", ".jpeg") or ext == ".pdf":
+            raise HTTPException(
+                status_code=400,
+                detail=f"No readable text found in {file.filename}. It looks like a photo or a scan. "
+                       "Upload a text-based PDF or a Word file, or paste the notes into the chat.",
+            )
+        raise HTTPException(status_code=400, detail=f"No readable text found in {file.filename}. The file may be empty or damaged.")
 
     file_id = str(uuid.uuid4())
     file_type = ext[1:]
@@ -489,7 +495,7 @@ async def upload_from_url(
     import uuid
     from urllib.parse import unquote
 
-    from ..core.file_processor import chunk_text, extract_text, generate_embeddings, store_embeddings_in_qdrant
+    from ..core.file_processor import chunk_text, extract_text_or_read, generate_embeddings, store_embeddings_in_qdrant
 
     is_html = "html" in content_type
     ext_map = {
@@ -578,7 +584,7 @@ async def upload_from_url(
             ext = orig_ext
             filename = url_path
 
-    text = extract_text(contents, filename)
+    text = await extract_text_or_read(contents, filename)
     if not text:
         raise HTTPException(
             status_code=400,

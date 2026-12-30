@@ -109,6 +109,8 @@ class Settings:
     )
     STT_PROVIDER: str = os.getenv("STT_PROVIDER", "none")
     GEMINI_STT_MODEL: str = os.getenv("GEMINI_STT_MODEL", "gemini-3.8-flash")
+    # reads text out of photos and scanned PDFs (a file with no text layer)
+    GEMINI_VISION_MODEL: str = os.getenv("GEMINI_VISION_MODEL", "") or os.getenv("GEMINI_STT_MODEL", "gemini-3.8-flash")
     GEMINI_TTS_MODEL: str = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
     GEMINI_TTS_VOICE: str = os.getenv("GEMINI_TTS_VOICE", "Kore")
 

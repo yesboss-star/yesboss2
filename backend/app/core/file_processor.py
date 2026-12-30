@@ -179,6 +179,57 @@ def extract_text(file_bytes: bytes, filename: str) -> str:
     return ""
 
 
+_AI_READ_PROMPT = (
+    "Read this file and return all the text in it, exactly as written, in reading order. Keep tables as lines with the "
+    "cells separated by ' | '. Return only the text. If there is no readable text, return nothing."
+)
+_AI_READ_MAX_BYTES = 15 * 1024 * 1024
+_AI_READ_MIME = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
+
+
+async def read_text_with_ai(file_bytes: bytes, filename: str) -> str:
+    """Text of a photo or a scanned PDF (a file with no text layer), read by Gemini. "" if it cannot be read.
+
+    There is no OCR program on the server, so without this every photo or scan was refused as "no text".
+    """
+    import base64
+
+    import httpx
+
+    from .config import settings
+
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    mime = _AI_READ_MIME.get(ext)
+    key = getattr(settings, "GEMINI_API_KEY", "") or ""
+    if not mime or not key or not file_bytes or len(file_bytes) > _AI_READ_MAX_BYTES:
+        return ""
+    model = getattr(settings, "GEMINI_VISION_MODEL", "") or "gemini-3.8-flash"
+    payload = {"contents": [{"parts": [{"text": _AI_READ_PROMPT}, {"inline_data": {"mime_type": mime, "data": base64.b64encode(file_bytes).decode()}}]}]}
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            resp = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                params={"key": key},
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            logger.warning(f"AI reading of {filename} failed ({resp.status_code})")
+            return ""
+        parts = (((resp.json() or {}).get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+    except Exception as e:  # the file is then refused with a plain reason, never a crash
+        logger.warning(f"AI reading of {filename} failed: {redact_secrets(e)}")
+        return ""
+
+
+async def extract_text_or_read(file_bytes: bytes, filename: str) -> str:
+    """The file's text; for a photo or a scanned PDF (nothing to extract) it is read by AI instead."""
+    text = extract_text(file_bytes, filename)
+    if text:
+        return text
+    return await read_text_with_ai(file_bytes, filename)
+
+
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
     if not text:
         return []
@@ -336,7 +387,7 @@ async def process_file(
     file_id = str(uuid.uuid4())
     file_type = get_file_type(filename)
 
-    text = extract_text(file_bytes, filename)
+    text = await extract_text_or_read(file_bytes, filename)
 
     if not text:
         return {

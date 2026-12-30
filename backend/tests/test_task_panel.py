@@ -270,3 +270,51 @@ async def test_task_ai_failure_is_a_clear_message_not_a_crash(world, monkeypatch
     with pytest.raises(HTTPException) as e:
         await ask(world, tid, world.emp_user)
     assert e.value.status_code == 503 and "provider down" not in e.value.detail
+
+
+# ------------------------------------------------------------------ the due date
+async def test_the_assignee_and_the_creator_can_move_an_open_tasks_due_date(world):
+    tid = add_task(world, due_date="2026-12-22T23:59:59", status="in_progress")
+    await tasks_api.update_task(tid, tasks_api.TaskUpdate(due_date="2026-12-30"), current_user=world.emp_user)
+    assert world.db.tasks.find_one({"_id": ObjectId(tid)})["due_date"].startswith("2026-12-30")
+    tid2 = add_task(world, assignee_id=[world.emp], created_by="mgr-uid", due_date="2026-12-22T23:59:59")
+    await tasks_api.update_task(tid2, tasks_api.TaskUpdate(due_date="2027-01-04"), current_user=world.mgr_user)
+    assert world.db.tasks.find_one({"_id": ObjectId(tid2)})["due_date"].startswith("2027-01-04")
+
+
+async def test_the_move_by_an_employee_is_kept_in_the_history(world):
+    tid = add_task(world, due_date="2026-12-22T23:59:59")
+    await tasks_api.update_task(tid, tasks_api.TaskUpdate(due_date="2026-12-30"), current_user=world.emp_user)
+    h = world.db.tasks.find_one({"_id": ObjectId(tid)})["due_date_history"][0]
+    assert (h["from"], h["to"], h["by_email"]) == ("2026-12-22", "2026-12-30", world.emp.lower())
+
+
+@pytest.mark.parametrize("status", ["completed", "approved"])
+async def test_an_employee_cannot_move_the_date_of_a_finished_task(world, status):
+    tid = add_task(world, status=status, due_date="2026-12-22T23:59:59")
+    with pytest.raises(HTTPException) as e:
+        await tasks_api.update_task(tid, tasks_api.TaskUpdate(due_date="2026-12-30"), current_user=world.emp_user)
+    assert e.value.status_code == 403
+    assert world.db.tasks.find_one({"_id": ObjectId(tid)})["due_date"].startswith("2026-12-22")
+
+
+async def test_a_finished_task_still_takes_other_edits_and_the_same_date(world):
+    tid = add_task(world, status="completed", due_date="2026-12-22T23:59:59")
+    await tasks_api.update_task(tid, tasks_api.TaskUpdate(department="Sales", due_date="2026-12-22"), current_user=world.emp_user)
+    assert world.db.tasks.find_one({"_id": ObjectId(tid)})["department"] == "Sales"
+
+
+@pytest.mark.parametrize("status", ["pending", "completed", "approved"])
+async def test_the_owner_can_move_the_date_whatever_the_status(world, status):
+    tid = add_task(world, status=status, due_date="2026-12-22T23:59:59")
+    await tasks_api.update_task(tid, tasks_api.TaskUpdate(due_date="2027-02-01"), current_user=world.owner)
+    assert world.db.tasks.find_one({"_id": ObjectId(tid)})["due_date"].startswith("2027-02-01")
+
+
+async def test_a_shared_only_person_and_a_stranger_cannot_move_the_date(world):
+    tid = add_task(world, reviewers=[world.mgr], due_date="2026-12-22T23:59:59")
+    for who in (world.mgr_user, world.stranger):
+        with pytest.raises(HTTPException) as e:
+            await tasks_api.update_task(tid, tasks_api.TaskUpdate(due_date="2026-12-30"), current_user=who)
+        assert e.value.status_code == 403
+    assert world.db.tasks.find_one({"_id": ObjectId(tid)})["due_date"].startswith("2026-12-22")

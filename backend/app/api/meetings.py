@@ -530,8 +530,8 @@ async def process_meeting(
         if ext in text_ext:
             raw_text = file_bytes.decode("utf-8", errors="ignore").strip()
         elif ext in doc_ext:
-            from ..core.file_processor import extract_text
-            raw_text = extract_text(file_bytes, filename)
+            from ..core.file_processor import extract_text_or_read
+            raw_text = await extract_text_or_read(file_bytes, filename)
         else:
             raw_text = file_bytes.decode("utf-8", errors="ignore").strip()
         if not raw_text:

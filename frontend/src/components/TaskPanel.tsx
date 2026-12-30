@@ -141,6 +141,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
   const history = task.due_date_history || [];
   const canEdit = isOwner || mine || createdByMe; // title, department, notes, sharing, delete
   const canMove = isOwner || ((mine || createdByMe) && (status === "pending" || status === "in_progress"));
+  const canMoveDate = isOwner || (canEdit && (status === "pending" || status === "in_progress")); // a finished task's date is closed to everyone but the owner (the server enforces this too)
   const canApprove = isOwner; // approving is the owner's decision (the server enforces this too)
   const canDelete = isOwner || (createdByMe && status !== "approved");
   const current = firstAssignee(task);
@@ -290,7 +291,8 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
           <input
             id="tp-due"
             type="date"
-            disabled={!isOwner || busy}
+            disabled={!canMoveDate || busy}
+            title={!canMoveDate && canEdit ? "Only the owner can change the date of a finished task" : undefined}
             value={task.due_date?.slice(0, 10) || ""}
             onChange={(e) => e.target.value && void patch({ due_date: e.target.value })}
             className={field}
