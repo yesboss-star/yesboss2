@@ -50,7 +50,7 @@ def free_tasks(db, org: str, now: datetime | None = None) -> list[dict]:
     """Open tasks that belong to no goal, newest first."""
     since = (now or datetime.utcnow()) - timedelta(days=LOOKBACK_DAYS)
     rows = []
-    for t in db.tasks.find({"organization_id": org, "goal_id": {"$in": [None, ""]}}):
+    for t in db.tasks.find({"organization_id": org, "goal_id": {"$in": [None, ""]}, "personal": {"$ne": True}}):
         if str(t.get("status") or "").lower() in FINISHED or t.get("source") in BOT_SOURCES:
             continue
         created = as_naive_utc(t.get("created_at"))
@@ -61,7 +61,7 @@ def free_tasks(db, org: str, now: datetime | None = None) -> list[dict]:
 
 
 def active_goals(db, org: str) -> list[dict]:
-    rows = [g for g in db.goals.find({"organization_id": org})
+    rows = [g for g in db.goals.find({"organization_id": org, "personal": {"$ne": True}})
             if str(g.get("status") or "").lower() not in {"completed", "archived", "cancelled", "canceled"} and g.get("source") not in BOT_SOURCES]
     rows.sort(key=lambda g: as_naive_utc(g.get("created_at")) or datetime.min, reverse=True)
     return rows[:MAX_GOALS]

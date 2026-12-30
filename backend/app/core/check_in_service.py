@@ -37,6 +37,7 @@ async def generate_check_in(db, org_id: str, owner_id: str) -> dict:
     active_goals = list(db.goals.find({
         "organization_id": org_id,
         "created_by": owner_id,
+        "personal": {"$ne": True},
         "status": "active",
         "$or": [
             {"next_review_at": {"$lte": now}},
@@ -55,7 +56,7 @@ async def generate_check_in(db, org_id: str, owner_id: str) -> dict:
     stale_count = 0
 
     task_pipeline = [
-        {"$match": {"organization_id": org_id}},
+        {"$match": {"organization_id": org_id, "personal": {"$ne": True}}},
         {"$group": {
             "_id": None,
             "total": {"$sum": 1},
@@ -77,7 +78,7 @@ async def generate_check_in(db, org_id: str, owner_id: str) -> dict:
     ts = task_agg[0] if task_agg else {"total": 0, "completed": 0, "overdue": 0, "escalated": 0, "pending_deadline": 0}
 
     assignee_stats = list(db.tasks.aggregate([
-        {"$match": {"organization_id": org_id}},
+        {"$match": {"organization_id": org_id, "personal": {"$ne": True}}},
         {"$group": {
             "_id": {"$ifNull": ["$assignee_email", {"$ifNull": ["$assignee_id", "unassigned"]}]},
             "total": {"$sum": 1},

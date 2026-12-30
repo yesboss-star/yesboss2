@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronLeft, Clock, Loader2, MessageSquare, Plus, Send, Sparkles, Trash2, Users, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, Clock, Loader2, Lock, MessageSquare, Plus, Send, Sparkles, Trash2, Users, X } from "lucide-react";
 import { useTaskStore, type Task } from "@/stores/taskStore";
 import type { OrgMember } from "@/stores/orgChartStore";
 import FollowupThread from "@/components/FollowupThread";
@@ -140,9 +140,11 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
   const createdByMe = isCreatedBy(task, userId, userEmail);
   const history = task.due_date_history || [];
   const canEdit = isOwner || mine || createdByMe; // title, department, notes, sharing, delete
-  const canMove = isOwner || ((mine || createdByMe) && (status === "pending" || status === "in_progress"));
-  const canMoveDate = isOwner || (canEdit && (status === "pending" || status === "in_progress")); // a finished task's date is closed to everyone but the owner (the server enforces this too)
-  const canApprove = isOwner; // approving is the owner's decision (the server enforces this too)
+  // "Only for me": the person's own task. Nobody else sees it, it has no approval step, and nothing about it is locked.
+  const personal = !!task.personal;
+  const canMove = isOwner || ((mine || createdByMe) && (personal || status === "pending" || status === "in_progress"));
+  const canMoveDate = isOwner || (canEdit && (personal || status === "pending" || status === "in_progress")); // a finished task's date is closed to everyone but the owner (the server enforces this too), except a personal one
+  const canApprove = isOwner && !personal; // approving is the owner's decision (the server enforces this too)
   const canDelete = isOwner || (createdByMe && status !== "approved");
   const current = firstAssignee(task);
   const people = current && !members.some((m) => m.email.toLowerCase() === current.toLowerCase()) ? [{ email: current, full_name: current }, ...members] : members;
@@ -151,8 +153,10 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
   const shareable = members.filter((m) => !assignees.includes(m.email.toLowerCase()) && !shared.includes(m.email.toLowerCase()));
   const sharedOnly = !canEdit && isSharedWith(task, userEmail);
 
+  const steps = personal ? STEPS.filter((s) => s !== "approved") : STEPS;
   const stepEnabled = (to: Status): boolean => {
     if (to === status) return false;
+    if (personal) return to !== "approved" && canMove;
     if (to === "approved") return canApprove && (isOwner || status === "completed");
     if (to === "completed") return canMove;
     return status === "approved" || status === "completed" ? isOwner : canMove;
@@ -167,9 +171,21 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
 
   const patch = (data: Partial<Task>) => run(() => updateTask(task.id, data));
 
-  const next = NEXT[status];
+  const next = personal && status === "completed" ? { to: "in_progress" as Status, label: "Reopen" } : NEXT[status];
   const stepLabel = (s: Status) =>
-    s === "pending" ? "To do" : s === "in_progress" ? "In progress" : s === "approved" ? "Approved" : isOwner ? "Waiting for your OK" : "Waiting for the owner's OK";
+    s === "pending"
+      ? "To do"
+      : s === "in_progress"
+        ? personal
+          ? "Doing"
+          : "In progress"
+        : s === "approved"
+          ? "Approved"
+          : personal
+            ? "Done"
+            : isOwner
+              ? "Waiting for your OK"
+              : "Waiting for the owner's OK";
 
   const taskComments = comments.filter((c) => c.task_id === task.id);
   const sendComment = async () => {
@@ -213,9 +229,31 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
         />
       </div>
 
-      <ol className="grid grid-cols-4 gap-1.5" aria-label="Progress">
-        {STEPS.map((s, i) => {
-          const reached = i <= STEPS.indexOf(status);
+      {personal && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-outline bg-surface px-4 py-2.5">
+          <p className="flex items-center gap-2 text-sm font-bold">
+            <Lock className="h-4 w-4" /> Only for you
+            <span className="font-medium text-text-muted">· no one else sees this, no approval needed</span>
+          </p>
+          {canEdit && (
+            <InlineConfirm
+              label="Share"
+              keepLabel="Keep it private"
+              warning="The owner will see it and can approve it. You cannot make it private again."
+              onConfirm={() => void patch({ personal: false })}
+              trigger={(arm) => (
+                <button type="button" disabled={busy} onClick={arm} className="cursor-pointer rounded-full border-2 border-outline bg-highlight px-3 py-1 text-xs font-bold text-on-highlight disabled:opacity-60">
+                  Share with owner
+                </button>
+              )}
+            />
+          )}
+        </div>
+      )}
+
+      <ol className={cn("grid gap-1.5", personal ? "grid-cols-3" : "grid-cols-4")} aria-label="Progress">
+        {steps.map((s, i) => {
+          const reached = i <= steps.indexOf(status);
           return (
             <li key={s}>
               <button
@@ -253,7 +291,9 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
       ) : (
         <p className="rounded-2xl border-2 border-dashed border-outline px-4 py-3 text-center text-sm font-bold text-text-muted">
           {status === "completed"
-            ? "Finished. Waiting for the owner's OK."
+            ? personal
+              ? "Done."
+              : "Finished. Waiting for the owner's OK."
             : status === "approved"
               ? "Approved by the owner."
               : sharedOnly
@@ -292,7 +332,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
             id="tp-due"
             type="date"
             disabled={!canMoveDate || busy}
-            title={!canMoveDate && canEdit ? "Only the owner can change the date of a finished task" : undefined}
+            title={!canMoveDate && canEdit && !personal ? "Only the owner can change the date of a finished task" : undefined}
             value={task.due_date?.slice(0, 10) || ""}
             onChange={(e) => e.target.value && void patch({ due_date: e.target.value })}
             className={field}
@@ -362,6 +402,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
         </section>
       )}
 
+      {!personal && (
       <section aria-label="Shared with">
         <h3 className="mb-2 flex items-center gap-2 text-sm font-bold">
           <Users className="h-4 w-4" /> Shared with <span className="rounded-full border-2 border-outline px-2 text-[11px]">{shared.length}</span>
@@ -411,6 +452,7 @@ export default function TaskPanel({ taskId, onClose, isOwner, userEmail, userId,
           </>
         )}
       </section>
+      )}
 
       <div>
         <label htmlFor="tp-notes" className={label}>

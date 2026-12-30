@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ..api.websocket import manager as ws_manager
 from ..core.database import get_database
+from ..core.personal import NOT_PERSONAL, can_see, is_personal
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..dependencies.scope import assert_org_owner, is_org_owner
 from ..dependencies.tenant import assert_goal_access
@@ -89,7 +90,8 @@ async def sync_goal_to_zoho(db, goal_doc: dict, org_id: str):
         owner_token = await zoho.get_valid_token(owner_id) if owner_id else None
 
         zgid = None
-        if owner_token and org_name:
+        # a personal ("only for me") goal is never copied into the owner's Zoho, only into the person's own To-Do
+        if owner_token and org_name and not is_personal(goal_doc):
             zgid = await zmt.ensure_group(org_name, owner_token)
 
         goal_zoho_ids = []
@@ -215,6 +217,8 @@ class GoalCreate(BaseModel):
     is_default: bool = False
     industry: str | None = None
     micro_vertical: str | None = None
+    # "Only for me": an employee keeps the goal to themselves. The owner and colleagues never see it.
+    personal: bool | None = None
 
 
 class GoalUpdate(BaseModel):
@@ -243,6 +247,8 @@ class GoalUpdate(BaseModel):
     review_feedback: str | None = None
     reviewed_by: str | None = None
     reviewed_at: str | None = None
+    # False shares a personal goal (and its tasks) with the owner. It cannot be made personal again.
+    personal: bool | None = None
 
 
 class GoalBreakdownUpdate(BaseModel):
@@ -336,6 +342,20 @@ def _in_my_department(goal: dict, departments: list[str]) -> bool:
     return bool(departments) and _dept_key(goal.get("department")) in {_dept_key(d) for d in departments}
 
 
+def _make_personal(task_doc: dict, goal: dict) -> str | None:
+    """Turn a task made under a personal goal into a personal one: the goal's person is its creator and only assignee."""
+    raw = goal.get("assignee_id")
+    mine = [str(a).strip().lower() for a in (raw if isinstance(raw, list) else [raw]) if a][:1]
+    task_doc.update({
+        "personal": True,
+        "created_by": goal.get("created_by"),
+        "assignee_id": mine,
+        "assignee_email": mine[0] if mine else None,
+        "reviewers": [],
+    })
+    return mine[0] if mine else None
+
+
 def _people_in_department(db, org_id: str, department: str) -> set[str]:
     """Emails of everyone in the org chart who works in `department`."""
     from ..core.dashboard_profiles import member_departments
@@ -404,6 +424,21 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
         if goal.assignee_id in (None, "", []) and not goal.assignee_email:
             goal.assignee_id, goal.assignee_name, goal.assignee_email = None, None, employee_email   # no one picked: the goal is theirs
 
+    # "Only for me": the goal is the employee's own. Nobody else is assigned, the owner and colleagues never see it, and a
+    # sub-goal of a personal goal is personal too.
+    personal = False
+    if employee_email:
+        parent = None
+        if goal.parent_goal_id and ObjectId.is_valid(goal.parent_goal_id):
+            parent = db.goals.find_one({"_id": ObjectId(goal.parent_goal_id), "organization_id": org_id})
+        if is_personal(parent) and not can_see(parent, user_id, employee_email):
+            raise HTTPException(status_code=404, detail="Goal not found")
+        if goal.personal or is_personal(parent):
+            personal = True
+            if parent is not None and not is_personal(parent):
+                raise HTTPException(status_code=400, detail="A goal that is only for you can sit under your own personal goal, not a shared one")
+            goal.assignee_id, goal.assignee_name, goal.assignee_email = None, None, employee_email
+
     canon = canonical_assignee_payload(
         db, org_id,
         assignee_id=goal.assignee_id,
@@ -418,7 +453,7 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
             from ..core.identity import is_person_involved
 
             parent = db.goals.find_one({"_id": ObjectId(goal.parent_goal_id), "organization_id": org_id})
-            if not parent or not (is_person_involved(parent, user_id, employee_email) or _in_my_department(parent, my_depts)):
+            if not parent or not (is_person_involved(parent, user_id, employee_email) or (_in_my_department(parent, my_depts) and not is_personal(parent))):
                 raise HTTPException(status_code=403, detail="You can only add a sub-goal to a goal you can see")
     assignee_ids = canon["assignee_id"]
     assignee_names = canon["assignee_name"]
@@ -450,6 +485,7 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
         "is_default": goal.is_default,
         "industry": goal.industry or "",
         "micro_vertical": goal.micro_vertical or "",
+        "personal": personal,
         "created_at": datetime.utcnow(),
         "updated_at": datetime.utcnow(),
     }
@@ -472,6 +508,11 @@ async def create_goal(goal: GoalCreate, current_user = Depends(get_current_user_
         {"type": "goal_created", "data": goal_doc},
         org_id
     ))
+
+    if personal:
+        # a person's own list: nobody else to tell, no company analytics; it still goes to their own Zoho/Google To-Do
+        asyncio.create_task(sync_goal_to_provider(db, goal_doc, org_id))
+        return {"goal": goal_doc}
 
     if user_id:
         asyncio.create_task(create_notification(
@@ -607,10 +648,13 @@ async def list_goals(
             {"reviewer_id": {"$in": [uid, email]}},
             {"reviewer_email": email},
         ]
-        # ...and the goals of the department(s) they work in
+        # ...and the goals of the department(s) they work in (never a colleague's personal goal)
         mine = _my_departments(db, org_id, email)
         if mine:
-            query["$or"].append({"department": {"$in": _dept_patterns(mine)}})
+            query["$or"].append({"department": {"$in": _dept_patterns(mine)}, **NOT_PERSONAL})
+    else:
+        # the owner sees the company's goals, not what an employee keeps to themselves
+        query.update(NOT_PERSONAL)
 
     goals = list(db.goals.find(query).sort("created_at", -1))
 
@@ -645,7 +689,7 @@ async def list_goals(
             "pending": tc["pending"]
         }
         if goal.get("status") == "active" and tc["total"] > 0 and tc["completed"] >= tc["total"]:
-            goal["status"] = "pending_review"
+            goal["status"] = "completed" if is_personal(goal) else "pending_review"   # a personal goal has no owner review
 
     return {"goals": goals}
 
@@ -797,6 +841,8 @@ async def get_goal(goal_id: str, current_user = Depends(get_current_user)):
     from ..core.identity import is_person_involved
 
     involved = is_person_involved(goal, uid, user_email)
+    if not can_see(goal, uid, user_email):
+        raise HTTPException(status_code=404, detail="Goal not found")   # somebody else's personal goal: for you it is not there
     if not is_owner and not involved and not _in_my_department(goal, _my_departments(db, goal.get("organization_id") or "", user_email)):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -819,13 +865,13 @@ async def get_goal(goal_id: str, current_user = Depends(get_current_user)):
 
     # Attach sub-goals list
     sub_ids = goal.get("sub_goal_ids") or []
-    sub_goals = list(db.goals.find(
+    sub_goals = [s for s in db.goals.find(
         {"_id": {"$in": [ObjectId(sid) for sid in sub_ids if ObjectId.is_valid(sid)]}},
-        {"title": 1, "status": 1, "goal_type": 1}
-    ))
+        {"title": 1, "status": 1, "goal_type": 1, "personal": 1, "created_by": 1, "assignee_id": 1, "assignee_email": 1}
+    ) if can_see(s, uid, user_email)]
     goal["sub_goals"] = [{"id": str(s["_id"]), "title": s.get("title"), "status": s.get("status"), "goal_type": s.get("goal_type")} for s in sub_goals]
 
-    tasks = list(db.tasks.find({"goal_id": goal_id}))
+    tasks = [t for t in db.tasks.find({"goal_id": goal_id}) if can_see(t, uid, user_email)]
     for task in tasks:
         task["_id"] = str(task["_id"])
         raw = task.get("assignee_id")
@@ -916,6 +962,10 @@ async def update_goal(goal_id: str, goal: GoalUpdate, current_user = Depends(get
     if not current_user or not getattr(current_user, 'id', None):
         raise HTTPException(status_code=401, detail="Authentication required")
     g_org_id = old_goal_doc.get("organization_id", "")
+    # somebody else's personal goal: for you it is not there (the owner included)
+    if not can_see(old_goal_doc, current_user.id, (getattr(current_user, 'email', '') or '').lower().strip()):
+        raise HTTPException(status_code=404, detail="Goal not found")
+    was_personal = is_personal(old_goal_doc)
     if not await is_org_owner(db, g_org_id, current_user):
         from ..core.identity import is_person_involved
         user_email = (getattr(current_user, 'email', '') or '').lower().strip()
@@ -923,10 +973,22 @@ async def update_goal(goal_id: str, goal: GoalUpdate, current_user = Depends(get
             raise HTTPException(status_code=403, detail="Access denied")
         # Moving a goal to "completed" is the approval, and a completed goal can only be reopened by the owner. Without
         # this an assignee could approve their own goal through this route (the /review route has its own rules).
-        if goal.status == "completed" or (old_goal_doc.get("status") == "completed" and goal.status):
+        # A personal goal has no owner step, so its person finishes and reopens it themselves.
+        if not was_personal and (goal.status == "completed" or (old_goal_doc.get("status") == "completed" and goal.status)):
             raise HTTPException(status_code=403, detail="Only the owner can approve or reopen a goal")
         if goal.reviewer_id is not None or goal.reviewer_name is not None:
             raise HTTPException(status_code=403, detail="Only the owner can choose who reviews a goal")
+
+    # Only for me / Share with owner. A shared goal cannot go back to personal (the owner may already have seen it).
+    sharing_now = was_personal and goal.personal is False
+    if goal.personal is True and not was_personal:
+        raise HTTPException(status_code=400, detail="A goal shared with the owner cannot be made personal again")
+    if was_personal and not sharing_now and goal.assignee_id is not None:
+        raise HTTPException(status_code=400, detail="This goal is only for you. Choose Share with owner first to give it to someone else")
+    if was_personal and not sharing_now and goal.parent_goal_id:
+        under = db.goals.find_one({"_id": ObjectId(goal.parent_goal_id)}) if ObjectId.is_valid(goal.parent_goal_id) else None
+        if not is_personal(under):
+            raise HTTPException(status_code=400, detail="A goal that is only for you can sit under your own personal goal, not a shared one")
 
     update_data = {}
     for k, v in goal.model_dump().items():
@@ -965,10 +1027,26 @@ async def update_goal(goal_id: str, goal: GoalUpdate, current_user = Depends(get
         elif raw is None:
             goal_doc[f] = []
 
+    if sharing_now:
+        # Sharing a goal shares what is under it: its tasks and sub-goals (and theirs) come out of "only for me" with it.
+        seen, queue = {goal_id}, [goal_id]
+        while queue:
+            gid = queue.pop()
+            db.tasks.update_many({"goal_id": gid, "personal": True}, {"$set": {"personal": False, "updated_at": datetime.utcnow()}})
+            for sub in db.goals.find({"parent_goal_id": gid, "personal": True}, {"_id": 1}):
+                sid = str(sub["_id"])
+                if sid not in seen:
+                    seen.add(sid)
+                    queue.append(sid)
+                    db.goals.update_one({"_id": sub["_id"]}, {"$set": {"personal": False, "updated_at": datetime.utcnow()}})
+
     asyncio.create_task(ws_manager.broadcast_to_organization(
-        {"type": "goal_updated", "data": goal_doc},
+        {"type": "goal_created" if sharing_now else "goal_updated", "data": goal_doc},   # a goal just shared is new to everyone but its person
         goal_doc.get("organization_id", "")
     ))
+
+    if is_personal(goal_doc):
+        return {"goal": goal_doc}   # a person's own list: nobody else to tell, no company analytics
 
     user_id = getattr(current_user, 'id', None) or str(current_user) if current_user else None
     org_id = goal_doc.get("organization_id", "")
@@ -1205,8 +1283,13 @@ async def delete_goal(goal_id: str, current_user = Depends(get_current_user_opti
     if not goal:
         raise HTTPException(status_code=404, detail="Goal not found")
 
-    # Deleting a goal also deletes every task under it, so it stays with the owner.
-    await assert_org_owner(db, goal.get("organization_id", ""), current_user, "Only the owner can delete a goal")
+    # Deleting a goal also deletes every task under it, so it stays with the owner. A personal goal is only its person's
+    # (the owner cannot even see it), so that person deletes it.
+    if is_personal(goal):
+        if not current_user or not can_see(goal, getattr(current_user, "id", None), (getattr(current_user, "email", "") or "").lower().strip()):
+            raise HTTPException(status_code=404, detail="Goal not found")
+    else:
+        await assert_org_owner(db, goal.get("organization_id", ""), current_user, "Only the owner can delete a goal")
 
     if goal:
         assignee_ids = goal.get("assignee_id") or []
@@ -1341,6 +1424,8 @@ async def generate_tasks_from_goal(request: TaskGenerate, current_user = Depends
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow(),
         }
+        if is_personal(goal):   # under a personal goal: personal too, and only for its person
+            assign_person = _make_personal(task_doc, goal)
         result = db.tasks.insert_one(task_doc)
         task_doc["_id"] = str(result.inserted_id)
         created_tasks.append(task_doc)
@@ -1559,6 +1644,8 @@ async def select_strategy(
         }
         if td.get("due_date"):
             task_doc["due_date"] = td["due_date"]
+        if is_personal(goal):   # under a personal goal: personal too, and only for its person
+            assign_person = _make_personal(task_doc, goal)
         result = db.tasks.insert_one(task_doc)
         task_doc["_id"] = str(result.inserted_id)
         created_tasks.append(task_doc)
@@ -1654,6 +1741,8 @@ async def create_tasks_from_suggestions(
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow(),
         }
+        if is_personal(goal):   # under a personal goal: personal too, and only for its person
+            assign_person = _make_personal(task_doc, goal)
         result = db.tasks.insert_one(task_doc)
         task_doc["_id"] = str(result.inserted_id)
         created_tasks.append(task_doc)

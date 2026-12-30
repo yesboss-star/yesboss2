@@ -272,6 +272,8 @@ async def interrupt_owner(db, item, subject: str, lead: str, now_dt, kind: str =
 
     if item.get("source") == "daily_checkin":      # belt and braces: never interrupt the owner about their own check-in list
         return False
+    if item.get("personal") is True:               # nor about what an employee keeps to themselves ("only for me")
+        return False
     org_id = item.get("organization_id", "")
     assigned_to = _first_assignee(item)
     if assigned_to and (item.get("assignee_email") or item.get("assignee_id")) and not is_current_member(db, org_id, assigned_to):
@@ -409,6 +411,7 @@ async def check_deadline_reminders():
             "status": {"$nin": ["completed", "approved"]},
             "owner_escalated": {"$ne": True},
             "source": {"$ne": "daily_checkin"},     # the owner's own check-in list never interrupts the owner
+            "personal": {"$ne": True},              # nor does what an employee keeps to themselves ("only for me")
         }))
         for task in high_overdue:
             if not is_high_priority(task) or not task.get("organization_id"):
@@ -426,6 +429,7 @@ async def check_deadline_reminders():
             "status": {"$in": ["blocked", "at_risk"]},
             "owner_blocked_alerted": {"$ne": True},
             "source": {"$ne": "daily_checkin"},
+            "personal": {"$ne": True},
         }))
         for task in blocked_high:
             if not is_high_priority(task) or not task.get("organization_id"):
@@ -553,6 +557,7 @@ async def check_goal_deadlines(db):
             "due_date": {"$gt": "", "$lt": days_1_ago},
             "status": {"$ne": "completed"},
             "goal_owner_escalated": {"$ne": True},
+            "personal": {"$ne": True},
         }):
             if not is_high_priority(g) or not g.get("organization_id"):
                 continue
@@ -1409,8 +1414,8 @@ async def generate_weekly_owner_briefings():
             org_ref = hashlib.sha256(org_id.encode()).hexdigest()[:16]
             trends = learning.get_performance_trends(org_id, weeks=8)
             freqs = list(db.employee_frequencies.find({"org_ref": org_ref}))
-            goals = list(db.goals.find({"organization_id": org_id, "status": "active"}))
-            tasks = list(db.tasks.find({"organization_id": org_id}))
+            goals = list(db.goals.find({"organization_id": org_id, "status": "active", "personal": {"$ne": True}}))
+            tasks = list(db.tasks.find({"organization_id": org_id, "personal": {"$ne": True}}))
 
             overloaded = []
             top_performers = []

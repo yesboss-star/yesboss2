@@ -537,7 +537,7 @@ class ContinuousLearning:
                 weekly_capacity[emp]["total_hours"] += f.get("avg_completion_hours", 0) * f.get("frequency_per_week", 0)
                 weekly_capacity[emp]["total_freq"] += f.get("frequency_per_week", 0)
             active_pipeline = [
-                {"$match": {"organization_id": organization_id, "status": {"$in": ["pending", "in_progress"]}}},
+                {"$match": {"organization_id": organization_id, "status": {"$in": ["pending", "in_progress"]}, "personal": {"$ne": True}}},
                 {"$unwind": "$assignee_id"},
                 {"$group": {"_id": "$assignee_id", "count": {"$sum": 1}}}
             ]

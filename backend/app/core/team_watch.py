@@ -68,7 +68,7 @@ def people(db, org: str, now: datetime | None = None) -> list[dict]:
     members = _members(db, org)
     owners = _owner_emails(db, org)
     mine: dict[str, list[dict]] = {}
-    for t in db.tasks.find({"organization_id": org, "source": {"$ne": BOT_SOURCE}}):
+    for t in db.tasks.find({"organization_id": org, "source": {"$ne": BOT_SOURCE}, "personal": {"$ne": True}}):
         created = as_naive_utc(t.get("created_at"))
         due = as_naive_utc(t.get("due_date"))
         status = str(t.get("status") or "").lower()
@@ -254,7 +254,7 @@ def ungoaled(db, org: str, now: datetime | None = None, limit: int = 3) -> dict:
     since = now - timedelta(days=GOAL_CHECK_DAYS)
     members = _members(db, org)
     rows = []
-    for t in db.tasks.find({"organization_id": org, "goal_id": {"$in": [None, ""]}, "source": {"$ne": BOT_SOURCE},
+    for t in db.tasks.find({"organization_id": org, "goal_id": {"$in": [None, ""]}, "source": {"$ne": BOT_SOURCE}, "personal": {"$ne": True},
                             "status": {"$nin": list(DONE | IGNORED)}}):
         created = as_naive_utc(t.get("created_at"))
         if created and created >= since:

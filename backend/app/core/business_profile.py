@@ -71,7 +71,7 @@ def gather_facts(db, org_id: str, owner_email: str | None) -> dict[str, Any]:
         "people_with_titles": [{"name": _clean(m.get("full_name"), 60), "title": _clean(m.get("title") or m.get("role"), 60)} for m in members if m.get("title")][:12],
     }
 
-    goals = list(db.goals.find({"organization_id": org_id}, {"title": 1, "status": 1, "priority": 1, "department": 1}).sort("created_at", -1).limit(300))
+    goals = list(db.goals.find({"organization_id": org_id, "personal": {"$ne": True}}, {"title": 1, "status": 1, "priority": 1, "department": 1}).sort("created_at", -1).limit(300))
     active = [g for g in goals if g.get("status") == "active"]
     facts["goals"] = {
         "total": len(goals), "by_status": dict(Counter(g.get("status") or "unknown" for g in goals)),
@@ -80,7 +80,7 @@ def gather_facts(db, org_id: str, owner_email: str | None) -> dict[str, Any]:
     }
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    tasks = list(db.tasks.find({"organization_id": org_id}, {"status": 1, "due_date": 1}).limit(2000))
+    tasks = list(db.tasks.find({"organization_id": org_id, "personal": {"$ne": True}}, {"status": 1, "due_date": 1}).limit(2000))
     overdue = [t for t in tasks if t.get("status") not in ("completed", "approved", "archived") and isinstance(t.get("due_date"), str) and t["due_date"] and t["due_date"] < now_iso]
     facts["tasks"] = {"total": len(tasks), "by_status": dict(Counter(t.get("status") or "unknown" for t in tasks)), "overdue": len(overdue)}
 

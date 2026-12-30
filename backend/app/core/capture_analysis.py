@@ -130,12 +130,16 @@ async def build_context(db, capture: dict) -> dict[str, Any]:
     if not owner:
         mine = [x for x in (author.uid, author.email) if x]
         task_query["$or"] = [{"assignee_email": author.email}, {"assignee_id": {"$in": mine}}, {"created_by": author.uid}]
+    else:
+        task_query["personal"] = {"$ne": True}   # the owner is not shown what an employee keeps to themselves
     tasks = list(db.tasks.find(task_query, {"title": 1, "assignee_email": 1, "goal_id": 1}).sort("created_at", -1).limit(60))
 
     goal_query: dict[str, Any] = {"organization_id": org_id, "status": {"$nin": ["completed", "cancelled", "archived"]}}
     if not owner:
         goal_ids = [ObjectId(t["goal_id"]) for t in tasks if t.get("goal_id") and ObjectId.is_valid(str(t["goal_id"]))]
         goal_query["$or"] = [{"created_by": author.uid}] + ([{"_id": {"$in": goal_ids}}] if goal_ids else [])
+    else:
+        goal_query["personal"] = {"$ne": True}
     goals = list(db.goals.find(goal_query, {"title": 1}).sort("created_at", -1).limit(40))
 
     members = list(db.org_chart_members.find({"organization_id": org_id}, {"email": 1, "full_name": 1}).limit(150))

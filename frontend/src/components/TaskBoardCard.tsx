@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Check, ChevronDown, Flag, Link2, Loader2, Users } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Flag, Link2, Loader2, Lock, Users } from "lucide-react";
 import { useTaskStore, Task } from "@/stores/taskStore";
 import { cn } from "@/lib/utils";
 import { useClickOutside } from "@/hooks/useClickOutside";
@@ -83,8 +83,9 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useClickOutside<HTMLDivElement>(() => setMenuOpen(false), menuOpen);
 
-  const awaiting = task.status === "completed";
-  const approved = task.status === "approved";
+  const personal = !!task.personal; // "Only for me": nobody else sees it and there is no approval, so finished means done
+  const awaiting = task.status === "completed" && !personal;
+  const approved = task.status === "approved" || (personal && task.status === "completed");
   const started = task.status === "in_progress";
   const chip = dueChip(task);
   const moves = (task.due_date_history || []).filter((h) => h.from && h.to).length; // deadline moved from one date to another
@@ -170,8 +171,8 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
             if (!approved) void run(() => completeTask(task.id));
           }}
           disabled={busy || approved}
-          aria-label={approved ? "Approved" : "Mark as done"}
-          title={approved ? "Approved" : "Mark as done"}
+          aria-label={approved ? (personal ? "Done" : "Approved") : "Mark as done"}
+          title={approved ? (personal ? "Done" : "Approved") : "Mark as done"}
           className={cn(
             "absolute right-2.5 top-2.5 grid h-7 w-7 place-items-center lg:right-3 lg:top-3 lg:h-8 lg:w-8 rounded-full border-[2.5px] border-outline transition-colors",
             approved ? "bg-[#B6F36B] text-[#111] cursor-default" : "cursor-pointer text-transparent hover:bg-[#B6F36B] hover:text-[#111]"
@@ -189,8 +190,14 @@ export default function TaskBoardCard({ task, assignee, members, isOwner, onErro
 
       <h3 className={cn("text-base font-bold leading-snug", showTick && "pr-9 lg:pr-10", approved && "line-through opacity-60")}>{task.title}</h3>
 
-      {(departments.length > 0 || goalTitle || sharedLabel) && (
+      {(departments.length > 0 || goalTitle || sharedLabel || personal) && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {personal && (
+            <span title="Only you see this task" className="inline-flex items-center gap-1 rounded-full border-2 border-outline bg-[#C9A7FF] px-2 py-0.5 text-[11px] font-bold leading-tight text-[#111]">
+              <Lock className="h-3 w-3 flex-shrink-0" />
+              Only for me
+            </span>
+          )}
           {goalTitle && (
             <span
               title={`Goal: ${goalTitle}`}

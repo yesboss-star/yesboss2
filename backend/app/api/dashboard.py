@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from ..core.cache import cache
 from ..core.database import get_database
+from ..core.personal import NOT_PERSONAL
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..dependencies.scope import is_org_member, is_org_owner
 
@@ -618,7 +619,7 @@ async def get_module_metrics(
 
     # Employees only see counts for data they're involved in.
     is_owner = (await is_org_owner(db, org_id, current_user)) if org_id else False
-    scope = {} if is_owner else _user_scope_filter(current_user)
+    scope = NOT_PERSONAL if is_owner else _user_scope_filter(current_user)   # the owner's counts leave out what employees keep to themselves
     base_q = {"organization_id": org_id, **scope}
 
     # Real metrics from DB
@@ -673,7 +674,7 @@ async def get_module_trends(
 
     from datetime import timedelta
     since = datetime.utcnow() - timedelta(days=min(days, 90))
-    scope = {} if await is_org_owner(db, org_id, current_user) else _user_scope_filter(current_user)
+    scope = NOT_PERSONAL if await is_org_owner(db, org_id, current_user) else _user_scope_filter(current_user)
     tasks = list(db.tasks.find(
         {"organization_id": org_id, "updated_at": {"$gte": since}, **scope},
         {"updated_at": 1, "status": 1}

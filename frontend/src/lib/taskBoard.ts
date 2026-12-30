@@ -58,7 +58,7 @@ export function isLate(task: Task): boolean {
 export function matchesFilter(task: Task, filter: FilterId): boolean {
   switch (filter) {
     case "approve":
-      return task.status === "completed";
+      return task.status === "completed" && !task.personal;
     case "unassigned":
       return !isFinished(task) && !firstAssignee(task);
     case "high":

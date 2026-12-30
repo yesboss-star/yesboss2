@@ -1,6 +1,7 @@
 "use client";
 
-import { ArrowLeft, Building2, Flag, Plus, Settings2 } from "lucide-react";
+import { ArrowLeft, Building2, Flag, Lock, Plus, Settings2 } from "lucide-react";
+import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { cn } from "@/lib/utils";
 import { isFinished } from "@/components/TaskBoardCard";
 import { goalProgress } from "@/components/tasks/ProgressSection";
@@ -48,7 +49,7 @@ function GoalTags({ goal }: { goal: Goal }) {
     <div className="flex flex-wrap gap-1.5">
       <span className={tagGoal}>{goal.goal_type === "long_term" ? "Long term" : "Short term"}</span>
       <span className={tag}>{goal.duration === "continuous" ? "Continuous" : "One time"}</span>
-      {goal.department && <span className={tag}>{goal.department}</span>}
+      {goal.personal ? <span className={cn(tag, "bg-[#C9A7FF] text-[#111]")}>Only for me</span> : goal.department && <span className={tag}>{goal.department}</span>}
       {goal.status === "pending_review" && <span className={cn(tag, "bg-[#C9A7FF] text-[#111]")}>Pending review</span>}
     </div>
   );
@@ -94,6 +95,7 @@ export function GoalHeader({
   onBack,
   onNewTask,
   onDetails,
+  onShare,
 }: {
   goal: Goal;
   tasks: Task[];
@@ -101,6 +103,8 @@ export function GoalHeader({
   onNewTask: () => void;
   /** the owner's goal details panel; left out for everyone else */
   onDetails?: () => void;
+  /** for a goal that is "Only for me": shares it (with its tasks) with the owner. One way: it cannot be made private again. */
+  onShare?: () => void;
 }) {
   const done = tasks.filter(isFinished).length;
   const doing = tasks.filter((t) => t.status === "in_progress").length;
@@ -143,7 +147,20 @@ export function GoalHeader({
             {tasks.length ? `${done} of ${tasks.length} tasks done${doing ? ` · ${doing} doing` : ""}` : "No tasks yet"}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {goal.personal && onShare && (
+            <InlineConfirm
+              label="Share"
+              keepLabel="Keep it private"
+              warning="The owner will see this goal and all its tasks. You cannot make it private again."
+              onConfirm={onShare}
+              trigger={(arm) => (
+                <button type="button" onClick={arm} className="inline-flex cursor-pointer items-center gap-2 rounded-full border-[2.5px] border-outline bg-surface px-4 py-2 text-sm font-bold shadow-[3px_3px_0_var(--shadow-hard)] transition-all hover:-translate-x-px hover:-translate-y-px">
+                  <Lock className="h-4 w-4" /> Share with owner
+                </button>
+              )}
+            />
+          )}
           {onDetails && (
             <button
               type="button"

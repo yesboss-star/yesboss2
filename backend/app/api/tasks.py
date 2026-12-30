@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from ..api.websocket import manager as ws_manager
 from ..core.database import get_database
 from ..core.identity import canonical_assignee_payload, email_list, is_email, is_person_involved, person_scope_query
+from ..core.personal import NOT_PERSONAL, can_see, is_personal
 from ..core.zoho import ZohoMailTasks, ZohoOAuth
 from ..dependencies.auth import get_current_user, get_current_user_optional
 from ..dependencies.tenant import assert_task_access
@@ -133,7 +134,8 @@ async def sync_task_to_zoho(db, task_doc: dict, org_id: str, old_data: dict = No
 
         # ── 1. Owner-side group task (owner visibility in Zoho Mail) ──────────
         zgid = None
-        if owner_token and org_name:
+        # A personal ("only for me") task is never copied into the owner's Zoho: only into the person's own To-Do.
+        if owner_token and org_name and not is_personal(task_doc):
             zgid = await zmt.ensure_group(org_name, owner_token)
             if not zgid:
                 logger.warning("Zoho group 'YesBoss - %s' could not be found/created; owner-side copy of task %s skipped", org_name, task_doc.get("_id"))
@@ -554,6 +556,8 @@ class TaskCreate(BaseModel):
     # Accepted in the JSON body too (GoalModal posts it in-body, not as a
     # query param — FastAPI would otherwise ignore it and 400 below).
     organization_id: str | None = None
+    # "Only for me": an employee keeps the task to themselves. The owner never sees it and it needs no approval.
+    personal: bool | None = None
 
 
 class TaskUpdate(BaseModel):
@@ -569,6 +573,8 @@ class TaskUpdate(BaseModel):
     # "" clears the department / goal (None means "not sent").
     department: str | None = None
     goal_id: str | None = None
+    # False shares a personal task with the owner. It cannot be made personal again (the owner may already have seen it).
+    personal: bool | None = None
 
 
 class TaskComment(BaseModel):
@@ -593,6 +599,31 @@ async def create_task(task: TaskCreate, organization_id: str | None = None, curr
 
     user_id = getattr(current_user, 'id', None) or str(current_user) if current_user else None
 
+    # "Only for me": an employee's own task. It belongs to them alone (nobody else is assigned or shared in), the owner
+    # does not see it, and it needs no approval. The owner has nothing to hide from themselves, so for them it is ignored.
+    personal = False
+    creator_email = (getattr(current_user, "email", "") or "").strip().lower() if current_user else ""
+    goal_doc = None
+    if task.goal_id and ObjectId.is_valid(task.goal_id):
+        goal_doc = db.goals.find_one({"_id": ObjectId(task.goal_id), "organization_id": org_id})
+    if current_user is not None and getattr(current_user, "id", None):
+        from ..dependencies.scope import is_org_member, is_org_owner
+
+        if not await is_org_owner(db, org_id, current_user):
+            # a task under somebody's personal goal is personal too, and only the goal's own person may add one
+            if is_personal(goal_doc):
+                if not can_see(goal_doc, current_user.id, creator_email):
+                    raise HTTPException(status_code=404, detail="Goal not found")
+                personal = True
+            if task.personal:
+                personal = True
+            if personal and (not creator_email or not await is_org_member(db, org_id, current_user)):
+                raise HTTPException(status_code=403, detail="Access denied")
+    if personal:
+        if task.goal_id and not is_personal(goal_doc):
+            raise HTTPException(status_code=400, detail="A task that is only for you can go under your own personal goal, not a shared one")
+        task.assignee_id, task.assignee_email, task.reviewers = None, creator_email, []
+
     canon = canonical_assignee_payload(
         db, org_id, assignee_id=task.assignee_id, assignee_email=task.assignee_email
     )
@@ -610,6 +641,7 @@ async def create_task(task: TaskCreate, organization_id: str | None = None, curr
         "due_date": _normalize_due_date(task.due_date),
         "dependencies": task.dependencies or [],
         "reviewers": task.reviewers or [],
+        "personal": personal,
         "organization_id": org_id,
         "created_by": user_id,
         "created_at": datetime.utcnow(),
@@ -627,6 +659,10 @@ async def create_task(task: TaskCreate, organization_id: str | None = None, curr
         org_id
     ))
     asyncio.create_task(sync_task_to_provider(db, task_doc, org_id))
+
+    if personal:
+        # nobody else to tell, no company analytics, no follow-up thread: it is the person's own list
+        return {"task": task_doc}
 
     for aid in assignee_ids:
         from ..core.notification_service import resolve_uid
@@ -722,6 +758,9 @@ async def list_tasks(
         scope = person_scope_query(uid, user_email, include_shared=True)
         if scope.get("$or"):
             query["$or"] = scope["$or"]
+    else:
+        # the owner sees the company's work, not what an employee keeps to themselves
+        query.update(NOT_PERSONAL)
 
     tasks = list(db.tasks.find(query).sort("created_at", -1))
 
@@ -755,6 +794,8 @@ async def get_task(task_id: str, current_user = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Task not found")
 
     user_email = (getattr(current_user, 'email', '') or '').lower().strip()
+    if not can_see(task, getattr(current_user, 'id', None), user_email):
+        raise HTTPException(status_code=404, detail="Task not found")   # somebody else's personal task: for you it is not there
     is_owner = await is_org_owner(db, task.get("organization_id"), current_user)
     if not is_owner and not is_person_involved(task, getattr(current_user, 'id', None), user_email, shared=True):
         raise HTTPException(status_code=403, detail="Access denied")
@@ -786,6 +827,10 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
         raise HTTPException(status_code=404, detail="Task not found")
 
     org_id = old_obj.get("organization_id", "")
+    # somebody else's personal task: for you it is not there (the owner included)
+    if not can_see(old_obj, getattr(current_user, 'id', None), (getattr(current_user, 'email', '') or '').lower().strip()):
+        raise HTTPException(status_code=404, detail="Task not found")
+    was_personal = is_personal(old_obj)
     caller_is_owner = await is_org_owner(db, org_id, current_user)
     if not caller_is_owner:
         user_email = (getattr(current_user, 'email', '') or '').lower().strip()
@@ -796,12 +841,20 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
         # any assignee could approve their own work through this route (the dedicated /approve route has its own rules).
         if task.status == "approved" or (old_obj.get("status") == "approved" and task.status):
             raise HTTPException(status_code=403, detail="Only the owner can approve or reopen a task")
-        if task.goal_id is not None and (task.goal_id or None) != (old_obj.get("goal_id") or None):
+        if task.goal_id is not None and (task.goal_id or None) != (old_obj.get("goal_id") or None) and not was_personal:
             raise HTTPException(status_code=403, detail="Only the owner can move a task to another goal")
         # Once the work is finished (waiting for the owner's OK, or approved) the date is closed: only the owner moves it.
-        if task.due_date is not None and old_obj.get("status") in ("completed", "approved") \
+        # A personal task has no owner step, so its person keeps control of the date.
+        if task.due_date is not None and old_obj.get("status") in ("completed", "approved") and not was_personal \
                 and _normalize_due_date(task.due_date) != _normalize_due_date(old_obj.get("due_date")):
             raise HTTPException(status_code=403, detail="Only the owner can change the due date of a finished task")
+
+    # Only for me / Share with owner. A shared task cannot go back to personal (the owner may already have seen it).
+    sharing_now = was_personal and task.personal is False
+    if task.personal is True and not was_personal:
+        raise HTTPException(status_code=400, detail="A task shared with the owner cannot be made personal again")
+    if was_personal and not sharing_now and (task.assignee_id is not None or task.reviewers):
+        raise HTTPException(status_code=400, detail="This task is only for you. Choose Share with owner first to give it to someone else")
 
     new_goal_id = None
     if task.goal_id:
@@ -811,7 +864,15 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
             goal_doc = None
         if not goal_doc:
             raise HTTPException(status_code=400, detail="That goal does not exist in this organization")
+        if was_personal and not sharing_now and not is_personal(goal_doc):
+            raise HTTPException(status_code=400, detail="A task that is only for you can go under your own personal goal, not a shared one")
+        if is_personal(goal_doc) and not can_see(goal_doc, getattr(current_user, 'id', None), (getattr(current_user, 'email', '') or '').lower().strip()):
+            raise HTTPException(status_code=400, detail="That goal does not exist in this organization")
         new_goal_id = task.goal_id
+    if sharing_now and old_obj.get("goal_id"):
+        under = db.goals.find_one({"_id": ObjectId(old_obj["goal_id"])}) if ObjectId.is_valid(str(old_obj["goal_id"])) else None
+        if is_personal(under):
+            raise HTTPException(status_code=400, detail="This task's goal is only for you too. Share the goal with the owner and its tasks go with it")
 
     update_data = {}
     for k, v in task.model_dump().items():
@@ -874,7 +935,7 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
 
     # whoever changes the due date, the person who created the task is told (after a short wait, so one adjustment
     # made in two steps is reported once)
-    if "due_date" in update_data:
+    if "due_date" in update_data and not is_personal(task_obj):
         from ..core.task_notifications import notify_due_date_changed
 
         asyncio.create_task(notify_due_date_changed(db, old_obj, task_obj, current_user))
@@ -882,8 +943,9 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
     if org_id:
         asyncio.create_task(sync_task_to_provider(db, task_obj, org_id, old_obj))
 
+        # a personal task that was just shared is new to everyone but its person
         asyncio.create_task(ws_manager.broadcast_to_organization(
-            {"type": "task_updated", "data": task_obj},
+            {"type": "task_created" if sharing_now else "task_updated", "data": task_obj},
             org_id
         ))
 
@@ -911,7 +973,7 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
                     email=task_obj.get("assignee_email"),
                 ))
 
-        if task.status and new_assignee_ids:
+        if task.status and new_assignee_ids and not is_personal(task_obj):
             status_title = task.status.replace("_", " ").title()
             for aid in new_assignee_ids:
                 asyncio.create_task(create_notification(
@@ -930,6 +992,9 @@ async def update_task(task_id: str, task: TaskUpdate, current_user = Depends(get
     old_goal_id = old_obj.get("goal_id")
     if old_goal_id and old_goal_id != goal_id:
         await _recalc_goal_task_counts_and_broadcast(db, old_goal_id, org_id)
+
+    if is_personal(task_obj):
+        return {"task": task_obj}   # no company analytics and no follow-up thread for a person's own list
 
     from ..agents.frequency_agent import process_task as _freq_task
     asyncio.create_task(_freq_task(task_obj, org_id))
@@ -965,6 +1030,8 @@ async def delete_task(task_id: str, current_user = Depends(get_current_user_opti
     # they created themselves, until it is approved (an approved task is the company's record of finished work).
     if not current_user or not getattr(current_user, 'id', None):
         raise HTTPException(status_code=401, detail="Authentication required")
+    if not can_see(task, current_user.id, (getattr(current_user, 'email', '') or '').lower().strip()):
+        raise HTTPException(status_code=404, detail="Task not found")   # somebody else's personal task
     from ..dependencies.scope import is_org_owner as _is_owner
 
     if not await _is_owner(db, task.get("organization_id", ""), current_user):
@@ -1131,6 +1198,8 @@ async def ask_task_ai(task_id: str, body: TaskAsk, current_user = Depends(get_cu
 
     user_email = (getattr(current_user, "email", "") or "").lower().strip()
     user_id = getattr(current_user, "id", None)
+    if not can_see(task, user_id, user_email):
+        raise HTTPException(status_code=404, detail="Task not found")
     if not await is_org_owner(db, task.get("organization_id"), current_user) and not is_person_involved(task, user_id, user_email, shared=True):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -1178,6 +1247,10 @@ async def approve_task(task_id: str, current_user = Depends(get_current_user_opt
         task = db.tasks.find_one({"_id": ObjectId(task_id)})
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
+        if current_user is not None and not can_see(task, getattr(current_user, "id", None), (getattr(current_user, "email", "") or "").lower().strip()):
+            raise HTTPException(status_code=404, detail="Task not found")   # somebody else's personal task
+        if is_personal(task):
+            raise HTTPException(status_code=400, detail="This task is only for its person, so it needs no approval")
 
         # Approving is the owner's decision. An assignee or creator can finish their work (/complete) but never
         # sign it off themselves.
@@ -1276,7 +1349,8 @@ async def _recalc_goal_task_counts_and_broadcast(db, goal_id: str, org_id: str):
 
     new_status = goal.get("status", "active")
     if tc["total"] > 0 and tc["completed"] >= tc["total"] and new_status not in ("completed", "pending_review", "archived"):
-        new_status = "pending_review"
+        # a shared goal waits for the owner's review; a personal goal has no owner step, so it is simply done
+        new_status = "completed" if is_personal(goal) else "pending_review"
 
     update_fields = {"task_counts": tc, "updated_at": datetime.utcnow()}
     if new_status != goal.get("status"):
@@ -1314,6 +1388,8 @@ async def complete_task(task_id: str, current_user = Depends(get_current_user_op
 
         if current_user and getattr(current_user, "id", None):
             t_org_id = task.get("organization_id", "")
+            if not can_see(task, current_user.id, (getattr(current_user, "email", "") or "").lower().strip()):
+                raise HTTPException(status_code=404, detail="Task not found")   # somebody else's personal task
             if not await _is_org_owner(db, t_org_id, current_user.id):
                 user_email = (getattr(current_user, "email", "") or "").lower().strip()
                 assignee_ids = [str(a).lower().strip() for a in (task.get("assignee_id") or [])]
@@ -1356,7 +1432,7 @@ async def complete_task(task_id: str, current_user = Depends(get_current_user_op
             ))
 
             created_by = task_obj.get("created_by")
-            if created_by:
+            if created_by and not is_personal(task_obj):
                 asyncio.create_task(create_notification(
                     user_id=created_by,
                     org_id=org_id,
@@ -1370,8 +1446,9 @@ async def complete_task(task_id: str, current_user = Depends(get_current_user_op
         if goal_id:
             await _recalc_goal_task_counts_and_broadcast(db, goal_id, org_id)
 
-        from ..agents.frequency_agent import process_task as _freq_task
-        asyncio.create_task(_freq_task(task_obj, org_id))
+        if not is_personal(task_obj):
+            from ..agents.frequency_agent import process_task as _freq_task
+            asyncio.create_task(_freq_task(task_obj, org_id))
 
         return {"task": task_obj}
     except HTTPException:

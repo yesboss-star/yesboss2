@@ -151,7 +151,7 @@ function TaskPageContent() {
   const router = useRouter();
   const { organization } = useOrganizationStore();
   const { tasks, fetchTasks, loading: tasksLoading } = useTaskStore();
-  const { goals, fetchGoals } = useGoalStore();
+  const { goals, fetchGoals, updateGoal } = useGoalStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
 
   // The owner lands on Goals first; an employee lands on Tasks and can switch to Goals (their own and their department's)
@@ -479,6 +479,12 @@ function TaskPageContent() {
             onBack={() => setOpenGoalId("")}
             onNewTask={() => newTask(openGoal.id)}
             onDetails={isOwner ? () => setShowGoalDetails(true) : undefined}
+            onShare={() => {
+              // sharing a personal goal also shares its tasks, so load them again afterwards
+              void updateGoal(openGoal.id, { personal: false })
+                .then(() => { if (organization?.id) void fetchTasks(organization.id); })
+                .catch((e: Error) => setError(e.message || "Could not share this goal."));
+            }}
           />
         ) : (
           phone ? (

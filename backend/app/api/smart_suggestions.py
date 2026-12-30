@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from ..agents.frequency_agent import analyze_content
 from ..core.database import get_database
+from ..core.personal import NOT_PERSONAL
 from ..dependencies.auth import get_current_user_optional
 from ..dependencies.scope import is_org_member
 
@@ -64,7 +65,7 @@ async def suggest_assignees(
     active_counts = {}
     try:
         active_pipeline = [
-            {"$match": {"organization_id": org_id, "status": {"$in": ["pending", "in_progress"]}}},
+            {"$match": {"organization_id": org_id, "status": {"$in": ["pending", "in_progress"]}, **NOT_PERSONAL}},
             {"$unwind": "$assignee_id"},
             {"$group": {"_id": "$assignee_id", "count": {"$sum": 1}}}
         ]
@@ -161,6 +162,7 @@ async def check_workload(org_id: str, email: str, current_user = Depends(get_cur
         "organization_id": org_id,
         "assignee_id": email,
         "status": {"$in": ["pending", "in_progress"]},
+        **NOT_PERSONAL,   # what a person keeps to themselves does not count in the workload others see
     }))
     org_ref = _get_org_ref(org_id)
     freqs = list(db.employee_frequencies.find({"org_ref": org_ref, "employee_role": email}))
@@ -193,8 +195,8 @@ async def skill_gaps(org_id: str, current_user = Depends(get_current_user_option
             "frequency": f.get("frequency_per_week", 0),
         })
 
-    goals = list(db.goals.find({"organization_id": org_id, "status": "active"}))
-    tasks = list(db.tasks.find({"organization_id": org_id, "status": {"$in": ["pending", "in_progress"]}}))
+    goals = list(db.goals.find({"organization_id": org_id, "status": "active", **NOT_PERSONAL}))
+    tasks = list(db.tasks.find({"organization_id": org_id, "status": {"$in": ["pending", "in_progress"]}, **NOT_PERSONAL}))
 
     goal_categories = set()
     for g in goals:

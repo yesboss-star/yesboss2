@@ -86,6 +86,11 @@ async def get_employee_tasks(
             raise HTTPException(status_code=403, detail="Access denied")
 
     query = {"organization_id": org_id}
+    # Looking at somebody else's list (the owner looking at an employee): never their "only for me" tasks.
+    if not email or email.lower().strip() != (getattr(current_user, "email", "") or "").lower().strip():
+        from ..core.personal import NOT_PERSONAL
+
+        query.update(NOT_PERSONAL)
     if email:
         from ..core.identity import person_scope_query
         user_email = email.lower().strip()

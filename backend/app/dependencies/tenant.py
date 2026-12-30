@@ -123,17 +123,31 @@ def _oid(value: str) -> ObjectId:
     return ObjectId(value)
 
 
+_PERSONAL_FIELDS = {"organization_id": 1, "created_by": 1, "personal": 1, "assignee_id": 1, "assignee_email": 1, "assigned_to": 1,
+                    "reviewer_id": 1, "reviewer_email": 1}
+
+
+def _hide_personal(doc: dict, user, what: str) -> None:
+    """A personal item is seen by the person who made it and nobody else, the owner included: for anyone else it is not there."""
+    from ..core.personal import can_see
+
+    if not can_see(doc, getattr(user, "id", None) or getattr(user, "uid", None), getattr(user, "email", None)):
+        raise HTTPException(status_code=404, detail=f"{what} not found")
+
+
 async def assert_goal_access(db, goal_id: str, user) -> dict:
-    goal = db.goals.find_one({"_id": _oid(goal_id)}, {"organization_id": 1, "created_by": 1})
+    goal = db.goals.find_one({"_id": _oid(goal_id)}, _PERSONAL_FIELDS)
     if not goal:
         raise HTTPException(status_code=404, detail="Goal not found")
     await assert_org_access(db, goal.get("organization_id"), user)
+    _hide_personal(goal, user, "Goal")
     return goal
 
 
 async def assert_task_access(db, task_id: str, user) -> dict:
-    task = db.tasks.find_one({"_id": _oid(task_id)}, {"organization_id": 1, "created_by": 1})
+    task = db.tasks.find_one({"_id": _oid(task_id)}, _PERSONAL_FIELDS)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     await assert_org_access(db, task.get("organization_id"), user)
+    _hide_personal(task, user, "Task")
     return task

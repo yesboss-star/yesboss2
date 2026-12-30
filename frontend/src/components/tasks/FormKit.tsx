@@ -4,12 +4,14 @@
  * The parts "New goal" and "New task" share, so both windows look and behave the same:
  *  - ModalShell: a window with a header that is always visible, a body that scrolls, and a footer that stays put
  *  - Field / Segmented: a small label over a control, and a pill switch for a few choices
+ *  - DraftNotice: "we brought back what you were writing" with a Start fresh link
+ *  - VisibilityChoice: "Only for me" or "Share with owner" (an employee's own task or goal)
  *  - DepartmentSelect, PersonMultiSelect: the two searchable lists
  */
 
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, ChevronDown, Users, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Lock, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
@@ -96,6 +98,37 @@ export function Field({ label, htmlFor, icon: Icon, hint, className, children }:
       </label>
       {children}
     </div>
+  );
+}
+
+/** Shown when the window opened with text brought back from an earlier visit. */
+export function DraftNotice({ onStartFresh }: { onStartFresh: () => void }) {
+  return (
+    <p className="-mb-1 flex flex-wrap items-center gap-x-2 text-xs text-text-muted" role="status">
+      We brought back what you were writing.
+      <button type="button" onClick={onStartFresh} className="cursor-pointer font-bold text-foreground underline underline-offset-2">
+        Start fresh
+      </button>
+    </p>
+  );
+}
+
+/** An employee decides who sees what they make: only them (the starting choice) or the owner as well. */
+export function VisibilityChoice({ shared, onChange, what }: { shared: boolean; onChange: (shared: boolean) => void; what: "task" | "goal" }) {
+  return (
+    <Field label="Who can see this" icon={Lock}>
+      <Segmented
+        label="Who can see this"
+        value={shared ? "share" : "me"}
+        onChange={(id) => onChange(id === "share")}
+        options={[{ id: "me", label: "Only for me" }, { id: "share", label: "Share with owner" }]}
+      />
+      <p className="mt-1.5 text-xs text-text-muted">
+        {shared
+          ? `The owner sees this ${what} too, and approves it when it is done.`
+          : `Only you see this ${what}. No approval is needed: it moves through To do, Doing and Done on your side.`}
+      </p>
+    </Field>
   );
 }
 

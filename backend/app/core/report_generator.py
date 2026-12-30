@@ -18,6 +18,7 @@ async def generate_employee_report(
 
     tasks = list(db.tasks.find({
         "organization_id": org_id,
+        "personal": {"$ne": True},   # an employee's report never includes what they keep to themselves
         "$or": [
             {"assignee_email": employee_email},
             {"assignee_id": employee_email},

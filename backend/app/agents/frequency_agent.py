@@ -44,6 +44,8 @@ async def analyze_content(title: str, description: str = "", provider: str | Non
 
 
 async def process_task(task_data: dict, org_id: str, provider: str | None = None):
+    if task_data.get("personal") is True:
+        return   # a person's own "only for me" task is not company data: no stats, no learning
     try:
         from ..core.database import get_database
         from ..core.learning import learning
@@ -72,6 +74,8 @@ async def process_task(task_data: dict, org_id: str, provider: str | None = None
 
 
 async def process_goal(goal_data: dict, org_id: str, provider: str | None = None):
+    if goal_data.get("personal") is True:
+        return   # a person's own "only for me" goal is not company data: no stats, no learning
     try:
         from bson import ObjectId
 

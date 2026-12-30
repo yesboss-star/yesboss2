@@ -60,10 +60,10 @@ async def analyze_market_impact(db: Any, org_id: str, refresh_trends: bool = Fal
 
     # Real totals over everything the company has, not a sample of the newest few (a sample once reported
     # "0% task completion" for a company that had finished a third of its work).
-    total_tasks = db.tasks.count_documents({"organization_id": org_id})
-    completed_tasks = db.tasks.count_documents({"organization_id": org_id, "status": {"$in": ["completed", "approved"]}})
-    active_goals = db.goals.count_documents({"organization_id": org_id, "status": "active"})
-    completed_goals = db.goals.count_documents({"organization_id": org_id, "status": "completed"})
+    total_tasks = db.tasks.count_documents({"organization_id": org_id, "personal": {"$ne": True}})
+    completed_tasks = db.tasks.count_documents({"organization_id": org_id, "status": {"$in": ["completed", "approved"]}, "personal": {"$ne": True}})
+    active_goals = db.goals.count_documents({"organization_id": org_id, "status": "active", "personal": {"$ne": True}})
+    completed_goals = db.goals.count_documents({"organization_id": org_id, "status": "completed", "personal": {"$ne": True}})
 
     from ..core.ai_client import get_ai_response
     trends_summary = []

@@ -397,6 +397,11 @@ const DASHBOARD_BOX_MAX = 340;
 /** localStorage key: "0" = the Sessions column on the left is open; anything else (or nothing) = folded away. */
 const SESSIONS_COLUMN_KEY = "yb_sessions_column_open";
 
+/** Who Let's Talk has already opened a fresh chat for since this page was loaded. Module-level on purpose: a refresh, a new
+ *  tab or a login that reloads the app resets it (so the chat starts new), while going to another page and coming back
+ *  does not (so a person keeps the chat they were in). */
+let freshChatStartedFor: string | null = null;
+
 const COMPOSE: Record<ComposeMode, { chip: string; colour: string; icon: typeof ClipboardList; placeholder: string; help: string }> = {
   mom: { chip: "MOM", colour: "#7CC8FF", icon: ClipboardList, placeholder: "Paste your meeting notes here", help: "Paste your notes, or tap + to attach a PDF, Word, Excel or text file and tell me what to do with it. I list the action items, and nothing is assigned until you press Assign." },
   upload: { chip: "Upload meeting", colour: "#7FE0A0", icon: FileUp, placeholder: "Add a note about the meeting (optional)", help: "Attach a transcript or notes (.txt, .docx, .pdf) or paste them. I read the meeting, keep it in Meeting notes and list the action items." },
@@ -508,11 +513,26 @@ export default function CaptureChat({ extras, topSlot }: { extras?: ReactNode; /
   const initRef = useRef(false);
 
   useEffect(() => {
-    if (initRef.current || !organization?.id) return;
+    if (initRef.current || !organization?.id || !user?.uid) return;
     initRef.current = true;
     const orgId = organization.id;
-    useSessionStore.getState().fetchSessions(orgId, "assistant");
-  }, [organization?.id]);
+    const uid = user.uid;
+    void (async () => {
+      await useSessionStore.getState().fetchSessions(orgId, "assistant");
+      // Opening the app (login, refresh) lands on a new chat, not on the one that was open last time. The old chats stay in
+      // the list. If the newest chat is still empty it is used again, so blank "New Chat" rows do not pile up.
+      if (freshChatStartedFor === uid) return;
+      freshChatStartedFor = uid;
+      const store = useSessionStore.getState();
+      const at = (x: { updated_at?: string; created_at?: string }) => utcMs(x.updated_at || x.created_at);
+      const newest = store.sessions
+        .filter((x) => x.kind === "assistant" && x.organization_id === orgId)
+        .sort((a, b) => at(b) - at(a))[0];
+      if (newest && newest.messages.length === 0) store.setActiveSession(newest.id);
+      else await store.createSession(orgId, "New Chat", "assistant");
+      setMessages([]);
+    })();
+  }, [organization?.id, user?.uid]);
 
   // The team's names are needed for @mentions and for "For Prince and Krisha" on the meeting-notes cards, which would
   // otherwise show email addresses until someone typed an @.

@@ -52,6 +52,8 @@ export interface Goal {
   review_feedback?: string;
   reviewed_by?: string;
   reviewed_at?: string;
+  /** "Only for me": an employee's own goal. The owner and colleagues never see it, and it needs no review. */
+  personal?: boolean;
 }
 
 export interface Strategy {
@@ -93,7 +95,7 @@ interface GoalState {
   updateGoalFromWs: (goal: any) => void;
   addGoalFromWs: (goal: any) => void;
   fetchGoals: (orgId: string) => Promise<void>;
-  createGoal: (data: { title: string; description: string; priority: string; timeline?: string; due_date?: string; department?: string; assignee_name?: string[]; reviewer_name?: string[]; assignee_id?: string[]; reviewer_id?: string[]; organization_id: string; goal_type?: string; duration?: string; end_date?: string; parent_goal_id?: string; industry?: string; micro_vertical?: string }) => Promise<Goal>;
+  createGoal: (data: { title: string; description: string; priority: string; timeline?: string; due_date?: string; department?: string; assignee_name?: string[]; reviewer_name?: string[]; assignee_id?: string[]; reviewer_id?: string[]; organization_id: string; goal_type?: string; duration?: string; end_date?: string; parent_goal_id?: string; industry?: string; micro_vertical?: string; personal?: boolean }) => Promise<Goal>;
   updateGoal: (goalId: string, data: Partial<Goal>) => Promise<void>;
   deleteGoal: (goalId: string) => Promise<void>;
   generateTasks: (goalId: string, count?: number) => Promise<Task[]>;
@@ -182,7 +184,7 @@ export const useGoalStore = create<GoalState>()(
         }
       },
 
-      createGoal: async (data: { title: string; description: string; priority: string; timeline?: string; due_date?: string; department?: string; assignee_name?: string[]; reviewer_name?: string[]; assignee_id?: string[]; reviewer_id?: string[]; organization_id: string; goal_type?: string; duration?: string; end_date?: string; parent_goal_id?: string; industry?: string; micro_vertical?: string }) => {
+      createGoal: async (data: { title: string; description: string; priority: string; timeline?: string; due_date?: string; department?: string; assignee_name?: string[]; reviewer_name?: string[]; assignee_id?: string[]; reviewer_id?: string[]; organization_id: string; goal_type?: string; duration?: string; end_date?: string; parent_goal_id?: string; industry?: string; micro_vertical?: string; personal?: boolean }) => {
         set({ loading: true, error: null });
         try {
           const response = await fetch(`${API_URL}/goals`, {

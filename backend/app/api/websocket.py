@@ -47,6 +47,13 @@ class ConnectionManager:
                     logger.warning("WS send failed (kept alive): %s", e)
 
     async def broadcast_to_organization(self, message: dict, organization_id: str):
+        # A personal ("only for me") task or goal goes to the person who made it and nobody else in the company.
+        data = message.get("data") if isinstance(message, dict) else None
+        if isinstance(data, dict) and data.get("personal") is True:
+            creator = data.get("created_by")
+            if creator:
+                await self.send_personal_message(message, str(creator))
+            return
         if organization_id in self.active_connections:
             for connection in list(self.active_connections[organization_id]):
                 try:

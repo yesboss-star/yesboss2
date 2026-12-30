@@ -13,6 +13,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from ..core.database import get_database
+from ..core.personal import NOT_PERSONAL
 from ..dependencies.auth import get_current_user_optional
 from ..dependencies.scope import assert_org_owner, is_org_member, is_org_owner
 
@@ -45,8 +46,9 @@ class ReportRequest(BaseModel):
     use_template: bool = False
 
 def build_report_content(db, org_id: str, request: ReportRequest) -> dict[str, Any]:
-    goals = list(db.goals.find({"organization_id": org_id}).sort("created_at", -1))
-    tasks = list(db.tasks.find({"organization_id": org_id}).sort("created_at", -1))
+    # a company report never includes what an employee keeps to themselves ("only for me")
+    goals = list(db.goals.find({"organization_id": org_id, **NOT_PERSONAL}).sort("created_at", -1))
+    tasks = list(db.tasks.find({"organization_id": org_id, **NOT_PERSONAL}).sort("created_at", -1))
     members = list(db.org_chart_members.find({"organization_id": org_id}))
 
     total_goals = len(goals)
@@ -429,8 +431,8 @@ async def generate_report(
     if not await is_org_member(db, org_id, current_user):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    goals_count = db.goals.count_documents({"organization_id": org_id})
-    tasks_count = db.tasks.count_documents({"organization_id": org_id})
+    goals_count = db.goals.count_documents({"organization_id": org_id, **NOT_PERSONAL})
+    tasks_count = db.tasks.count_documents({"organization_id": org_id, **NOT_PERSONAL})
 
     if goals_count == 0 and tasks_count == 0:
         raise HTTPException(

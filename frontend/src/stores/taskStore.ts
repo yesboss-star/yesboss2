@@ -24,6 +24,8 @@ export interface Task {
   /** The people this task is shared with (emails). */
   reviewers: string[];
   created_by?: string;
+  /** "Only for me": an employee's own task. The owner and colleagues never see it, and it needs no approval. */
+  personal?: boolean;
   created_at: string;
   updated_at: string;
   zoho_sync_status?: string;
@@ -72,7 +74,7 @@ interface TaskState {
   addTaskFromWs: (task: any) => void;
   fetchTasks: (orgId: string, filters?: { goal_id?: string; assignee_id?: string; status?: string }) => Promise<void>;
   fetchTaskWithComments: (taskId: string) => Promise<void>;
-  createTask: (data: { title: string; description?: string; priority?: string; goal_id?: string; assignee_id?: string[]; assignee_email?: string; department?: string; due_date?: string; organization_id: string }) => Promise<Task>;
+  createTask: (data: { title: string; description?: string; priority?: string; goal_id?: string; assignee_id?: string[]; assignee_email?: string; department?: string; due_date?: string; organization_id: string; personal?: boolean }) => Promise<Task>;
   updateTask: (taskId: string, data: Partial<Task>) => Promise<void>;
   deleteTask: (taskId: string) => Promise<void>;
   completeTask: (taskId: string) => Promise<void>;

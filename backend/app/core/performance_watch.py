@@ -226,7 +226,7 @@ def performance_watch(db: Any, org_id: str, now: datetime | None = None, top: in
         owner_emails = {str(i).lower() for i in owner_ids if "@" in str(i)}
         owner_emails |= {(get_user_email(i) or "").lower() for i in owner_ids if "@" not in str(i)}
         members = list(db.org_chart_members.find({"organization_id": org_id}))
-        tasks = list(db.tasks.find({"organization_id": org_id}))
+        tasks = list(db.tasks.find({"organization_id": org_id, "personal": {"$ne": True}}))   # not what a person keeps to themselves
         return compute(members, tasks, owner_emails, now, top)
     except Exception as e:
         logger.warning("performance watch failed for %s: %s", org_id, e)

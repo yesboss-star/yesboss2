@@ -7,7 +7,8 @@ import { useOrgChartStore } from "@/stores/orgChartStore";
 import { useOrganizationStore } from "@/stores/organizationStore";
 import { useAuth } from "@/contexts/AuthContext";
 import { Loader2, Sparkles, Calendar, Flag, CheckSquare, ChevronDown, Clock, AlertTriangle, Zap, Info } from "lucide-react";
-import { DepartmentSelect, FIELD, Field, ModalShell, PRIMARY_BUTTON, PersonMultiSelect, SECONDARY_BUTTON, Segmented, departmentOptions } from "@/components/tasks/FormKit";
+import { useFormDraft } from "@/hooks/useFormDraft";
+import { DepartmentSelect, FIELD, Field, ModalShell, DraftNotice, PRIMARY_BUTTON, PersonMultiSelect, SECONDARY_BUTTON, Segmented, VisibilityChoice, departmentOptions } from "@/components/tasks/FormKit";
 
 const LABEL = "mb-1.5 flex items-center gap-1.5 text-[13px] font-bold text-text-muted";
 const PRIORITIES = [
@@ -34,7 +35,10 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
   const { goals } = useGoalStore();
   const { organization } = useOrganizationStore();
   const { members, fetchOrgMembers } = useOrgChartStore();
-  const { user } = useAuth();
+  const { user, role } = useAuth();
+  const isOwner = role === "owner";
+  // An employee decides who sees the task: only them (the starting choice) or the owner as well.
+  const [shareWithOwner, setShareWithOwner] = useState(false);
   const [formData, setFormData] = useState({
     title: initial?.title || "",
     description: initial?.description || "",
@@ -54,6 +58,35 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [showMore, setShowMore] = useState(!!goalId);
+
+  // What is typed here is kept for 5 minutes, so closing the window by accident or refreshing does not lose it.
+  const blankForm = () => ({
+    title: "", description: "", priority: "medium", due_date: "", department: "", goal_id: goalId || "",
+    assignee_id: [] as string[], assignee_name: [] as string[],
+  });
+  const draft = useFormDraft({
+    kind: "task",
+    isOpen,
+    value: { form: formData, shareWithOwner, showMore },
+    skipRestore: !!initial?.title, // opened with an idea already in it: that text wins
+    worthKeeping: (v) => !!(v.form.title.trim() || v.form.description.trim() || v.form.due_date || v.form.department || v.form.assignee_id.length),
+    onRestore: (saved) => {
+      setFormData({ ...blankForm(), ...saved.form, goal_id: goalId || saved.form.goal_id });
+      setShareWithOwner(!!saved.shareWithOwner);
+      setShowMore(!!saved.showMore || !!goalId);
+      if ((saved.form.title || "").length >= 3) {
+        setDeadlineLoading(true);
+        fetchDeadlineDebounced(saved.form.title, saved.form.description || "");
+      }
+    },
+    onBlank: () => {
+      setFormData(blankForm());
+      setShareWithOwner(false);
+      setShowMore(!!goalId);
+      setSuggestions(null);
+      setDeadlineSuggestion(null);
+    },
+  });
 
   const [suggestions, setSuggestions] = useState<any>(null);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
@@ -145,6 +178,13 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
 
   if (!isOpen) return null;
 
+  // A task under a goal follows that goal: a personal goal's tasks are personal, a shared goal's tasks are shared.
+  // With no goal picked, an employee's choice decides. The owner's tasks are always shared.
+  const pickedGoal = formData.goal_id ? goals.find((g) => g.id === formData.goal_id) : undefined;
+  const personal = !isOwner && (pickedGoal ? !!pickedGoal.personal : !shareWithOwner);
+  const choosable = !isOwner && !pickedGoal;
+  const goalOptions = goals.filter((g) => g.status === "active" && (isOwner || !!g.personal === personal || g.id === formData.goal_id));
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.title.trim()) {
@@ -167,18 +207,22 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
         due_date: formData.due_date || undefined,
         department: formData.department || undefined,
         goal_id: formData.goal_id || undefined,
-        assignee_id: formData.assignee_id.length > 0 ? formData.assignee_id : undefined,
-        assignee_email: formData.assignee_id[0] || undefined,
+        // a personal task is the person's own: nobody else is assigned
+        assignee_id: !personal && formData.assignee_id.length > 0 ? formData.assignee_id : undefined,
+        assignee_email: (!personal && formData.assignee_id[0]) || undefined,
         organization_id: organization.id,
+        personal: personal || undefined,
       });
 
       setFormData({
         title: "", description: "", priority: "medium", due_date: "",
         department: "", goal_id: "", assignee_id: [], assignee_name: [],
       });
+      setShareWithOwner(false);
       setSuggestions(null);
       setDeadlineSuggestion(null);
       setWorkloadWarnings({});
+      draft.discard();
       onCreated?.();
       onClose();
     } catch (err: any) {
@@ -190,7 +234,8 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
 
   const userEmail = (user as any)?.email || "";
   const deptOptions = departmentOptions(members, DEFAULT_DEPARTMENTS);
-  const hasSuggestions = suggestionsLoading || (suggestions && suggestions.suggestions?.length > 0);
+  // who-should-do-it suggestions are for tasks that go to somebody; a personal task is the person's own
+  const hasSuggestions = !personal && (suggestionsLoading || (suggestions && suggestions.suggestions?.length > 0));
 
   return (
     <ModalShell
@@ -209,12 +254,12 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
       }
       aside={
         <>
-          {suggestionsLoading && (
+          {!personal && suggestionsLoading && (
             <div className="flex w-full items-center justify-center border-t-2 border-outline p-4 md:w-72 md:flex-shrink-0 md:border-l-2 md:border-t-0">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
             </div>
           )}
-          {suggestions && !suggestionsLoading && suggestions.suggestions?.length > 0 && (
+          {!personal && suggestions && !suggestionsLoading && suggestions.suggestions?.length > 0 && (
             <div className="w-full border-t-2 border-outline p-4 md:w-72 md:flex-shrink-0 md:overflow-y-auto md:border-l-2 md:border-t-0">
               <div className="mb-3 flex items-center gap-2">
                 <Zap className="h-4 w-4 text-accent" />
@@ -268,6 +313,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
       }
     >
       {error && <div className="rounded-xl border-2 border-outline bg-rose-500/10 p-3 text-sm text-rose-400">{error}</div>}
+      {draft.restored && <DraftNotice onStartFresh={draft.startFresh} />}
 
       <input
         type="text"
@@ -278,6 +324,13 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
         placeholder="What needs to be done?"
         className="w-full border-0 border-b-[2.5px] border-outline bg-transparent px-0.5 py-2 text-xl font-extrabold outline-none placeholder:font-bold placeholder:text-text-muted"
       />
+
+      {choosable && <VisibilityChoice shared={shareWithOwner} onChange={setShareWithOwner} what="task" />}
+      {!isOwner && pickedGoal && (
+        <p className="-mt-2 text-xs text-text-muted">
+          {personal ? "This task is only for you, like its goal." : "This task is shared with the owner, like its goal."}
+        </p>
+      )}
 
       <Field label="Priority">
         <Segmented label="Priority" value={formData.priority} onChange={(id) => setFormData({ ...formData, priority: id })} options={PRIORITIES} />
@@ -305,10 +358,13 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
         )}
       </Field>
 
+      {!personal && (
       <Field label="Department" icon={Flag} htmlFor="task-dept">
         <DepartmentSelect id="task-dept" value={formData.department} options={deptOptions} onChange={handleDepartmentChange} />
       </Field>
+      )}
 
+      {!personal && (
       <div>
         <PersonMultiSelect
           label="Assign to"
@@ -336,9 +392,10 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
           </p>
         )}
       </div>
+      )}
 
 
-            {Object.entries(workloadWarnings).map(([email, w]: [string, any]) => (
+            {!personal && Object.entries(workloadWarnings).map(([email, w]: [string, any]) => (
               w.is_overloaded ? (
                 <div key={email} className="flex items-start gap-2 rounded-xl border-2 border-outline bg-amber-500/10 p-3 text-xs text-amber-400">
                   <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
@@ -361,7 +418,7 @@ export default function TaskModal({ isOpen, onClose, goalId, onBack, initial, on
                   <label className={LABEL} htmlFor="task-goal"><CheckSquare className="mr-1 inline h-3.5 w-3.5" />Related goal (optional)</label>
                   <select id="task-goal" value={formData.goal_id} onChange={(e) => setFormData({ ...formData, goal_id: e.target.value })} className={`${FIELD} cursor-pointer appearance-none`}>
                     <option value="">No goal linked</option>
-                    {goals.filter((g) => g.status === "active").map((goal) => (
+                    {goalOptions.map((goal) => (
                       <option key={goal.id} value={goal.id}>{goal.title}</option>
                     ))}
                   </select>

@@ -360,8 +360,8 @@ def build_pulse(db: Any, org_id: str, now: datetime | None = None, watch: dict[s
     now = now or datetime.utcnow()
     try:
         snap = db.books_snapshots.find_one({"organization_id": org_id})
-        goals = list(db.goals.find({"organization_id": org_id}))
-        tasks = list(db.tasks.find({"organization_id": org_id}))
+        goals = list(db.goals.find({"organization_id": org_id, "personal": {"$ne": True}}))   # not what a person keeps to themselves
+        tasks = list(db.tasks.find({"organization_id": org_id, "personal": {"$ne": True}}))
         if watch is None:
             watch = performance_watch(db, org_id, now)
         from .weekly_sections import build_sections

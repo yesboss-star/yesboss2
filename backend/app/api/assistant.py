@@ -1535,7 +1535,7 @@ def _project_question(db, org_id: str, bp: dict, history) -> dict | None:
     try:
         if db is not None and org_id:
             closed = {"$nin": ["completed", "cancelled", "done"]}
-            for g in db.goals.find({"organization_id": org_id, "status": closed}).sort("created_at", -1).limit(6):
+            for g in db.goals.find({"organization_id": org_id, "status": closed, "personal": {"$ne": True}}).sort("created_at", -1).limit(6):
                 t = str(g.get("title") or "").strip()
                 if t and all(o["label"] != t for o in options):
                     options.append({"value": t, "label": t})
@@ -2377,7 +2377,9 @@ async def _gather_org_snapshot(db, org_id: str, user_id: str | None = None, user
         snap["documents"] = {"total_documents": 0, "analyzed_documents": 0, "summary": ""}
 
     try:
-        goals_docs = list(db.goals.find({"organization_id": org_id}).sort("created_at", -1).limit(60))
+        from ..core.personal import visible_to_query   # company goals and tasks, plus this person's own "only for me" ones
+
+        goals_docs = list(db.goals.find({"organization_id": org_id, **visible_to_query(user_id)}).sort("created_at", -1).limit(60))
         for g in goals_docs:
             g["_id"] = str(g["_id"])
         snap["goals"] = {
@@ -2393,7 +2395,7 @@ async def _gather_org_snapshot(db, org_id: str, user_id: str | None = None, user
         snap["_goal_docs"] = []
 
     try:
-        task_docs = list(db.tasks.find({"organization_id": org_id}).sort("created_at", -1).limit(150))
+        task_docs = list(db.tasks.find({"organization_id": org_id, **visible_to_query(user_id)}).sort("created_at", -1).limit(150))
         snap["tasks"] = {
             "total": len(task_docs),
             "pending": sum(1 for t in task_docs if t.get("status") == "pending"),

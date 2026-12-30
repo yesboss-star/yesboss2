@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useFormDraft } from "@/hooks/useFormDraft";
 import { useAuth } from "@/contexts/AuthContext";
 import { useGoalStore } from "@/stores/goalStore";
 import { useOrgChartStore } from "@/stores/orgChartStore";
 import { useOrganizationStore } from "@/stores/organizationStore";
 import { getAuthHeaders } from "@/lib/utils";
 import { X, Loader2, Sparkles, Calendar, Flag, CheckCircle2, ChevronDown, Check, GitBranch, Clock } from "lucide-react";
-import { DepartmentSelect, FIELD, Field, ModalShell, PRIMARY_BUTTON, PersonMultiSelect, SECONDARY_BUTTON, Segmented, departmentOptions } from "@/components/tasks/FormKit";
+import { DepartmentSelect, FIELD, Field, ModalShell, DraftNotice, PRIMARY_BUTTON, PersonMultiSelect, SECONDARY_BUTTON, Segmented, VisibilityChoice, departmentOptions } from "@/components/tasks/FormKit";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 const DEPARTMENTS = ["Engineering", "Marketing", "Sales", "Operations", "Finance", "Human Resources", "Product", "Design", "Customer Support", "R&D", "Supply Chain", "Legal"];
@@ -61,7 +62,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
   const [error, setError] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [detectedDept, setDetectedDept] = useState<string | null>(null);
-  const [existingGoals, setExistingGoals] = useState<Array<{ id: string; title: string; goal_type?: string }>>([]);
+  const [existingGoals, setExistingGoals] = useState<Array<{ id: string; title: string; goal_type?: string; personal?: boolean }>>([]);
   const [parentSearchOpen, setParentSearchOpen] = useState(false);
   const [parentQuery, setParentQuery] = useState("");
   const parentRef = useRef<HTMLDivElement>(null);
@@ -71,6 +72,34 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
   const [fetchingBreakdown, setFetchingBreakdown] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [showMore, setShowMore] = useState(false);
+  // An employee decides who sees the goal: only them (the starting choice) or the owner as well.
+  const [shareWithOwner, setShareWithOwner] = useState(false);
+
+  // What is typed here is kept for 5 minutes, so closing the window by accident or refreshing does not lose it.
+  const blankForm = () => ({
+    title: "", description: "", priority: "medium", timeline: "", due_date: "", department: "",
+    assignee_id: [] as string[], assignee_name: [] as string[], reviewer_id: [] as string[], reviewer_name: [] as string[],
+    goal_type: "short_term" as "short_term" | "long_term", duration: "one_time" as "one_time" | "continuous",
+    end_date: "", parent_goal_id: "", parent_goal_title: "",
+  });
+  const draft = useFormDraft({
+    kind: "goal",
+    isOpen,
+    value: { form: formData, shareWithOwner, showMore },
+    worthKeeping: (v) => !!(v.form.title.trim() || v.form.description.trim() || v.form.due_date || v.form.end_date || v.form.assignee_id.length || v.form.reviewer_id.length || v.form.parent_goal_id),
+    onRestore: (saved) => {
+      setFormData({ ...blankForm(), ...saved.form });
+      setShareWithOwner(!!saved.shareWithOwner);
+      setShowMore(!!saved.showMore);
+    },
+    onBlank: () => {
+      setFormData(blankForm());
+      setShareWithOwner(false);
+      setShowMore(false);
+      setShowBreakdown(false);
+      setBreakdownSuggestions({ sub_goals: [], tasks: [] });
+    },
+  });
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -84,7 +113,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
     if (isOpen && organization?.id) {
       fetch(`${API_URL}/goals?organization_id=${organization.id}&limit=50`)
         .then((r) => r.json())
-        .then((data) => setExistingGoals((data.goals || []).map((g: any) => ({ id: g._id || g.id, title: g.title, goal_type: g.goal_type }))))
+        .then((data) => setExistingGoals((data.goals || []).map((g: any) => ({ id: g._id || g.id, title: g.title, goal_type: g.goal_type, personal: !!g.personal }))))
         .catch(() => {});
     }
   }, [isOpen, organization?.id]);
@@ -172,6 +201,11 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
 
   if (!isOpen) return null;
 
+  // A sub-goal follows its parent: a personal goal's sub-goals are personal, a shared goal's are shared. With no parent an
+  // employee's choice decides. The owner's goals are always shared.
+  const parentGoal = formData.parent_goal_id ? existingGoals.find((g) => g.id === formData.parent_goal_id) : undefined;
+  const personal = !isOwner && (parentGoal ? !!parentGoal.personal : !shareWithOwner);
+  const choosable = !isOwner && !parentGoal;
   // what the form carries: an employee's department and assignee fall back to their own
   const department = formData.department || (isOwner ? "" : myDepts[0] || "");
   const selfIds = !isOwner && me ? [me.email] : [];
@@ -216,6 +250,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         duration: formData.duration,
         end_date: formData.end_date || undefined,
         parent_goal_id: formData.parent_goal_id || undefined,
+        personal: personal || undefined,
       });
 
       const goalId = created?.id;
@@ -239,6 +274,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
               duration: "one_time",
               parent_goal_id: goalId,
               timeline: sg.suggested_timeline || "",
+              personal: personal || undefined,
             });
           } catch {}
         });
@@ -263,6 +299,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
                 organization_id: orgId,
                 assignee_name: assigneeNames.length > 0 ? assigneeNames.join(", ") : (t.assignee_hint || ""),
                 assignee_id: assigneeIds.length > 0 ? assigneeIds : undefined,
+                personal: personal || undefined,
               }),
             });
           } catch {}
@@ -278,6 +315,8 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         goal_type: "short_term", duration: "one_time", end_date: "",
         parent_goal_id: "", parent_goal_title: "",
       });
+      setShareWithOwner(false);
+      draft.discard();
       setDetectedDept(null);
       setBreakdownSuggestions({ sub_goals: [], tasks: [] });
       setSelectedSubGoals(new Set());
@@ -327,6 +366,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
       }
     >
       {error && <div className="rounded-xl border-2 border-outline bg-rose-500/10 p-3 text-sm text-rose-400">{error}</div>}
+      {draft.restored && <DraftNotice onStartFresh={draft.startFresh} />}
 
       <input
         type="text"
@@ -337,6 +377,13 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         placeholder="What is the goal?"
         className="w-full border-0 border-b-[2.5px] border-outline bg-transparent px-0.5 py-2 text-xl font-extrabold outline-none placeholder:font-bold placeholder:text-text-muted"
       />
+
+      {choosable && <VisibilityChoice shared={shareWithOwner} onChange={setShareWithOwner} what="goal" />}
+      {!isOwner && parentGoal && (
+        <p className="-mt-2 text-xs text-text-muted">
+          {personal ? "This goal is only for you, like the goal it sits under." : "This goal is shared with the owner, like the goal it sits under."}
+        </p>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Goal type" icon={GitBranch}>
@@ -362,6 +409,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         )}
       </div>
 
+      {!personal && (
       <Field label="Department" icon={Flag} htmlFor="goal-dept" hint={isOwner ? "AI picks one, you can change it" : "your own department"}>
         {isOwner ? (
           <>
@@ -385,7 +433,9 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
           <Segmented label="Department" value={department} onChange={(d) => setFormData({ ...formData, department: d })} options={myDepts.map((d) => ({ id: d, label: d }))} />
         )}
       </Field>
+      )}
 
+      {!personal && (
       <div>
         <PersonMultiSelect
           label="Assign to"
@@ -397,6 +447,7 @@ export default function GoalModal({ isOpen, onClose, onBack }: GoalModalProps) {
         />
         {assigneeIds.length > 0 && <p className="mt-1.5 text-xs text-text-muted">Tasks will be shown to these people in real-time</p>}
       </div>
+      )}
 
 
           <button type="button" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-extrabold text-accent">

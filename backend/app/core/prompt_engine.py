@@ -312,6 +312,8 @@ Domain: {org.get('domain', 'N/A')}
         if goal_id:
             from bson import ObjectId
             query["_id"] = ObjectId(goal_id)  # type: ignore[assignment]
+        else:
+            query["personal"] = {"$ne": True}   # company-wide prompts never include what a person keeps to themselves
 
         goals = list(self.db.goals.find(query).sort("created_at", -1).limit(20))
         if not goals:
@@ -356,6 +358,8 @@ Domain: {org.get('domain', 'N/A')}
         query = {"organization_id": org_id}
         if goal_id:
             query["goal_id"] = goal_id
+        else:
+            query["personal"] = {"$ne": True}
 
         tasks = list(self.db.tasks.find(query).sort("created_at", -1).limit(30))
         if not tasks:
